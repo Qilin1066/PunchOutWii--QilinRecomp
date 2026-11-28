@@ -42,5 +42,5 @@
   "tags": [
     "in-progress"
   ],
-  "notes": "Runs with sound from boot through the menus into fights at 60 frames a second; the front end, Exhibition and practice fights are played and tested, Career and two-player Head-to-Head not yet. The Linux ARM64 download is for the Raspberry Pi."
+  "notes": "The game runs and is playable, and has been play-tested by the maintainer. Bugs are still common, so feedback and bug reports are greatly appreciated. The Linux ARM64 download is for the Raspberry Pi."
 }
