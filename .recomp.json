@@ -1,0 +1,46 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Punch-Out!!",
+  "wikidata": "Q3180421",
+  "system": "Wii",
+  "type": "recomp",
+  "original": {
+    "region": "Europe, Australia",
+    "revision": "1",
+    "serial": "R7PP01",
+    "sha1": "ffea228f09489636e1abdf2e2462c234783945a4"
+  },
+  "project": "PunchOutWii--QilinRecomp",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux",
+    "macOS"
+  ],
+  "maintainers": [
+    {
+      "name": "Qilin1066",
+      "link": "https://github.com/Qilin1066"
+    }
+  ],
+  "links": [
+    {
+      "label": "Downloads",
+      "url": "https://github.com/Qilin1066/PunchOutWii--QilinRecomp/releases"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "PunchOutWii--QilinRecomp/kit/game.txt",
+      "in": "release",
+      "format": "qilin-game.txt"
+    }
+  ],
+  "help": [
+    "Raspberry Pi testing"
+  ],
+  "tags": [
+    "in-progress"
+  ],
+  "notes": "Runs with sound from boot through the menus into fights at 60 frames a second; the front end, Exhibition and practice fights are played and tested, Career and two-player Head-to-Head not yet. The Linux ARM64 download is for the Raspberry Pi."
+}
