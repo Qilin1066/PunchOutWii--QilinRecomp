@@ -5,7 +5,8 @@
 #include <cstdio>
 namespace fs = std::filesystem;
 int main() {
-    const fs::path folder = fs::temp_directory_path() / ("punchout-history-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path folder = fs::temp_directory_path() / u8"punchout-history-セーブ-é-";  // a name outside the code page
+    folder += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     const fs::path nand = folder / "nand", save = nand / "title/game/save.dat";
     fs::create_directories(save.parent_path());
     int failures = 0;
@@ -48,7 +49,7 @@ int main() {
     check(!punchout::apply_save_restore(folder, error), "oversized request refused");
     fs::remove(folder / "restore-save.txt");
     // A stale staging file from an interrupted operation is never offered as a backup.
-    { std::ofstream partial(backups.front().file.string() + ".tmp"); partial << "partial"; }
+    { fs::path tmp = backups.front().file; tmp += ".tmp"; std::ofstream partial(tmp); partial << "partial"; }
     check(punchout::save_backups(folder).size() == 5, "incomplete backups ignored");
     fs::create_directories(folder / "save-backups/title/game/blocked.dat.history");
     const fs::path blocked = nand / "title/game/blocked.dat";

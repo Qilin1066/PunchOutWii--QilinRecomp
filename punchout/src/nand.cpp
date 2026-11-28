@@ -22,6 +22,7 @@
 
 #include "boot.hpp"
 #include "save_history.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 #include "os.hpp"
 #include "qilin/host/paths.hpp"
@@ -71,6 +72,12 @@ std::string absolute(const std::string& path) {
     return out.empty() ? "/" : out;
 }
 fs::path host_path(const std::string& guest) { return g_root / absolute(guest).substr(1); }
+// A safe write's copy of `target`, through descriptor fd.
+fs::path safe_copy(const fs::path& target, size_t fd) {
+    fs::path name = target.filename();
+    name += "." + std::to_string(fd) + kSafeSuffix;
+    return g_root / "tmp" / name;
+}
 
 void init_root() {
     if (!g_root.empty()) return;
@@ -78,14 +85,14 @@ void init_root() {
     std::error_code ec;
     fs::create_directories(g_root / std::string(kHomeDir).substr(1), ec);
     fs::create_directories(g_root / "tmp", ec);
-    if (ec) rt::fatal(nullptr, "can't create the save folder %s: %s", g_root.string().c_str(), ec.message().c_str());
+    if (ec) rt::fatal(nullptr, "can't create the save folder %s: %s", qilin::utf8_path(g_root).c_str(), ec.message().c_str());
     // A safe write cut short last time: its copy goes, the save it would have replaced stays.
     for (const auto& e : fs::directory_iterator(g_root / "tmp", ec))
         if (e.path().extension() == kSafeSuffix) {
-            rt::log("saves: a save was cut short last time (%s): the one before it is kept", e.path().filename().string().c_str());
+            rt::log("saves: a save was cut short last time (%s): the one before it is kept", qilin::utf8_path(e.path().filename()).c_str());
             fs::remove(e.path(), ec);
         }
-    rt::log("saves: %s", g_root.string().c_str());
+    rt::log("saves: %s", qilin::utf8_path(g_root).c_str());
 }
 
 void reply(Cpu& c, int32_t result) { c.r[3] = static_cast<uint32_t>(result); }
@@ -108,7 +115,7 @@ int32_t do_create(const std::string& path) {
     std::error_code ec;
     if (fs::exists(p, ec)) return kExists;
     if (!fs::is_directory(p.parent_path(), ec)) return kNoExists;
-    FILE* f = std::fopen(p.string().c_str(), "wb");
+    FILE* f = rt::open_file(p, "wb");
     if (!f) return kAccess;
     return std::fclose(f) == 0 ? kOk : kAccess;
 }
@@ -133,11 +140,11 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
     safe = safe && mode != 1;
     fs::path open_path = p;
     if (safe) {
-        open_path = g_root / "tmp" / (p.filename().string() + "." + std::to_string(fd) + kSafeSuffix);
+        open_path = safe_copy(p, fd);
         fs::copy_file(p, open_path, fs::copy_options::overwrite_existing, ec);
         if (ec) return kAccess;
     }
-    FILE* f = std::fopen(open_path.string().c_str(), mode == 1 ? "rb" : "r+b");
+    FILE* f = rt::open_file(open_path, mode == 1 ? "rb" : "r+b");
     if (!f) return kAccess;
     g_files[fd] = f;
     g_paths[fd] = p;
@@ -156,7 +163,7 @@ int32_t do_close(Cpu& c, uint32_t info) {
         return std::fclose(f) == 0 && !g_write_failed[fd] ? kOk : kAccess;
     }
     // A safe write: on the disk first, then one rename makes it the save.
-    const fs::path copy = g_root / "tmp" / (target.filename().string() + "." + std::to_string(fd) + kSafeSuffix);
+    const fs::path copy = safe_copy(target, fd);
     bool synced = rt::sync_file(f) && !g_write_failed[fd];
     synced = std::fclose(f) == 0 && synced;
     std::error_code ec;
@@ -167,7 +174,7 @@ int32_t do_close(Cpu& c, uint32_t info) {
     }
     if (synced) fs::rename(copy, target, ec);
     if (!synced || ec) {
-        rt::log("saves: %s couldn't be written (%s): the one before it is kept", target.string().c_str(),
+        rt::log("saves: %s couldn't be written (%s): the one before it is kept", qilin::utf8_path(target).c_str(),
                 synced ? ec.message().c_str() : "writing, flushing or backing it up failed");
         fs::remove(copy, ec);
         return kAccess;
