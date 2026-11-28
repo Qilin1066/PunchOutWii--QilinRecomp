@@ -167,6 +167,20 @@ int main() {
               "saving, then loading, keeps a change");
         std::filesystem::remove_all(dir);
     }
+    {
+        // A data folder named outside the system's code page, as a Japanese or
+        // accented user name makes %LOCALAPPDATA%: the file is written and read there.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_Ærø";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        punchout::Settings changed = punchout::load_settings(dir);
+        check(std::filesystem::exists(dir / "punchout.ini"), "the defaults are written in a Unicode-named folder");
+        changed.look = qilin::host::Look::crt;
+        check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt &&
+                  !std::filesystem::exists(dir / "punchout.ini.tmp"),
+              "saving, then loading, in a Unicode-named folder");
+        std::filesystem::remove_all(dir);
+    }
     check(error_of("[controls]\na = pad:A\na = pad:B\n").rfind("line 3: 'a' is set twice", 0) == 0, "a control set twice");
     check(error_of("[controls]\r\na = pad:A\r\n").empty(), "Windows line endings");
 

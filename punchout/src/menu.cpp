@@ -15,6 +15,7 @@
 
 #include "os.hpp"
 #include "save_history.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/system.hpp"
 
 #ifndef PUNCHOUT_VERSION
@@ -155,7 +156,7 @@ bool Menu::handle(const void* event) {
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame-time readout, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
                 if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", settings_file(folder_).string().c_str());
+                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
                 return true;
             }
             break;
@@ -205,7 +206,7 @@ void Menu::close() {
     if (open_) {
         s_.fullscreen = display_.fullscreen();
         if (!save_settings(folder_, s_))
-            qilin::rt::log("the settings can't be saved to %s", settings_file(folder_).string().c_str());
+            qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
     }
     open_ = opening_ = peek_ = false;
     capture_ = -1;
@@ -269,7 +270,7 @@ void Menu::tick() {
             if (quit_) {
                 s_.fullscreen = display_.fullscreen();
                 if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", settings_file(folder_).string().c_str());
+                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
             } else {
                 close();
             }
@@ -632,8 +633,8 @@ void Menu::game_page() {
     ImGui::TextWrapped("Punch-Out!! QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
                        PUNCHOUT_VERSION);
     ImGui::TextWrapped("Graphics: Vulkan. Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT).");
-    ImGui::TextWrapped("Settings file: %s", settings_file(folder_).string().c_str());
-    ImGui::TextWrapped("Saves and the pipeline cache: %s", folder_.string().c_str());
+    ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(settings_file(folder_)).c_str());
+    ImGui::TextWrapped("Saves and the pipeline cache: %s", qilin::utf8_path(folder_).c_str());
 }
 
 }  // namespace punchout

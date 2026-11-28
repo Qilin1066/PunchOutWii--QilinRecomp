@@ -1,4 +1,5 @@
 #include "save_history.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 #include <algorithm>
 #include <chrono>
@@ -23,7 +24,7 @@ bool fail(std::string& error, const std::string& text, const std::error_code& ec
 bool relative_safe(const fs::path& path) {
     if (path.empty() || path.is_absolute() || path.has_root_name()) return false;
     for (const auto& part : path)
-        if (part == "." || part == ".." || part.string().find_first_of("\\:") != std::string::npos) return false;
+        if (part == "." || part == ".." || qilin::utf8_path(part).find_first_of("\\:") != std::string::npos) return false;
     return true;
 }
 // Reject symlinks in either the history or the destination, not just '..'.
@@ -45,11 +46,7 @@ bool copy_flushed(const fs::path& from, const fs::path& to, std::string& error) 
     std::error_code ec;
     fs::copy_file(from, to, fs::copy_options::none, ec);
     if (ec) { const auto reason = ec; fs::remove(to, ec); return fail(error, "cannot copy save", reason); }
-#if defined(_WIN32)
-    FILE* f = _wfopen(to.c_str(), L"r+b");
-#else
-    FILE* f = std::fopen(to.c_str(), "r+b");
-#endif
+    FILE* f = qilin::rt::open_file(to, "r+b");
     if (!f) { fs::remove(to, ec); return fail(error, "cannot flush save copy"); }
     bool ok = qilin::rt::sync_file(f);
     ok = std::fclose(f) == 0 && ok;
@@ -60,10 +57,10 @@ bool backup_paths(const fs::path& folder, const fs::path& backup, fs::path& rela
     const fs::path history = folder / "save-backups";
     relative = backup.lexically_relative(history);
     if (!plain_path(history, relative) || backup.extension() != ".bak") return fail(error, "invalid backup path");
-    std::string parent = relative.parent_path().filename().string();
+    std::string parent = qilin::utf8_path(relative.parent_path().filename());
     if (!parent.ends_with(kSuffix)) return fail(error, "invalid backup directory");
     parent.resize(parent.size() - std::char_traits<char>::length(kSuffix));
-    const fs::path destination = relative.parent_path().parent_path() / parent;
+    const fs::path destination = relative.parent_path().parent_path() / qilin::native_path(parent);
     if (!plain_path(folder / "nand", destination)) return fail(error, "invalid save destination");
     target = folder / "nand" / destination;
     std::error_code ec;
@@ -121,7 +118,7 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
         std::string error;
         if (backup_paths(folder, it->path(), relative, target, error))
         {
-            const std::string stamp = it->path().stem().string().substr(0, 20);
+            const std::string stamp = qilin::utf8_path(it->path().stem()).substr(0, 20);
             const auto seconds = static_cast<std::time_t>(std::strtoll(stamp.c_str(), nullptr, 10) / 1000000);
             std::tm calendar{};
 #if defined(_WIN32)
@@ -131,9 +128,9 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
 #endif
             char label[64]{};
             std::strftime(label, sizeof label, "%Y-%m-%d %H:%M:%S UTC", &calendar);
-            const std::string relative_save = target.lexically_relative(folder / "nand").generic_string();
-            const std::string kind = relative_save.starts_with("title/00010000/52375050/data/") ? "Game save: " : "Wii data: ";
-            out.push_back({it->path(), kind + target.filename().string() + " / " + label});
+            const std::u8string relative_save = target.lexically_relative(folder / "nand").generic_u8string();
+            const std::string kind = relative_save.starts_with(u8"title/00010000/52375050/data/") ? "Game save: " : "Wii data: ";
+            out.push_back({it->path(), kind + qilin::utf8_path(target.filename()) + " / " + label});
         }
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) { return a.file.filename() > b.file.filename(); });
@@ -145,7 +142,8 @@ bool request_save_restore(const fs::path& folder, const fs::path& backup, std::s
     if (!backup_paths(folder, backup, relative, target, error)) return false;
     const fs::path temporary = folder / "restore-save.txt.tmp";
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out << relative.generic_string() << '\n';
+    const std::u8string line = relative.generic_u8string();
+    out << std::string(line.begin(), line.end()) << '\n';
     out.close();
     if (!out) return fail(error, "cannot request save restore");
     std::error_code ec;
@@ -176,7 +174,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
     if (name.ends_with('\r')) name.pop_back();
     if (name.empty() || name.find_first_of(std::string_view("\r\n\0", 3)) != std::string::npos) return fail(error, "invalid restore request");
     fs::path relative, target;
-    const fs::path backup = folder / "save-backups" / fs::path(name);
+    const fs::path backup = folder / "save-backups" / qilin::native_path(name);
     if (!backup_paths(folder, backup, relative, target, error)) return false;
     // Stage the selected backup before snapshotting the present save: retention
     // may remove the selected old backup when the present copy is added.
