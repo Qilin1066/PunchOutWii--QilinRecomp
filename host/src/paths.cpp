@@ -8,13 +8,16 @@
 #include <system_error>
 
 #include "qilin/host/vulkan.hpp"
+#include "qilin/path.hpp"
 
 namespace qilin::host {
 
 namespace {
 std::filesystem::path user_data_base() {
 #if defined(_WIN32)
-    if (const char* p = std::getenv("LOCALAPPDATA"); p && *p) return p;
+    // Wide: a narrow getenv gives it in the ANSI code page, which can't hold
+    // every user name (Japanese on an English Windows, say).
+    if (const wchar_t* p = _wgetenv(L"LOCALAPPDATA"); p && *p) return p;
 #elif defined(__APPLE__)
     if (const char* p = std::getenv("HOME"); p && *p) return std::filesystem::path(p) / "Library" / "Application Support";
 #else
@@ -38,7 +41,11 @@ std::filesystem::path user_folder() {
     static const std::filesystem::path folder = [] {
         std::filesystem::path p;
         std::error_code ec;
+#if defined(_WIN32)
+        if (const wchar_t* env = _wgetenv(L"PUNCHOUT_SAVE_DIR"); env && *env) {
+#else
         if (const char* env = std::getenv("PUNCHOUT_SAVE_DIR"); env && *env) {
+#endif
             p = env;
         } else {
             const std::filesystem::path base = user_data_base();
@@ -54,9 +61,9 @@ std::filesystem::path user_folder() {
                     std::filesystem::rename(before, p, ec);
                     if (ec)
                         std::fprintf(stderr, "punchout: can't move %s to %s (%s): your saves are still in the old place\n",
-                                     before.string().c_str(), p.string().c_str(), ec.message().c_str());
+                                     utf8_path(before).c_str(), utf8_path(p).c_str(), ec.message().c_str());
                     else
-                        std::fprintf(stderr, "punchout: moved %s to %s\n", before.string().c_str(), p.string().c_str());
+                        std::fprintf(stderr, "punchout: moved %s to %s\n", utf8_path(before).c_str(), utf8_path(p).c_str());
                     ec.clear();
                     if (std::filesystem::is_empty(before.parent_path(), ec)) std::filesystem::remove(before.parent_path(), ec);
                     ec.clear();
@@ -64,7 +71,7 @@ std::filesystem::path user_folder() {
             }
         }
         std::filesystem::create_directories(p, ec);
-        if (ec) die("can't create %s: %s", p.string().c_str(), ec.message().c_str());
+        if (ec) die("can't create %s: %s", utf8_path(p).c_str(), ec.message().c_str());
         return p;
     }();
     return folder;
