@@ -30,7 +30,10 @@ void post_interrupt(std::function<void(rt::Cpu&)> fn) { pending.push_back(std::m
 void guest_callback(rt::Cpu&, uint32_t, uint32_t result, uint32_t) { ++callbacks; last_callback_result = result; }
 }
 int main() {
-    folder = fs::temp_directory_path() / ("punchout-nand-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    // A data folder named outside the system's code page (Japanese, accents),
+    // as a player's own %LOCALAPPDATA% can be: every save goes through it.
+    folder = fs::temp_directory_path() / u8"punchout-nand-セーブ-Ærøskøbing-";
+    folder += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     rt::init({{}, {}});
     auto cpu = rt::new_cpu();
     constexpr uint32_t path = 0x80100000, info = path + 0x100, buffer = path + 0x200, result = path + 0x300, block = path + 0x400;

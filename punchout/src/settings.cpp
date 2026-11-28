@@ -8,6 +8,7 @@
 #include "qilin/host/pad.hpp"
 #include "qilin/rt/system.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/path.hpp"
 #include <set>
 
 namespace punchout {
@@ -425,13 +426,11 @@ std::string settings_text(const Settings& s) {
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "punchout.ini"; }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
-    const std::filesystem::path file = settings_file(folder), tmp = file.string() + ".tmp";
+    const std::filesystem::path file = settings_file(folder);
+    std::filesystem::path tmp = file;
+    tmp += ".tmp";
     // Flush and close before replacement; either failure leaves the old file intact.
-#if defined(_WIN32)
-    FILE* out = _wfopen(tmp.c_str(), L"wb");
-#else
-    FILE* out = std::fopen(tmp.c_str(), "wb");
-#endif
+    FILE* out = qilin::rt::open_file(tmp, "wb");
     if (!out) return false;
     const std::string text = settings_text(s);
     bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size();
@@ -461,28 +460,28 @@ Settings load_settings(const std::filesystem::path& folder) {
         Settings s;
         std::string error;
         if (!parse_settings(text, s, error))
-            qilin::rt::fatal(nullptr, "%s, %s (fix it, or delete the file to get the defaults back)", file.string().c_str(),
+            qilin::rt::fatal(nullptr, "%s, %s (fix it, or delete the file to get the defaults back)", qilin::utf8_path(file).c_str(),
                              error.c_str());
-        qilin::rt::log("settings: read %s", file.string().c_str());
+        qilin::rt::log("settings: read %s", qilin::utf8_path(file).c_str());
         return s;
     }
     std::error_code read_ec;
     if (std::filesystem::exists(file, read_ec) || read_ec)
-        qilin::rt::fatal(nullptr, "cannot read %s (the existing settings have been kept)", file.string().c_str());
+        qilin::rt::fatal(nullptr, "cannot read %s (the existing settings have been kept)", qilin::utf8_path(file).c_str());
     Settings s = default_settings();
     if (read(old, text)) {  // v0.17.0's: its controls and scale carry over
         std::string error;
         if (!parse_settings(text, s, error, true))
-            qilin::rt::fatal(nullptr, "%s, %s (fix it, or delete the file to get the defaults back)", old.string().c_str(),
+            qilin::rt::fatal(nullptr, "%s, %s (fix it, or delete the file to get the defaults back)", qilin::utf8_path(old).c_str(),
                              error.c_str());
     }
-    if (!save_settings(folder, s)) qilin::rt::fatal(nullptr, "cannot write %s", file.string().c_str());
+    if (!save_settings(folder, s)) qilin::rt::fatal(nullptr, "cannot write %s", qilin::utf8_path(file).c_str());
     if (!text.empty()) {
         std::error_code ec;
         std::filesystem::rename(old, folder / "settings.ini.old", ec);
-        qilin::rt::log("settings: moved %s into %s (the old file is settings.ini.old)", old.string().c_str(), file.string().c_str());
+        qilin::rt::log("settings: moved %s into %s (the old file is settings.ini.old)", qilin::utf8_path(old).c_str(), qilin::utf8_path(file).c_str());
     } else {
-        qilin::rt::log("settings: wrote the defaults to %s", file.string().c_str());
+        qilin::rt::log("settings: wrote the defaults to %s", qilin::utf8_path(file).c_str());
     }
     return s;
 }
