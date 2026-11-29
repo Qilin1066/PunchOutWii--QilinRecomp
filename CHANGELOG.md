@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-11-29
+
+### Added
+
+- The launcher supports controller navigation. Use the D-pad or left stick to move and A/Cross to select Play, build options, or updates.
+
 ### Fixed
 - **Disc folders with any characters on Windows**: `qilin` and the game read their arguments in UTF-8 from the UTF-16 command line (`runtime/include/qilin/command_line.hpp` and `path.hpp`, Toy Commander's), not in the system's code page, so a folder named in Japanese, or with accents the code page lacks, is identified, lifted and played. Every file named from an argument (the disc's `sys` and `files`, `--json`, `-o`, `--plan`), and the game's log, is opened through its Unicode name (`qilin::rt::open_file`). `qilin_command_line_test` runs the real `qilin identify`, `info` and `lift` on a folder with a Japanese and accented name.
 - **Saves, settings and the log with any Windows user name**: the data folder is read from `LOCALAPPDATA` (and `PUNCHOUT_SAVE_DIR`) through the wide environment, `_wgetenv`, not in the system's code page, so a user name in Japanese or Cyrillic on an English Windows, or with accents the code page lacks, no longer puts saves in a mangled folder or fails to write them. The NAND's files, the pipeline cache and the settings' temporary file are opened through their Unicode names (`qilin::rt::open_file`, paths kept as `std::filesystem::path` throughout), and every path the log, the settings menu and the save history show is UTF-8 (`qilin::utf8_path`). `qilin_paths_test` sets `PUNCHOUT_SAVE_DIR` to a Japanese and accented folder and writes and reads a file there; `punchout_nand_test`, `punchout_settings_test` and `punchout_save_history_test` now save and load in such a folder.
