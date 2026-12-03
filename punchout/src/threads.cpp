@@ -87,8 +87,10 @@ struct Thread {
     std::vector<uint32_t> mutexes;  // held, for OSExitThread's unlock
 };
 
-std::mutex g_lock;  // guards the hand-over (go flags, condition variables)
-std::map<uint32_t, std::shared_ptr<Thread>> g_threads;
+// Never destroyed: parked guest threads wait on their condition variables to the end, and
+// glibc's pthread_cond_destroy blocks on one with a waiter if anything runs static destructors.
+std::mutex& g_lock = *new std::mutex;  // guards the hand-over (go flags, condition variables)
+std::map<uint32_t, std::shared_ptr<Thread>>& g_threads = *new std::map<uint32_t, std::shared_ptr<Thread>>;
 Thread* g_current = nullptr;
 std::deque<Thread*> g_ready[32];
 std::map<uint32_t, std::deque<Thread*>> g_waiters;
@@ -191,8 +193,8 @@ void block(Cpu& c, bool leaving = false) {
         if (deadline == UINT64_MAX && !has_pending_interrupts())
             rt::fatal(&c, "every guest thread is waiting, and nothing is left to wake one (deadlock)");
         const uint64_t now = time_base();
-        if (deadline > now)
-            idle_sleep((deadline - now) * 1000000000 / kTimerHz);
+        if (deadline > now)  // (a second at most: no deadline, only an interrupt pending, mustn't overflow the product)
+            idle_sleep(std::min<uint64_t>(deadline - now, kTimerHz) * 1000000000 / kTimerHz);
     }
 }
 
@@ -423,6 +425,9 @@ void release_mutex(Thread* me, uint32_t m);
 
 void OSCancelThread(Cpu& c) {
     Thread* t = thread_at(c, c.r[3]);
+    // One that has ended: nothing, as the OS's switch on the state does (it would wake the
+    // thread's join queue a second time).
+    if (t->state == kMoribund) return;
     if (t == g_current) throw ThreadExit{0};
     if (t->state == kReady) unready(t);
     if (t->waiting_on) {
@@ -735,6 +740,7 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
     HANDLE h = CreateThread(nullptr, kHostStack, [](LPVOID p) -> DWORD {
         std::unique_ptr<Start> st(static_cast<Start*>(p));
         set_this_thread_priority(Priority::high);  // the game's threads pace its frames
+        rt::prepare_crash_stack();                 // lifted calls nest deep: an overflow is reported too
         st->fn(st->arg);
         return 0;
     }, s, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -749,6 +755,7 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
     if (pthread_create(&id, &a, [](void* p) -> void* {
             std::unique_ptr<Start> st(static_cast<Start*>(p));
             set_this_thread_priority(Priority::high);  // the game's threads pace its frames
+            rt::prepare_crash_stack();                 // lifted calls nest deep: an overflow is reported too
             st->fn(st->arg);
             return nullptr;
         }, s) != 0)

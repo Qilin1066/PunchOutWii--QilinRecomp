@@ -64,6 +64,10 @@ bool take_frame(uint64_t* sequence, unsigned timeout_ms, std::vector<uint8_t>& r
         return true;
     }
     const uint32_t va = (xfb & 0x3FFFFFFFu) | 0x80000000u;  // physical or uncached: the cached view
+    // (The size is the game's render mode's, up to 65535 each way: read only inside MEM1 or MEM2.)
+    const uint64_t end = uint64_t{va} + uint64_t{width} * height * 2;
+    if (!(end <= 0x81800000u || (va >= 0x90000000u && end <= 0x94000000u)))
+        rt::fatal(nullptr, "VI shows a %ux%u frame buffer at %08X: it runs past the end of the console's memory", width, height, xfb);
     rgba.resize(size_t{width} * height * 4);
     const uint8_t* src = rt::guest_ptr(va);
     uint8_t* out = rgba.data();

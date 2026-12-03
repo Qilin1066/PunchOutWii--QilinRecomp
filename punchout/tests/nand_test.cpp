@@ -55,6 +55,13 @@ int main() {
     std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "save.dat");
     check(call("NANDCreate", path) == 0 && call("NANDCreate", path) == -6, "create and duplicate");
     check(call("NANDOpen", path, info, 0) == -8 && call("NANDOpen", path, info, 4) == -8, "invalid open modes rejected");
+    // A name a host would read as a separator or a drive never reaches the host's folders.
+    std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "..\\..\\outside.dat");
+    check(call("NANDCreate", buffer) == -8 && call("NANDOpen", buffer, info, 1) == -8 && call("NANDDelete", buffer) == -8,
+          "a path with a backslash is invalid");
+    std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "C:outside.dat");
+    check(call("NANDCreate", buffer) == -8 && call("NANDGetType", buffer, result) == -8 && call("NANDChangeDir", buffer) == -8,
+          "a path with a colon is invalid");
     check(call("NANDOpen", path, info, 3) == 0, "read-write open");
     std::memcpy(rt::guest_ptr(buffer), "old-save", 8);
     check(call("NANDWrite", info, buffer, 8) == 8, "write original save");

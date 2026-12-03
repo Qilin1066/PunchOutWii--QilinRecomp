@@ -254,16 +254,26 @@ if(QILIN_HOST)
         set_source_files_properties(punchout/tests/render_test.cpp punchout/src/renderer.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     endif()
     add_test(NAME punchout_render_test COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    # (25 minutes each: under ASan with lavapipe, CI's sanitizer job, they take many times a plain run.)
+    set_tests_properties(punchout_render_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
     # The same checks on each pixel shader path: the ubershader alone, and
     # every draw specialised to its shape (compiled as it's needed).
     add_test(NAME punchout_render_test_ubershader COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test_ubershader PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "PUNCHOUT_UBERSHADER=1")
+    set_tests_properties(punchout_render_test_ubershader PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_UBERSHADER=1")
     add_test(NAME punchout_render_test_specialized COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test_specialized PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 ENVIRONMENT "PUNCHOUT_SPECIALIZE_SYNC=1")
+    set_tests_properties(punchout_render_test_specialized PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_SPECIALIZE_SYNC=1")
     # And with every vertex in the full layout (the compact one is the default).
     add_test(NAME punchout_render_test_full_vertices COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test_full_vertices PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "PUNCHOUT_FULL_VERTICES=1")
+    set_tests_properties(punchout_render_test_full_vertices PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_FULL_VERTICES=1")
+
+    # More environment for the tests that open a Vulkan device (VAR=value;...): CI's LeakSanitizer
+    # run preloads the driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before
+    # the leak check, which then can't name (or suppress) what the driver keeps.
+    set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
+    if(QILIN_GRAPHICS_TEST_ENV)
+        set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
+                     punchout_render_test_specialized punchout_render_test_full_vertices APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+    endif()
 
     # The downloads' launcher, `Play Punch-Out` (Windows: .exe; macOS: the
     # app's program), which reads kit/game.txt (tools/player-kit/launcher).
@@ -292,6 +302,19 @@ qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
 # The real qilin on Unicode folder names (Japanese and accents: no ANSI code page holds both).
 add_test(NAME qilin_command_line_test COMMAND qilin_tests --qilin $<TARGET_FILE:qilin>)
+# The crash handler's report, from a host thread that says what it is: a bad access, and a stack
+# overflow (which needs the handler's own stack). Judged by the report; not under the sanitizers,
+# which take these faults themselves.
+if(NOT QILIN_SANITIZE)
+    add_executable(qilin_crash_report_test runtime/tests/crash_report_test.cpp)
+    target_link_libraries(qilin_crash_report_test PRIVATE qilin_rt qilin_warnings)
+    add_test(NAME qilin_crash_report_test_fault COMMAND qilin_crash_report_test fault)
+    set_tests_properties(qilin_crash_report_test_fault PROPERTIES TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "crashed: (an access violation|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread")
+    add_test(NAME qilin_crash_report_test_overflow COMMAND qilin_crash_report_test overflow)
+    set_tests_properties(qilin_crash_report_test_overflow PROPERTIES TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "crashed: (a stack overflow|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread")
+endif()
 add_executable(qilin_frame_times_test host/tests/frame_times_test.cpp)
 target_include_directories(qilin_frame_times_test PRIVATE host/include)
 target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)
@@ -312,6 +335,14 @@ set_tests_properties(punchout_threads_test_shutdown PROPERTIES TIMEOUT 30 ENVIRO
 add_test(NAME punchout_threads_test_restart COMMAND punchout_threads_test)
 set_tests_properties(punchout_threads_test_restart PROPERTIES TIMEOUT 30 ENVIRONMENT THREADS_TEST_LEAVE=restart
                      PASS_REGULAR_EXPRESSION "OSRestart started the program again(.|\n)*all passed")
+
+# The guest's clock: pauses and host stops (sleep, a debugger) left out of the time base.
+add_executable(punchout_guest_clock_test punchout/tests/guest_clock_test.cpp)
+target_include_directories(punchout_guest_clock_test PRIVATE punchout/src)
+target_link_libraries(punchout_guest_clock_test PRIVATE qilin_warnings)
+qilin_tool(punchout_guest_clock_test)
+add_test(NAME punchout_guest_clock_test COMMAND punchout_guest_clock_test)
+set_tests_properties(punchout_guest_clock_test PROPERTIES TIMEOUT 30)
 
 # The settings file's reader and writer.
 add_executable(punchout_settings_test punchout/tests/settings_test.cpp punchout/src/settings.cpp)
@@ -407,6 +438,14 @@ if(QILIN_GAME_DOL)
         set_source_files_properties(${gen_sources} PROPERTIES COMPILE_OPTIONS "/w;/bigobj")
         # Lifted code calls nest as deeply as the guest's: a large host stack.
         target_link_options(punchout PRIVATE /STACK:16777216)
+        # MSBuild compiles one project's files one at a time without this: the lifted files take long
+        # (cmake --build --parallel runs projects side by side, not one project's files).
+        # Bounded: a lifted file's compiler takes up to about 1 GB, and unbounded /MP with several
+        # builds at once ran a 32 GB PC out of memory (Mario Kart's and Simpsons' measurement).
+        set(QILIN_MSVC_MP 6 CACHE STRING "Files of the game MSVC compiles at once (/MP<n>)")
+        if(CMAKE_GENERATOR MATCHES "Visual Studio")
+            target_compile_options(punchout PRIVATE /MP${QILIN_MSVC_MP})
+        endif()
     else()
         if(QILIN_SANITIZE AND NOT QILIN_SANITIZE_LIFTED)
             set_source_files_properties(${gen_sources} PROPERTIES COMPILE_OPTIONS "-w;-fno-sanitize=all;-g0")
@@ -540,6 +579,13 @@ target_include_directories(punchout_nand_test PRIVATE punchout/src host/include)
 target_link_libraries(punchout_nand_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_nand_test)
 add_test(NAME punchout_nand_test COMMAND punchout_nand_test)
+
+# The DSP's and AI's registers and the audio DMA's clock, without a microcode or a sound device.
+add_executable(punchout_audio_dma_test punchout/tests/audio_dma_test.cpp punchout/src/dsp.cpp)
+target_include_directories(punchout_audio_dma_test PRIVATE punchout/src)
+target_link_libraries(punchout_audio_dma_test PRIVATE qilin_rt qilin_warnings)
+qilin_tool(punchout_audio_dma_test)
+add_test(NAME punchout_audio_dma_test COMMAND punchout_audio_dma_test)
 
 add_executable(qilin_analog_test host/tests/analog_test.cpp)
 target_include_directories(qilin_analog_test PRIVATE host/include)

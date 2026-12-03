@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <set>
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <system_error>
+#include <thread>
 #include <cctype>
 #include <cstdio>
 #include <map>
@@ -129,8 +133,24 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     if (uint64_t{offset} + length > ((uint64_t{e.size} + 31) & ~uint64_t{31}))
         rt::fatal(&c, "DVD read past the end of %s (%u bytes at %u)", e.path.c_str(), length, offset);
     const auto host = game_folder() / "files" / e.path;
-    FILE* f = rt::open_file(host, "rb");
-    if (!f) {
+    // One try at the read: false (with why) if the file can't be opened or gives less than it holds.
+    const auto read = [&](const char*& why) {
+        FILE* f = rt::open_file(host, "rb");
+        if (!f) {
+            why = "it can't be opened";
+            return false;
+        }
+        std::memset(rt::guest_ptr(addr), 0, length);  // reads past the end of the file, up to the 32-byte unit, give zeros
+        const bool sought = std::fseek(f, static_cast<long>(offset), SEEK_SET) == 0;
+        const size_t got = sought ? std::fread(rt::guest_ptr(addr), 1, length, f) : 0;
+        std::fclose(f);
+        why = "a short read";
+        return sought && !(got < length && offset + got < e.size);
+    };
+    const char* why = "";
+    bool ok = read(why);
+    std::error_code ec;
+    if (!ok && !std::filesystem::exists(host, ec)) {
         // Development, with part of a disc: PUNCHOUT_DEV_MISSING_FILES=<list> reads a missing file
         // as zeros and adds its name to the list (once), to find what a scene needs.
         if (const char* list = std::getenv("PUNCHOUT_DEV_MISSING_FILES")) {
@@ -146,11 +166,18 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
         rt::fatal(&c, "the game reads %s, which isn't there: extract the whole disc (files/ next to sys/)",
                   qilin::utf8_path(host).c_str());
     }
-    std::memset(rt::guest_ptr(addr), 0, length);  // reads past the end of the file, up to the 32-byte unit, give zeros
-    std::fseek(f, static_cast<long>(offset), SEEK_SET);
-    const size_t got = std::fread(rt::guest_ptr(addr), 1, length, f);
-    std::fclose(f);
-    if (got < length && offset + got < e.size) rt::fatal(&c, "short read from %s", qilin::utf8_path(host).c_str());
+    // A read that fails from a file that is there is tried again for a few seconds: a folder on a
+    // network or USB drive can stop answering for a moment (a drive spinning up, a network hiccup).
+    // The game waits, as the console's drive retries a bad sector; only then does it stop, saying
+    // why (as Mario Kart: Double Dash's drive does).
+    for (unsigned attempt = 0; !ok && attempt < 6; ++attempt) {
+        rt::log("DVD read of %u bytes at %u from %s failed (%s): trying again", length, offset, qilin::utf8_path(host).c_str(), why);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100u << attempt));  // 0.1 s, then twice as long: 6.3 s in all
+        ok = read(why);
+    }
+    if (!ok)
+        rt::fatal(&c, "DVD read from %s: %s (the folder was removed, or the drive it is on stopped answering)",
+                  qilin::utf8_path(host).c_str(), why);
     return static_cast<int32_t>(length);
 }
 

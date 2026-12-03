@@ -90,14 +90,19 @@ qilin::host::Picture picture_of(const Settings& s);
 // and where ("line 12: ..."). `legacy`: v0.17.0's settings.ini ([video]
 // scale; Escape bound to Home is moved to H, Escape now opening the menu).
 bool parse_settings(const std::string& text, Settings& out, std::string& error, bool legacy = false);
+// The same, past its mistakes: every line that reads is taken, each that
+// doesn't is said in `errors` ("line 12: ...") and left at its default.
+Settings parse_settings_keeping_going(const std::string& text, std::vector<std::string>& errors, bool legacy = false);
 
 // The file's text for the given settings, with comments explaining each part.
 std::string settings_text(const Settings& s);
 
 // punchout.ini in `folder`: read it, or write the defaults there if it's
-// missing (from v0.17.0's settings.ini, if that's there). A file that
-// doesn't read stops the program.
-Settings load_settings(const std::filesystem::path& folder);
+// missing (from v0.17.0's settings.ini, if that's there). A file with
+// mistakes doesn't stop the program: the lines that read are kept, the file
+// as it was is copied to punchout.ini.bad and written again clean, and what
+// went wrong is added to `problems` (for the player; the log has it all).
+Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, so a failure leaves the old one);
 // false if it can't be written.
 bool save_settings(const std::filesystem::path& folder, const Settings& s);
