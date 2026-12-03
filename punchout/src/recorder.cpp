@@ -1189,6 +1189,9 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         c.filter[1] = uint8_t(tap(2) + tap(3) + tap(4));
         c.filter[2] = uint8_t(tap(5) + tap(6));
     }
+    // Not a copy of depth: its bytes are one number, not three channels to
+    // blend with the lines around (Dolphin leaves the filter out of them too).
+    if (c.from_depth && !c.to_xfb) c.filter[0] = 0, c.filter[1] = 64, c.filter[2] = 0;
     c.clamp_top = command & 1;
     c.clamp_bottom = (command >> 1) & 1;
     const uint32_t blend = r.bp[0x41];
