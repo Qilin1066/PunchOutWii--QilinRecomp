@@ -313,6 +313,14 @@ add_test(NAME punchout_threads_test_restart COMMAND punchout_threads_test)
 set_tests_properties(punchout_threads_test_restart PROPERTIES TIMEOUT 30 ENVIRONMENT THREADS_TEST_LEAVE=restart
                      PASS_REGULAR_EXPRESSION "OSRestart started the program again(.|\n)*all passed")
 
+# The guest's clock: pauses and host stops (sleep, a debugger) left out of the time base.
+add_executable(punchout_guest_clock_test punchout/tests/guest_clock_test.cpp)
+target_include_directories(punchout_guest_clock_test PRIVATE punchout/src)
+target_link_libraries(punchout_guest_clock_test PRIVATE qilin_warnings)
+qilin_tool(punchout_guest_clock_test)
+add_test(NAME punchout_guest_clock_test COMMAND punchout_guest_clock_test)
+set_tests_properties(punchout_guest_clock_test PROPERTIES TIMEOUT 30)
+
 # The settings file's reader and writer.
 add_executable(punchout_settings_test punchout/tests/settings_test.cpp punchout/src/settings.cpp)
 target_include_directories(punchout_settings_test PRIVATE punchout/src host/include)
