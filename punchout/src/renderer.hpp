@@ -23,6 +23,10 @@ public:
     // The latest external frame buffer copied to `address` (in
     // TRANSFER_SRC_OPTIMAL layout, sampled usage), or null if there's none.
     const qilin::host::Image* xfb(uint32_t address) const;
+    // The picture last given to Display::present_image (xfb()'s), which the display draws again
+    // under the settings menu (present_again): it isn't reused or destroyed until another takes
+    // its place. Null: the display shows its own.
+    void set_shown(const qilin::host::Image* image);
     // Anisotropic filtering for the game's textures: 1 (the console's), 2, 4,
     // 8 or 16, up to what the GPU allows. Waits for the GPU.
     void set_anisotropy(unsigned level);

@@ -207,6 +207,7 @@ static void start_watchdog() {
     std::thread([] {
         namespace rt = qilin::rt;
         punchout::set_this_thread_priority(punchout::Priority::background);
+        rt::set_thread_role("the watchdog");
         uint32_t frames = punchout::frame_count();
         uint64_t passes = g_main_passes.load(std::memory_order_relaxed);
         unsigned game_still = 0, main_still = 0;
@@ -269,6 +270,16 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
         sound_sum += a.average_ms * a.pushes, sound_pushes += a.pushes;
         sound.max_ms = std::max(sound.max_ms, a.max_ms);
         sound.empty += a.empty, sound.dropped += a.dropped, sound.dropped_ms += a.dropped_ms, sound.ratio = a.ratio;
+        // No sound device, or one that failed: the game goes on without, and the output is tried again each second.
+        static bool sound_missing = false;  // (said once, not every second)
+        if (a.outage_ms > 0 && !sound_missing) {
+            rt::log("sound: no working output device: the game goes on without sound, and tries again each second");
+            sound_missing = true;
+        }
+        if (a.recoveries) {
+            rt::log("sound: the output device is back");
+            sound_missing = false;
+        }
     }
     if (menu && menu->frame_times_shown()) {
         char a[96], b[96];
@@ -412,6 +423,9 @@ int main(int argc, char** argv) {
     // the run before. On Windows the console closes with the game, so after
     // a crash the file is what's left to read (or send).
     rt::install_crash_handler();
+    rt::set_thread_role("the main thread (the window, drawing, presenting)");
+    // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too.
+    qilin::host::set_fatal_handler([](const char* message) { rt::fatal(nullptr, "%s", message); });
     if (!bench_dff && !render_dff) {  // (a benchmark or a replay leaves the game's log alone)
         const std::filesystem::path dir = qilin::host::user_folder(), log = dir / "punchout.log";
         std::error_code ec;
@@ -483,12 +497,13 @@ int main(int argc, char** argv) {
     }
     std::string restore_error;
     if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error))
-        rt::fatal(nullptr, "save recovery: %s (the restore request is restore-save.txt in the save folder)", restore_error.c_str());
+        rt::fatal(nullptr, "save recovery: %s", restore_error.c_str());
     punchout::load_game(qilin::native_path(folder));
     if (check_speaker) std::_Exit(check_speaker_decoder());
 
     const std::filesystem::path data = qilin::host::user_folder();
-    punchout::Settings settings = punchout::load_settings(data);
+    std::vector<std::string> settings_problems;
+    punchout::Settings settings = punchout::load_settings(data, &settings_problems);
     punchout::set_console(settings.language, settings.widescreen, settings.sound);
     const float aspect = settings.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;  // as the console tells the game (sc.cpp)
     std::unique_ptr<qilin::host::Display> display;
@@ -531,6 +546,11 @@ int main(int argc, char** argv) {
         if (!offscreen) {
             menu = std::make_unique<punchout::Menu>(*display, settings, data);
             menu->set_running_scale(scale);
+            if (!settings_problems.empty()) {  // (said on screen: the log is where few players look)
+                std::string text;
+                for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
+                menu->notify(text);
+            }
         }
     }
     std::unique_ptr<qilin::host::AudioOut> audio;
@@ -557,9 +577,12 @@ int main(int argc, char** argv) {
             bindings[c].clear();
             for (const punchout::Binding& b : settings.controls[c]) {
                 int key = -1;
-                if (b.kind == punchout::Binding::kKey && display && (key = display->key_code(b.key.c_str())) < 0)
-                    rt::fatal(nullptr, "punchout.ini: %s = key:%s, but there's no key called '%s'",
-                              punchout::control_name(static_cast<punchout::Control>(c)), b.key.c_str(), b.key.c_str());
+                if (b.kind == punchout::Binding::kKey && display && (key = display->key_code(b.key.c_str())) < 0) {
+                    // (A key this keyboard layout or SDL version doesn't name: left out, not a reason to stop.)
+                    rt::log("punchout.ini: %s = key:%s, but there's no key called '%s' here: left out",
+                            punchout::control_name(static_cast<punchout::Control>(c)), b.key.c_str(), b.key.c_str());
+                    continue;
+                }
                 bindings[c].push_back({b.kind, b.pad, key});
             }
         }
@@ -631,6 +654,11 @@ int main(int argc, char** argv) {
             punchout::before_exit();
             std::fflush(nullptr);
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+        }
+        // Full screen as last left (F11, Alt+Enter), kept for the next start.
+        if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
+            settings.fullscreen = display->fullscreen();
+            if (!punchout::save_settings(data, settings)) rt::log("the settings can't be saved");
         }
         if (menu) {
             menu->tick();
@@ -740,6 +768,7 @@ int main(int argc, char** argv) {
                 if (f->captured && display) {  // PUNCHOUT_DFF: our picture of the captured frame, beside it
                     for (const auto& c : f->copies)
                         if (const qilin::host::Image* x = c.to_xfb ? renderer->xfb(c.dest) : nullptr) {
+                            renderer->set_shown(x);
                             display->present_image(x->image, x->view, x->width, x->height, aspect, x->height / renderer_scale);
                             const std::vector<uint8_t> px = display->read_back();
                             std::string name = std::getenv("PUNCHOUT_DFF");
@@ -769,11 +798,15 @@ int main(int argc, char** argv) {
         uint32_t xfb, w, h;
         if (!punchout::take_xfb(&sequence, 0, xfb, w, h)) continue;
         if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
+            renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
             display->present_image(x->image, x->view, x->width, x->height, aspect, h);
             steer_to_vblank();
         } else {
             uint64_t s2 = sequence - 1;
-            if (punchout::take_frame(&s2, 0, rgba, w, h)) display->present(w, h, rgba.data(), aspect, h);
+            if (punchout::take_frame(&s2, 0, rgba, w, h)) {
+                if (renderer) renderer->set_shown(nullptr);
+                display->present(w, h, rgba.data(), aspect, h);
+            }
         }
         if (dump && ++shown % every == 0) {
             const std::vector<uint8_t> px = display->read_back();

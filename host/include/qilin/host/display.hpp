@@ -81,6 +81,8 @@ public:
     // Show an image drawn on this display's GPU (in TRANSFER_SRC_OPTIMAL
     // layout, with sampled usage and a colour view, its work submitted to the
     // same queue before this call), the same way. It's left as it was given.
+    // The display keeps the handles for present_again: the image must stay
+    // alive, in that layout, until the next present or present_image.
     void present_image(VkImage image, VkImageView view, uint32_t width, uint32_t height, float aspect, uint32_t lines);
     // Show the last picture again (for a menu over a paused game). Not
     // counted in frame_times().
@@ -109,6 +111,9 @@ public:
     const Picture& picture() const;
     bool fullscreen() const;
     void set_fullscreen(bool on);
+    // True once after the window entered or left full screen, however it did
+    // (F11, Alt+Enter, the menu, the window manager): for saving the setting.
+    bool take_fullscreen_changed();
     // The displays connected, by name, and moving the window to one (empty: the main one).
     std::vector<std::string> monitors() const;
     void move_to(const std::string& monitor);
@@ -126,6 +131,7 @@ public:
     void set_overlay(std::function<void(VkCommandBuffer)> overlay);
 
 private:
+    void fullscreen_on(bool on, uint32_t display);  // (set_fullscreen and move_to: the mode chosen on that display)
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

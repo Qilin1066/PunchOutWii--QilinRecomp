@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "guest_clock.hpp"
 #include "build.hpp"
 
 namespace punchout {
@@ -388,17 +389,24 @@ void civil_from_days(int64_t z, int64_t& y, unsigned& m, unsigned& d) {
 }
 
 namespace {
-std::atomic<int64_t> g_paused_ns{0};  // time spent parked, left out of the time base
+// The time base's clock: the host's, less the menu's pauses and the stretches
+// the host didn't run us (guest_clock.hpp).
+GuestClock g_clock;
+[[maybe_unused]] const bool g_clock_logged = (g_clock.on_gap = [](int64_t gap_ns) {
+    rt::log("the host's clock moved %.1f s with nothing of the game running (the PC asleep, or the program stopped): "
+            "the game's clock goes on from where it was", double(gap_ns) / 1e9);
+}, true);
+int64_t host_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_boot).count(); }
 std::atomic<bool> g_pause_asked{false};
-std::mutex g_pause_lock;
-std::condition_variable g_pause_cv;
+// Never destroyed: a guest thread parked on them at exit (the window closed
+// from the menu) would block glibc's pthread_cond_destroy (see gpu.cpp).
+std::mutex& g_pause_lock = *new std::mutex;
+std::condition_variable& g_pause_cv = *new std::condition_variable;
 bool g_parked = false;  // under g_pause_lock
 }  // namespace
 
 uint64_t time_base() {
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_boot).count() -
-                    g_paused_ns.load(std::memory_order_relaxed);
-    return g_epoch + static_cast<uint64_t>(ns) * 243u / 4000u;  // 60.75 MHz
+    return g_epoch + static_cast<uint64_t>(g_clock.read(host_ns)) * 243u / 4000u;  // 60.75 MHz
 }
 
 void request_pause(bool on) {
@@ -417,12 +425,11 @@ bool game_parked() {
 void park_if_requested() {
     if (!g_pause_asked.load(std::memory_order_relaxed)) return;
     std::unique_lock l(g_pause_lock);
-    const auto t0 = std::chrono::steady_clock::now();
+    const bool froze = g_clock.freeze(host_ns());  // the time base stands still meanwhile
     g_parked = true;
     g_pause_cv.wait(l, [] { return !g_pause_asked.load(std::memory_order_relaxed); });
     g_parked = false;
-    g_paused_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
-                          std::memory_order_relaxed);
+    if (froze) g_clock.thaw(host_ns());
 }
 
 void add_timer_source(std::function<void()> poll, std::function<uint64_t()> deadline) {
@@ -482,8 +489,9 @@ void wake_idle() {
 }
 #else
 namespace {
-std::mutex g_idle_lock;
-std::condition_variable g_idle_cv;
+// Never destroyed: a guest thread idling at exit waits on them (see gpu.cpp).
+std::mutex& g_idle_lock = *new std::mutex;
+std::condition_variable& g_idle_cv = *new std::condition_variable;
 std::atomic<bool> g_idle_woken{false};  // written under g_idle_lock; read without it while yielding
 // How early an OS sleep may end up late: within ~100 us.
 constexpr auto kSleepSlack = std::chrono::microseconds(250);

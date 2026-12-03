@@ -243,14 +243,15 @@ void poll() {
     }
     if (!dma_on()) return;
     const uint64_t now = time_base();
-    if (now >= dma_end() + kTimerHz / 10) {  // more than 100 ms behind (a stall): start again from now
-        rt::log("audio: %llu ms behind, skipping ahead", static_cast<unsigned long long>((now - dma_end()) * 1000 / kTimerHz));
-        g_dma_t0 = now;
-        return;
-    }
-    if (now < dma_end()) return;
-    play(nullptr, g_dma_current, g_dma_blocks);
-    g_dma_t0 = dma_end();
+    const uint64_t end = dma_end();
+    if (now < end) return;
+    // 100 ms or more behind (a stall): the old buffer is discarded, but the DMA still reloads and
+    // asks AX for a fresh one now. (Leaving without either played the stale buffer a period late
+    // and put off the interrupt that queues the next.)
+    const bool stalled = now - end >= kTimerHz / 10;
+    if (stalled) rt::log("audio: %llu ms behind, skipping ahead", static_cast<unsigned long long>((now - end) * 1000 / kTimerHz));
+    else play(nullptr, g_dma_current, g_dma_blocks);
+    g_dma_t0 = stalled ? now : end;
     g_dma_current = g_dma_source;
     g_dma_blocks = g_dma_control & 0x7FFF;
     if (!g_dma_blocks) rt::fatal(nullptr, "the audio DMA reloaded a buffer of 0 blocks");
@@ -373,7 +374,7 @@ void ai_write(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
         case 0x00: {
             if (v & 4) rt::fatal(&c, "the AI's sample-counter interrupt was enabled (%08X): not handled", v);
             const uint32_t counter = ai_counter();
-            if ((v ^ g_ai_control) & 1) ai_counter_restart(counter);  // run or stop, keeping the count
+            if ((v ^ g_ai_control) & 3) ai_counter_restart(counter);  // run, stop or stream-rate change, keeping the count
             g_ai_control = (v & 0x57) & ~0x08u;
             if (v & 0x20) ai_counter_restart(0);
             const unsigned rate = (v & 0x40) ? 32000 : 48000;
