@@ -83,10 +83,15 @@ bool is_port(const gx::Draw& d) {
     return float(d.scissor[2]) >= kPort * (v.x1 - v.x0) && float(d.scissor[3]) >= kPort * (v.y1 - v.y0);
 }
 
-// A state made from another for some of its draws, added to the frame. Returns its index.
-uint32_t push_like(gx::Frame& f, const gx::State& s) {
+// A state made from another for some of its draws, added to the frame: its info (the matrices it
+// holds and its view, for pictures between frames) is that one's. Returns its index.
+uint32_t push_like(gx::Frame& f, const gx::State& s, uint32_t from) {
     const uint32_t to = uint32_t(f.states.size());
     f.states.push_back(s);
+    if (f.state_info.size() == to && from < to) {
+        const gx::StateInfo info = f.state_info[from];
+        f.state_info.push_back(info);
+    }
     return to;
 }
 
@@ -202,10 +207,15 @@ void widen(gx::Frame& f, float w) {
         if (!scene_view(d, width, height) || flat(f.states[d.state])) continue;
         gx::State widened = f.states[d.state];
         for (unsigned c = 0; c < 4; ++c) widened.projection[0][c] *= k;
-        const uint32_t to = push_like(f, widened);
+        const uint32_t to = push_like(f, widened, d.state);
         made.push_back({d.state, to});
         d.state = to;
     }
+    // The cameras' own projections, as pictures between frames know them (gx::View: XF's values,
+    // p0 the x scale and p1 the x offset term): widened alike, so a widened draw is still seen
+    // as drawn through its camera's projection.
+    for (gx::View& v : f.views)
+        if (v.has_projection) v.projection[0] *= k, v.projection[1] *= k;
 }
 
 void squeeze(gx::Frame& f, float w, Place p) {
@@ -330,7 +340,7 @@ void squeeze(gx::Frame& f, float w, Place p) {
         float* row = placed.projection[0];
         const float* wrow = placed.projection[3];
         for (unsigned c = 0; c < 4; ++c) row[c] = row[c] * k + wrow[c] * anchor * (1 - k);
-        const uint32_t to = push_like(f, placed);
+        const uint32_t to = push_like(f, placed, d.state);
         made.push_back({d.state, to, anchor});
         d.state = to;
     }

@@ -24,6 +24,12 @@ void state_changed();
 // XF memory or registers [address, address + count) changed: the next draw
 // snapshots what that affects.
 void xf_changed(uint32_t address, uint32_t count);
+// A position matrix was loaded whole at XF `address` (after xf_changed for it):
+// `words` its twelve values as XF now holds them, `tag` who loaded it (gx.hpp's
+// Load::tag; 0: unknown), `view` the camera's view matrix then (twelve floats;
+// null: the view last given still holds), `id` which of its loader's things it is.
+// For pictures between frames (interp.hpp).
+void matrix_loaded(uint32_t address, const uint32_t* words, uint32_t tag, const float* view, uint32_t id = 0, uint8_t context = 0);
 // A BP register was written (the TEV colour registers latch by which half is written).
 // `changed`: the value differs from before (else only commands it triggers matter).
 void bp_written(uint32_t reg, uint32_t value, bool changed = true);

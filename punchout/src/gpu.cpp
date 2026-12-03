@@ -80,6 +80,50 @@ size_t g_dl_call_at = 0;          // PUNCHOUT_DFF: where in the commands the cal
 std::vector<uint8_t> g_fifo;  // bytes written to the pipe, not yet a whole command
 size_t g_fifo_at = 0;
 
+// Tags for position-matrix loads (gpu.hpp's load_position_matrix, tag_matrix_at; Mario Kart's):
+// the guest's side says where in the stream of bytes sent to the decoder a load
+// begins, who makes it and under which view matrix; the decoder, reaching an XF
+// load at that place, hands them to the recorder with it. A ring between the two
+// threads (one writer, one reader); when it is full a load goes untagged, which
+// only means its draws aren't blended between frames.
+struct MatrixTag {
+    uint64_t at;  // the load command's offset in the stream
+    uint32_t tag, id;
+    uint8_t context;
+    float view[12];
+};
+constexpr size_t kTagRing = 1u << 14;
+MatrixTag g_tag_ring[kTagRing];
+std::atomic<uint64_t> g_tags_written{0}, g_tags_read{0};
+std::atomic<uint64_t> g_forwarded{0};  // bytes sent on to the decoder (the guest's side; whole bursts)
+uint64_t g_stream_base = 0;           // the stream offset of g_fifo's first byte (the decoder's side)
+
+// What the guest is drawing under (gx.hpp's kContext...): set by a wrapper on the game's drawing
+// thread, the only one that loads matrices.
+uint8_t g_matrix_context = 0;
+void push_tag(uint64_t at, uint32_t tag, const float* view, uint32_t id = 0, uint8_t context = 0) {
+    const uint64_t w = g_tags_written.load(std::memory_order_relaxed);
+    if (w - g_tags_read.load(std::memory_order_acquire) >= kTagRing) return;
+    MatrixTag& t = g_tag_ring[w % kTagRing];
+    t.at = at, t.tag = tag, t.id = id, t.context = context;
+    std::memcpy(t.view, view, sizeof t.view);
+    g_tags_written.store(w + 1, std::memory_order_release);
+}
+// The tag for the load at stream offset `at`, if there is one (tags for places already passed are dropped).
+// Copied out before the entries are handed back: with the ring full, the writer's next push_tag
+// reuses the found entry at once.
+bool take_tag(uint64_t at, MatrixTag& out) {
+    uint64_t r = g_tags_read.load(std::memory_order_relaxed);
+    const uint64_t w = g_tags_written.load(std::memory_order_acquire);
+    bool found = false;
+    while (r != w && g_tag_ring[r % kTagRing].at <= at) {
+        if (g_tag_ring[r % kTagRing].at == at) out = g_tag_ring[r % kTagRing], found = true;
+        ++r;
+    }
+    g_tags_read.store(r, std::memory_order_release);
+    return found;
+}
+
 unsigned component_size(unsigned fmt) { return fmt <= 1 ? 1 : fmt <= 3 ? 2 : 4; }  // u8/s8, u16/s16, float
 unsigned index_size(unsigned how) { return how == 2 ? 1 : 2; }                  // 2 index8, 3 index16
 
@@ -553,7 +597,14 @@ void decode(Cpu& c, const uint8_t* data, size_t size, size_t& used, bool in_disp
                     changed |= g_xf[addr + i] != v;
                     g_xf[addr + i] = v;
                 }
-            if (changed) gx::xf_changed(addr, count);  // the same values again change nothing
+            // (The same values again change nothing, except a position matrix's: a load replaces
+            // what drew with the old one, for pictures between frames.)
+            if (changed || addr < 120) gx::xf_changed(addr, count);
+            if (addr < 120 && count == 12) {  // a position matrix: with its tag, if the loader gave one
+                MatrixTag tag;
+                const MatrixTag* t = !in_display_list && data == g_fifo.data() && take_tag(g_stream_base + used, tag) ? &tag : nullptr;
+                gx::matrix_loaded(addr, &g_xf[addr], t ? t->tag : 0, t ? t->view : nullptr, t ? t->id : 0, t ? t->context : uint8_t(0));
+            }
             n = 5 + 4 * count;
         } else if (op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38) {  // LOAD_INDX_A-D
             if (left < 5) return;
@@ -573,7 +624,8 @@ void decode(Cpu& c, const uint8_t* data, size_t size, size_t& used, bool in_disp
                     changed |= g_xf[addr + i] != word;
                     g_xf[addr + i] = word;
                 }
-            if (changed) gx::xf_changed(addr, words);
+            if (changed || addr < 120) gx::xf_changed(addr, words);
+            if (addr < 120 && words == 12) gx::matrix_loaded(addr, &g_xf[addr], src | 1u, nullptr);  // tagged by where it comes from
             n = 5;
         } else if (op == 0x40) {  // CALL_DL: address, size
             if (left < 9) return;
@@ -732,6 +784,7 @@ void send_burst(Cpu& c) {
     g_cp[kCpWriteLo] = static_cast<uint16_t>(cp_write);
     g_cp[kCpWriteHi] = static_cast<uint16_t>(cp_write >> 16);
     g_gp_fifo_base.store(base, std::memory_order_relaxed), g_gp_fifo_end.store(end & kFifoAddress, std::memory_order_relaxed);
+    g_forwarded.store(g_forwarded.load(std::memory_order_relaxed) + 32, std::memory_order_relaxed);
     if (!g_gpu_threaded) return consume(c, g_gather, 32);
     // To the GPU thread, a few bursts at a time: a fight's frame is 13,000 of
     // them, and each trip takes the queue's lock and may wake the thread.
@@ -766,9 +819,11 @@ void consume(Cpu& c, const uint8_t* bytes, size_t n) {
     g_stats.fifo_bytes += n;
     decode(c, g_fifo.data(), g_fifo.size(), g_fifo_at, false);
     if (g_fifo_at == g_fifo.size()) {
+        g_stream_base += g_fifo.size();
         g_fifo.clear();
         g_fifo_at = 0;
     } else if (g_fifo_at > 65536) {
+        g_stream_base += g_fifo_at;
         g_fifo.erase(g_fifo.begin(), g_fifo.begin() + static_cast<long>(g_fifo_at));
         g_fifo_at = 0;
     }
@@ -883,6 +938,25 @@ void init_gpu() {
     if (g_gpu_threaded) std::thread(gpu_thread).detach();  // runs until the process exits
 }
 uint64_t fifo_wait_ns() { return g_fifo_wait_ns.load(std::memory_order_relaxed); }
+
+void load_position_matrix(Cpu& c, uint32_t matrix, uint32_t xf_address, uint32_t tag, const float view[12], uint32_t id) {
+    // Where the command will start in the decoder's stream: the bursts sent on so far and the
+    // bytes gathered since. (Unlinked, nothing reaches the decoder and there is nothing to tag;
+    // tag 0 is no tag at all.)
+    if (linked() && tag != 0 && view) push_tag(g_forwarded.load(std::memory_order_relaxed) + g_gathered, tag, view, id, g_matrix_context);
+    pipe_write(c, 0x10, 1);
+    pipe_write(c, (11u << 16) | (xf_address & 0xFFFFu), 4);
+    for (unsigned i = 0; i < 12; ++i) pipe_write(c, rt::peek32(matrix + 4 * i), 4);
+}
+
+void tag_matrix_at(uint64_t stream_offset, uint32_t tag, const float view[12], uint32_t id, uint8_t context) {
+    push_tag(stream_offset, tag, view, id, context);
+}
+uint8_t set_matrix_context(uint8_t context) {
+    const uint8_t before = g_matrix_context;
+    g_matrix_context = context;
+    return before;
+}
 
 Stats gpu_stats() {
     std::lock_guard l(g_stats_lock);

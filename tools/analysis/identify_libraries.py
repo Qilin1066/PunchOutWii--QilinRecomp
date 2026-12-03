@@ -400,6 +400,9 @@ EXCEPTIONS = [
     # four functions after it are the Balance Board's weight maths in doubles and its two
     # WPAD callbacks, whose addresses the lifted WBC code passes to WPAD: WBC's, lifted.
     (0x80215B90, 0x80215FF8, "lift", "revolution/wbc: weight calculation and its WPAD callbacks, after VI's last function"),
+    # GX is lifted whole (v0.8.0), but for its position-matrix loader: native, writing the same
+    # bytes, so the recorder knows who loaded each matrix (pictures between frames, mtxtag.cpp).
+    (0x801F5AF4, 0x801F5B44, "replace", "revolution/gx: GXLoadPosMtxImm, natively with a tag for pictures between frames (mtxtag.cpp)"),
 ]
 
 

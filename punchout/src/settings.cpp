@@ -188,6 +188,8 @@ namespace {
 
 // The HUD's places, in Hud's order.
 constexpr const char* kHuds[] = {"edges", "middle", "stretched"};
+// The frame rates, in FrameRate's order.
+constexpr const char* kFrameRates[] = {"original", "display", "unlimited"};
 
 // Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
 bool parse_lines(const std::string& text, Settings& out, std::vector<std::string>& errors, bool legacy, bool keep_going) {
@@ -319,6 +321,11 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.true_color)) return false;
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
+            } else if (name == "frame_rate") {
+                unsigned pick = 0;
+                while (pick < 3 && v != kFrameRates[pick]) ++pick;
+                if (pick == 3) return fail("frame_rate is original, display or unlimited");
+                s.frame_rate = FrameRate(pick);
             } else if (name == "gpu") {
                 s.gpu = value;
             } else if (name == "performance_overlay") {
@@ -333,7 +340,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud scaling smooth look scanlines mask internal_scale anisotropy true_color vsync gpu "
+                            "' (preset fullscreen monitor aspect hud scaling smooth look scanlines mask internal_scale anisotropy true_color vsync frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -486,6 +493,11 @@ std::string settings_text(const Settings& s) {
         "true_color = " + b(s.true_color) + "\n"
         "# vsync: true, no tearing; false, the lowest latency.\n"
         "vsync = " + b(s.vsync) + "\n"
+        "# Pictures a second: original (the game's own 60, each shown as it comes), display (pictures drawn\n"
+        "# between the game's frames, one for each refresh of a faster display) or unlimited (as fast as they\n"
+        "# draw, without vsync). The last two show the game one frame (17 ms) later, and moving things\n"
+        "# between its frames may not all be placed right: see docs/enhancements.md.\n"
+        "frame_rate = " + kFrameRates[unsigned(s.frame_rate)] + "\n"
         "# The graphics device, by name (empty: the best one).\n"
         "gpu = " + q(s.gpu) + "\n"
         "# Frame rate, 1% and 0.1% lows and recent frame times in a corner (F3 switches it).\n"

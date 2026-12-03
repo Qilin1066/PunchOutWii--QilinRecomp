@@ -48,6 +48,10 @@ bool key_reserved(const std::string& name);
 // screen's edges, in the middle (where the console's picture would be), or
 // stretched with the picture.
 enum class Hud : uint8_t { edges, middle, stretched };
+// Pictures a second: the game's own 60 (each frame shown as it comes), the
+// display's refresh rate, or as many as the computer draws. Above the game's
+// own they are pictures drawn between its frames (interp.hpp).
+enum class FrameRate : uint8_t { original, display, unlimited };
 
 struct Settings {
     // [display]
@@ -69,6 +73,7 @@ struct Settings {
     unsigned anisotropy = 1;          // texture filtering: 1 (the console's), 2, 4, 8 or 16
     bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (the "original" preset)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
+    FrameRate frame_rate = FrameRate::original;  // above 60: pictures between the game's frames (off by default)
     std::string gpu;                  // the graphics device's name (empty: the best one)
     bool performance_overlay = false; // frame rate, 1% and 0.1% lows and frame times in a corner (F3 switches it)
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't

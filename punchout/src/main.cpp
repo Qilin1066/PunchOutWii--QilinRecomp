@@ -35,6 +35,7 @@
 #include "boot.hpp"
 #include "audio.hpp"
 #include "enhance.hpp"
+#include "interp.hpp"
 #include "hw.hpp"
 #include "gx.hpp"
 #include "gpu.hpp"
@@ -472,6 +473,7 @@ int main(int argc, char** argv) {
     rt::provide(punchout::sc_replacements());
     rt::provide(punchout::wpad_replacements());
     rt::provide(punchout::nand_replacements());
+    rt::provide(punchout::mtxtag::replacements());  // the tagged matrix loader: pictures between frames (interp.hpp)
     punchout::init_hardware();
     if (bench_dff) {  // then out at once: the GPU thread is waiting, and exit's destructors would wait for it
         const int code = punchout::bench_recording(bench_dff, bench_times);
@@ -698,6 +700,25 @@ int main(int argc, char** argv) {
     auto last = t0;
     bool wait_control_release = false;
     uint64_t sequence = 0, shown = 0;
+    // Pictures between frames (interp.hpp): when the newest frame came, what VI shows, and the
+    // clock for presents that nothing else paces. PUNCHOUT_PRESENT_HZ stands in for a display's
+    // refresh where there is none (--offscreen), for tests; PUNCHOUT_DUMP_BURST: see the dump.
+    const double present_hz_override = [] {
+        const char* t = std::getenv("PUNCHOUT_PRESENT_HZ");
+        return t ? std::clamp(std::atof(t), 1.0, 1000.0) : 0.0;
+    }();
+    const uint32_t dump_burst = [] {
+        const char* t = std::getenv("PUNCHOUT_DUMP_BURST");
+        return t ? uint32_t(std::clamp(std::atoi(t), 1, 16)) : 1u;
+    }();
+    const auto clock_ns = [] {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    uint64_t arrived_ns = 0, next_present_ns = 0;
+    uint32_t vi_xfb = 0, vi_h = 0;
+    bool was_between = false, was_unlimited = false;
+    double shown_phase = 1.0;
+    std::unique_ptr<punchout::gx::Frame> waiting_frame;  // taken while waiting to present, drawn next pass
     std::vector<uint8_t> rgba;
     if (display) start_watchdog();
 #if defined(QILIN_IOS)
@@ -858,11 +879,42 @@ int main(int argc, char** argv) {
             return t ? std::atof(t) : -1.0;
         }();
         if (specialize_from >= 0) renderer->set_specialization(punchout::frame_count() / 60.0 >= specialize_from);
+        // The frame rate (interp.hpp): the game's own, or pictures between its frames at the
+        // display's rate (or as fast as they draw, without vsync). The display's refresh as last
+        // looked at (below), or PUNCHOUT_PRESENT_HZ's stand-in.
+        const double present_hz = present_hz_override > 0 ? present_hz_override : punchout::g_display_hz.load(std::memory_order_relaxed);
+        if (punchout::interp::supported()) punchout::interp::set_frame_rate(settings.frame_rate, present_hz);
+        // (At the display's rate on a display no faster than the game there is nothing to put
+        // between: the frames as they come, with no tick of latency added.)
+        const bool between = punchout::interp::between_frames() && (punchout::interp::unlimited() || present_hz > 60.5);
+        if (between != was_between) {
+            renderer->discard_held();
+            arrived_ns = next_present_ns = 0;
+            rt::log(between ? "frame rate: pictures between the game's frames (%s)" : "frame rate: the game's own%s",
+                    !between ? "" : punchout::interp::unlimited() ? "unlimited, no vsync" : "the display's refresh rate");
+            was_between = between;
+        }
+        if (display->sdl_window() && punchout::interp::unlimited() && display->picture().vsync) {  // unlimited presents without waiting for the retrace
+            qilin::host::Picture p = display->picture();
+            p.vsync = false;
+            display->set_picture(p);
+            was_unlimited = true;
+        } else if (!punchout::interp::unlimited() && was_unlimited) {  // and back to the settings' own
+            display->set_picture(punchout::picture_of(settings));
+            was_unlimited = false;
+        }
+        bool frame_came = false;
         // Draw what the guest recorded, then show what VI shows.
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
-            if (auto f = punchout::gx::next_frame(i == 0 ? 4 : 0)) {
+            if (auto f = waiting_frame ? std::move(waiting_frame) : punchout::gx::next_frame(between ? 0 : i == 0 ? 4 : 0)) {
                 for (const auto& c : f->copies)
                     if (c.to_xfb) xfb_widening[c.dest & 0x1FFFFFFFu] = f->widening;
+                if (between) {  // drawn as ever, and kept: the pictures until the next one are blended towards it
+                    if (f->captured) rt::log("PUNCHOUT_DFF: no picture of the captured frame while pictures between frames are on (frame_rate)");
+                    renderer->render_held(std::move(f));
+                    arrived_ns = clock_ns(), frame_came = true;
+                    continue;
+                }
                 renderer->render(*f);
                 if (f->captured && display) {  // PUNCHOUT_DFF: our picture of the captured frame, beside it
                     for (const auto& c : f->copies)
@@ -895,30 +947,106 @@ int main(int argc, char** argv) {
         // 5 s, the log has it with how evenly frames reached the screen.
         if (display) report_timing(display.get(), menu.get(), audio.get());
         uint32_t xfb, w, h;
-        if (!punchout::take_xfb(&sequence, 0, xfb, w, h)) continue;
-        if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
+        const bool vi_new = punchout::take_xfb(&sequence, 0, xfb, w, h);
+        if (vi_new) vi_xfb = xfb, vi_h = h;
+        // Pictures between frames (Mario Kart's pacing): one a pass, each at the phase of the
+        // moment it will be seen, from the frame before (just above 0) to the newest (1, a tick
+        // after it came). Not while VI shows nothing or before a frame is held: then, and at the
+        // game's own rate, the path below, which shows each frame as VI shows it and nothing else.
+        const punchout::gx::Frame* newest = between ? renderer->held() : nullptr;
+        if (newest && vi_xfb) {
+            const bool vsynced = display->sdl_window() && display->picture().vsync;
+            uint64_t now = clock_ns(), seen = now;
+            if (punchout::interp::unlimited()) {
+                // as fast as they draw
+            } else if (vsynced) {
+                // The present itself waits for the display; the picture is seen at the next vblank.
+                uint64_t vblank = 0, period = 0;
+                if (punchout::display_vblank(vblank, period) && period) seen = vblank + ((now > vblank ? (now - vblank) / period : 0) + 1) * period;
+            } else {
+                // No vsync, or no window: a clock at the display's rate (60 if that isn't known).
+                const uint64_t period = static_cast<uint64_t>(1e9 / (present_hz > 0 ? present_hz : 60.0));
+                if (next_present_ns == 0 || now > next_present_ns + 4 * period) next_present_ns = now;  // the start, or after a stall
+                // Until the present: a frame that comes meanwhile is drawn at once (the pass
+                // again, the present still at its time).
+                if (now + 1'000'000 < next_present_ns && (waiting_frame = punchout::gx::next_frame(unsigned((next_present_ns - now) / 1'000'000)))) continue;
+                now = clock_ns();
+                if (now < next_present_ns) std::this_thread::sleep_for(std::chrono::nanoseconds(next_present_ns - now));
+                seen = next_present_ns;
+                next_present_ns += period;
+            }
+            const double phase = punchout::interp::phase(arrived_ns, seen);
+            const qilin::host::Image* x = phase < 1.0 ? renderer->render_between(float(phase)) : nullptr;
+            float picture_aspect = console_shape * newest->widening;
+            if (!x) {  // the newest frame itself (its phase has come, or it can't be blended): its own picture
+                uint32_t at = vi_xfb;
+                for (const auto& c : newest->copies)
+                    if (c.to_xfb) at = c.dest;
+                x = renderer->xfb(at);
+                if (!x) x = renderer->xfb(vi_xfb), picture_aspect = aspect_for(vi_xfb);
+                shown_phase = 1.0;
+            } else {
+                shown_phase = phase;
+            }
+            if (!x) continue;  // (no picture of it yet)
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-            display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
-            steer_to_vblank();
+            display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
+            if (frame_came) steer_to_vblank();
         } else {
-            uint64_t s2 = sequence - 1;
-            if (punchout::take_frame(&s2, 0, rgba, w, h)) {
-                if (renderer) renderer->set_shown(nullptr);
-                display->present(w, h, rgba.data(), console_shape, h);
+            if (!vi_new) {
+                if (between) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (frames aren't waited for above)
+                continue;
+            }
+            shown_phase = 1.0;
+            if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
+                renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
+                display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
+                steer_to_vblank();
+            } else {
+                uint64_t s2 = sequence - 1;
+                if (punchout::take_frame(&s2, 0, rgba, w, h)) {
+                    if (renderer) renderer->set_shown(nullptr);
+                    display->present(w, h, rgba.data(), console_shape, h);
+                }
             }
         }
         if (dump && ++shown % every == 0) {
-            const std::vector<uint8_t> px = display->read_back();
-            char name[512];
-            std::snprintf(name, sizeof name, "%s/frame%05llu.ppm", dump, static_cast<unsigned long long>(shown / every));
-            if (FILE* fp = std::fopen(name, "wb")) {
+            const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
+                FILE* fp = std::fopen(name, "wb");
+                if (!fp) return;
                 std::fprintf(fp, "P6\n1280 720\n255\n");
                 for (size_t i = 0; i + 3 < px.size(); i += 4) std::fwrite(&px[i], 1, 3, fp);
                 std::fclose(fp);
                 dump_index << std::filesystem::path(name).filename().string() << ',' << sequence << '\n';
                 dump_index.flush();
                 if (!dump_index) rt::fatal(nullptr, "capture frame index write failed");
-                rt::log("dumped %s at %.1f s of game time", name, punchout::frame_count() / 60.0);
+                rt::log("dumped %s at %.1f s of game time (phase %.3f)", name, punchout::frame_count() / 60.0, phase);
+            };
+            char name[512];
+            std::snprintf(name, sizeof name, "%s/frame%05llu.ppm", dump, static_cast<unsigned long long>(shown / every));
+            write(name, display->read_back(), shown_phase);
+            // PUNCHOUT_DUMP_BURST=n, with pictures between frames: the same two frames at phases 1/n
+            // to n/n as well (whatever the clock says), for comparing a picture between with its
+            // neighbours: frame00012_1of4.ppm ... The last is the newest frame itself. (Mario Kart's.)
+            if (const punchout::gx::Frame* kept = between && dump_burst > 1 && vi_xfb ? renderer->held() : nullptr) {
+                for (uint32_t k = 1; k <= dump_burst; ++k) {
+                    const double phase = double(k) / double(dump_burst);
+                    const qilin::host::Image* x = k < dump_burst ? renderer->render_between(float(phase)) : nullptr;
+                    const bool blended = x != nullptr;
+                    if (!x) {
+                        uint32_t at = vi_xfb;
+                        for (const auto& c : kept->copies)
+                            if (c.to_xfb) at = c.dest;
+                        x = renderer->xfb(at);
+                    }
+                    if (!x) break;
+                    renderer->set_shown(x);
+                    display->present_image(x->image, x->view, x->width, x->height, console_shape * kept->widening,
+                                           vi_h ? vi_h : x->height / renderer_scale);
+                    std::snprintf(name, sizeof name, "%s/frame%05llu_%uof%u%s.ppm", dump, static_cast<unsigned long long>(shown / every), k,
+                                  dump_burst, blended || k == dump_burst ? "" : "_unblended");
+                    write(name, display->read_back(), phase);
+                }
             }
         }
     }

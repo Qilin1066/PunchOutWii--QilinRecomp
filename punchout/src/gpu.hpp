@@ -4,6 +4,8 @@
 #include <functional>
 #include <cstdint>
 
+#include "qilin/rt/cpu.hpp"
+
 namespace punchout {
 
 namespace gx {
@@ -21,6 +23,18 @@ void init_gpu();
 Stats gpu_stats();
 // How long the guest has waited for room in the GPU thread's queue, in all.
 uint64_t fifo_wait_ns();
+
+// A position matrix load as GXLoadPosMtxImm writes it (mtxtag.cpp, the guest's thread):
+// command 0x10, eleven more words than one, the XF address, and the twelve words at guest
+// address `matrix`, to the pipe; and for the recorder, who loads it (gx.hpp's Load::tag), which
+// of the caller's things it is (`id`, 0: nothing to tell) and the camera's view matrix then
+// (twelve floats, GX's layout). Tag 0 (and no view): untagged. As Mario Kart's.
+void load_position_matrix(qilin::rt::Cpu& c, uint32_t matrix, uint32_t xf_address, uint32_t tag, const float view[12], uint32_t id = 0);
+// The same tag for the tests, which write their own bytes: for the XF load that starts
+// `stream_offset` bytes into everything sent on to the decoder so far.
+void tag_matrix_at(uint64_t stream_offset, uint32_t tag, const float view[12], uint32_t id = 0, uint8_t context = 0);
+// The context (gx.hpp's kContext...) the matrices loaded from now on carry; returns the one before.
+uint8_t set_matrix_context(uint8_t context);
 
 // punchout --bench-record <file.dff> [times]: decode and record a frame
 // captured with PUNCHOUT_DFF that many times (default 200) and print how

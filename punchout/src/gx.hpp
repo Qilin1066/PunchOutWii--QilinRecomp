@@ -135,6 +135,42 @@ struct Sampler {
     bool operator==(const Sampler&) const = default;
 };
 
+// ---- for pictures between two frames (interp.hpp, docs/enhancements.md; Mario Kart's)
+//
+// Position matrices are loaded into ten slots (XF rows 0, 3, ... 27: GX_PNMTX0-9).
+// Every load of one in a frame is recorded with who loaded it (its tag:
+// GXLoadPosMtxImm's caller with bit 1 set, or for an indexed load the matrix's
+// own address with bit 0 set; 0: unknown) and the camera's view matrix as it
+// was then, so the same load can be found in the frame before and the two blended.
+constexpr unsigned kMatrixSlots = 10;
+constexpr uint32_t kNoLoad = 0xFFFFFFFFu;
+constexpr uint16_t kNoView = 0xFFFFu;
+// A load's context: the game function it was made under, where a native wrapper says so.
+constexpr uint8_t kContextNone = 0, kContextFollowsWorld = 1;  // 1: a flat mark that follows something in the 3D scene
+struct Load {
+    uint32_t tag;
+    // Which of the things one caller draws this is, where the loader can tell (mtxtag.cpp: an
+    // object's own matrix's address); 0 where it can't. Loads pair by tag, id and slot.
+    uint32_t id;
+    uint8_t context;  // what was being drawn when it was loaded: kContext...
+    uint16_t slot, view;  // view: index into the frame's views (kNoView: not known)
+    float mv[12];         // the matrix loaded (model and view), three rows of four
+};
+// A camera's view matrix (the one current when a tagged matrix was loaded), and
+// the perspective projection drawn with under it that reaches farthest (XF 0x1020-0x1025).
+struct View {
+    float m[12];
+    float projection[6];
+    bool has_projection;
+};
+// Beside each State: the load each matrix slot holds (index into the frame's
+// loads; kNoLoad: loaded in an earlier frame or never) and the view current when
+// the state was made.
+struct StateInfo {
+    uint32_t load[kMatrixSlots];
+    uint16_t view;
+};
+
 struct Draw {
     uint32_t state;        // index into the frame's states
     uint32_t has;          // Has bits
@@ -150,7 +186,15 @@ struct Draw {
     int32_t textures[8];   // texture ids (-1: none)
     Sampler samplers[8];
     uint32_t primitive = 0;  // the decoder's serial number of the primitive it came from (PUNCHOUT_DFF's .prims)
+    uint32_t tag = 0;        // who loaded the position matrix it draws with (Load::tag)
+    uint8_t context = 0;     // ... and under what (Load::context)
 };
+// Who loaded a draw's position matrix: the address GXLoadPosMtxImm was called
+// from with bit 1 set, an indexed load's source address with bit 0 set, or 0
+// when not known (a matrix left from an earlier frame, or loaded some other way).
+inline uint32_t draw_tag(const Draw& d) { return d.tag; }
+// What its position matrix was loaded under (kContextNone, kContextFollowsWorld).
+inline uint8_t draw_context(const Draw& d) { return d.context; }
 
 // An EFB copy: to a texture in guest memory, or to an external frame buffer.
 struct Copy {
@@ -215,6 +259,9 @@ struct Frame {
     std::vector<SmallVertex, Unfilled<SmallVertex>> small;  // draws with PipelineKey::small_vertices index these
     std::vector<uint32_t, Unfilled<uint32_t>> indices;
     std::vector<State> states;
+    std::vector<StateInfo> state_info;  // one for each state (pictures between frames)
+    std::vector<Load> loads;            // the position matrices loaded, in order
+    std::vector<View> views;            // the cameras' views they were loaded under
     std::vector<Draw> draws;
     std::vector<Copy> copies;
     std::vector<Packet> packets;
@@ -225,14 +272,17 @@ struct Frame {
     // How many times wider than the console's own shape the frame is shown (hud.hpp's place: 1, or
     // the widening asked for when it holds a 3D scene; its cameras and flat parts are placed for it).
     float widening = 1.0f;
+    uint64_t serial = 0;  // the recorder's count of frames ended, this one's (1 for the first)
     // Empty again, keeping the vectors' capacity (recycle_frame). A new
     // member must be reset here too.
     void clear() {
         vertices.clear(), small.clear(), indices.clear(), states.clear(), draws.clear(), copies.clear(), packets.clear();
+        state_info.clear(), loads.clear(), views.clear();
         textures.clear(), released.clear();
         alpha_target = true;
         captured = false;
         widening = 1.0f;
+        serial = 0;
     }
 };
 // PUNCHOUT_DFF: the frame the next XFB copy ends is the captured one.

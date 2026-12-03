@@ -6,8 +6,10 @@
 // Covers what the game's boot screens don't reach: logic ops (with the GPU's
 // own and with the blending approximation), line widths and point sizes (and
 // their one-pixel fallbacks), Z textures (late and early Z), EFB copies of
-// depth, and the RG8/GB8 copy formats. Exit 77 (skipped) without a Vulkan 1.3
-// device.
+// depth, and the RG8/GB8 copy formats; and pictures between two frames
+// (Renderer::render_between, Mario Kart's cases). Exit 77 (skipped) without a
+// Vulkan 1.3 device.
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -25,9 +27,16 @@
 #include "qilin/host/vulkan.hpp"
 #include "qilin/rt/system.hpp"
 
+// The renderer's pictures between frames ask whether the tagged matrix loader is in the build
+// (interp::supported): here it isn't, and the tests tag their loads themselves.
+namespace punchout::mtxtag {
+bool installed() { return false; }
+}  // namespace punchout::mtxtag
+
 namespace rt = qilin::rt;
 namespace host = qilin::host;
 namespace gx = punchout::gx;
+namespace interp = punchout::interp;
 
 namespace {
 
@@ -172,12 +181,44 @@ struct Target {
         const uint32_t cmd = 1u << 14;
         g.BP(0x52, cmd);
         gx::record_copy(g.regs(), cmd);  // ends the frame
+        auto px = shown();
+        if (clear_after) g.clear();  // the next scenario starts black and far
+        return px;
+    }
+    // A frame ended by its copy to the XFB, which also clears the EFB (black, and far where
+    // `clearing`; else its depth is left, as Punch-Out's fights leave it). `hold`: the renderer
+    // keeps it, for pictures between.
+    std::vector<uint8_t> end_frame(Gx& g, bool hold, bool clearing = true) {
+        g.BP(0x4F, 0), g.BP(0x50, 0), g.BP(0x51, 0xFFFFFF);
+        g.BP(0x49, 0), g.BP(0x4A, 639u | (527u << 10));
+        g.BP(0x4B, kXfb >> 5), g.BP(0x4D, 640 / 16), g.BP(0x4E, 256);
+        const uint32_t z = g.bp[0x40];
+        if (!clearing) g.BP(0x40, z & ~(1u << 4));  // (a clear writes depth where Z updates are on)
+        const uint32_t cmd = (1u << 14) | (1u << 11);
+        g.BP(0x52, cmd);
+        gx::record_copy(g.regs(), cmd);
+        if (!clearing) g.BP(0x40, z);
+        return shown(hold);
+    }
+    // The frames recorded are drawn, and the frame buffer read back.
+    std::vector<uint8_t> shown(bool hold = false) {
         while (auto f = gx::next_frame(0)) {
-            renderer.render(*f);
-            gx::recycle_frame(std::move(f));
+            if (hold) {
+                renderer.render_held(std::move(f));
+            } else {
+                renderer.render(*f);
+                gx::recycle_frame(std::move(f));
+            }
         }
+        return read(renderer.xfb(kXfb));
+    }
+    // The picture between the two frames held, at `phase`; empty if the renderer gives none.
+    std::vector<uint8_t> between(float phase) {
+        const host::Image* x = renderer.render_between(phase);
+        return x ? read(x) : std::vector<uint8_t>{};
+    }
+    std::vector<uint8_t> read(const host::Image* x) {
         vkDeviceWaitIdle(gpu.device);
-        const host::Image* x = renderer.xfb(kXfb);
         if (!x) rt::fatal(nullptr, "render_test: no XFB image");
         const VkImage image = x->image;
         const uint32_t w = x->width, h = x->height;
@@ -207,7 +248,6 @@ struct Target {
         std::vector<uint8_t> px(static_cast<const uint8_t*>(buf.mapped), static_cast<const uint8_t*>(buf.mapped) + size_t(w) * h * 4);
         vkDestroyCommandPool(gpu.device, pool, nullptr);
         buf.destroy(gpu);
-        if (clear_after) g.clear();  // the next scenario starts black and far
         return px;
     }
 };
@@ -441,6 +481,154 @@ void rg8_gb8(Target& t, Gx& g) {
         check(near(p, want, want, want), std::string(gb ? "GB8" : "RG8") + " copies sample with intensity from " +
                                              (gb ? "green" : "red") + ": " + rgb(p));
     }
+}
+
+// ---- pictures between frames (interp.hpp; Mario Kart's render_test cases)
+
+// A perspective projection for the scenes below: x and y of a point ten units ahead reach the
+// picture's edge at 5; near 1, far 400 (the cut and jump rules are in shares of the far
+// distance: a camera step over 1.56 here is a cut, a model's over 3.1 a jump).
+void perspective(Gx& g) {
+    g.XFf(0x1020, 2.0f), g.XFf(0x1021, 0.0f), g.XFf(0x1022, 2.0f), g.XFf(0x1023, 0.0f);
+    g.XFf(0x1024, -1.0f / 399.0f), g.XFf(0x1025, -400.0f / 399.0f), g.XF(0x1026, 0);
+}
+struct Mat {
+    float m[12];
+};
+Mat camera_at(float x) { return {{1, 0, 0, -x, 0, 1, 0, 0, 0, 0, 1, 0}}; }
+// A model turned `degrees` about the axis towards the camera, at (x, y) ten units ahead.
+Mat model_at(float x, float y, float degrees = 0) {
+    const float a = degrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+    return {{c, -s, 0, x, s, c, 0, y, 0, 0, 1, -10}};
+}
+// A white rectangle (half sizes w, h) drawn with the model matrix under the view, its load
+// tagged `tag` as the native loader tags it (gpu.cpp hands the recorder the same).
+void object(Gx& g, const Mat& view, const Mat& model, uint32_t tag, float w = 0.25f, float h = 0.25f) {
+    Mat mv = model;
+    for (int r = 0; r < 3; ++r) mv.m[4 * r + 3] += view.m[4 * r + 3];  // the cameras here only move
+    for (unsigned i = 0; i < 12; ++i) g.xf[i] = f2u(mv.m[i]);
+    gx::xf_changed(0, 12);
+    gx::matrix_loaded(0, g.xf, tag, view.m);
+    quad(g, -w, h, w, -h, 0, 255, 255, 255);
+}
+// The middle of what is lit in a window, and its extent.
+struct Blob {
+    double x = 0, y = 0;
+    int n = 0, w = 0, h = 0;
+};
+Blob blob(const std::vector<uint8_t>& px, int x0, int y0, int x1, int y1) {
+    Blob b;
+    int lx = 1 << 20, hx = -1, ly = 1 << 20, hy = -1;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            if (at(px, x, y)[0] > 128) b.x += x + 0.5, b.y += y + 0.5, ++b.n, lx = std::min(lx, x), hx = std::max(hx, x), ly = std::min(ly, y), hy = std::max(hy, y);
+    if (b.n) b.x /= b.n, b.y /= b.n, b.w = hx - lx + 1, b.h = hy - ly + 1;
+    return b;
+}
+std::string num(double v) {
+    char s[32];
+    std::snprintf(s, sizeof s, "%.1f", v);
+    return s;
+}
+
+// Two frames, the camera moving 0.4 to the right between them: an object that
+// moves, one that turns 170 degrees, one that jumps, one only in the newer
+// frame and one only in the older. Screen x of world x under a camera at e:
+// 320 + 64 (x - e). `clearing`: the frames end by clearing the EFB; else the
+// renderer keeps what each started from (Punch-Out's fights leave the depth).
+void between_frames(Target& t, Gx& g, bool clearing) {
+    const std::string how = clearing ? "" : " (frames that don't clear)";
+    const auto frame = [&](int n) {
+        perspective(g);
+        const Mat cam = camera_at(n ? 0.4f : 0.0f);
+        object(g, cam, model_at(n ? -1.0f : -2.0f, 3.0f), 0x80100000u);              // moves one unit
+        object(g, cam, model_at(2.0f, 3.0f, n ? 170.0f : 0.0f), 0x80100040u, 0.5f, 0.05f);  // a bar, turning
+        object(g, cam, model_at(n ? 3.0f : -3.0f, -1.5f), 0x80100080u);              // jumps six units
+        if (n) object(g, cam, model_at(0.0f, -3.5f), 0x801000C0u);                   // new in the second frame
+        else object(g, cam, model_at(3.0f, -3.5f), 0x80100100u);                     // gone from the second
+        return t.end_frame(g, true, clearing);
+    };
+    t.end_frame(g, true, clearing);  // (the frame before the first ends as the others do)
+    const auto a = frame(0), b = frame(1);
+    const auto& pc = t.renderer.pairing();
+    check(pc.paired == 2 && pc.jumped == 1 && pc.alone == 2 && pc.cuts == 0,
+          "matrices pair by tag: " + std::to_string(pc.paired) + " paired, " + std::to_string(pc.jumped) + " jumped, " +
+              std::to_string(pc.alone) + " alone (2, 1, 2)" + how);
+    const auto one = t.between(1.0f), half = t.between(0.5f);
+    check(!one.empty() && one == b, "the picture at phase 1 is the frame's own, pixel for pixel" + how);
+    if (half.empty()) return check(false, "no picture between the two frames" + how);
+    // At 0.5 the camera is at 0.2. The mover is at -1.5: x = 320 + 64 * -1.7 = 211.2 (the frames: 192 and 230.4).
+    const Blob mover = blob(half, 100, 20, 300, 130);
+    check(std::abs(mover.x - 211.2) < 1.0 && mover.n > 800, "half way, a moving object is half way: x " + num(mover.x) + " (211.2)" + how);
+    // The bar is 64 pixels long: at 85 degrees it stands (blending the matrices' entries would leave a speck).
+    const Blob bar = blob(half, 380, 20, 520, 150);
+    check(bar.h > 45 && bar.w < 20 && std::abs(bar.x - (320 + 64 * 1.8)) < 1.5,
+          "half way through a half turn, a bar stands on end: " + std::to_string(bar.w) + " x " + std::to_string(bar.h) + " at x " + num(bar.x) + how);
+    // The jumper is where the newer frame has it (3), seen from 0.2: 499.2. Nothing at the place half way.
+    const Blob jumper = blob(half, 420, 300, 600, 400), midway = blob(half, 250, 300, 400, 400);
+    check(std::abs(jumper.x - 499.2) < 1.0 && midway.n == 0,
+          "an object that jumps isn't shown half way: x " + num(jumper.x) + " (499.2), " + std::to_string(midway.n) + " pixels in between" + how);
+    // The new object stays put in the world (0) under the blended camera: 307.2. The one that left is gone.
+    const Blob fresh = blob(half, 200, 420, 420, 528), gone = blob(half, 440, 420, 640, 528);
+    check(std::abs(fresh.x - 307.2) < 1.0 && gone.n == 0, "an object new in the frame stands still in the world, one gone from it isn't drawn: x " +
+                                                              num(fresh.x) + " (307.2), " + std::to_string(gone.n) + " pixels of the other" + how);
+    // Phase 0 with everything paired is the frame before (the same draws, its matrices).
+    const auto pair = [&](int n) {
+        perspective(g);
+        const Mat cam = camera_at(n ? 0.4f : 0.0f);
+        object(g, cam, model_at(n ? -1.0f : -2.0f, 3.0f), 0x80100000u);
+        object(g, cam, model_at(2.0f, -2.0f, n ? 50.0f : 0.0f), 0x80100040u, 0.5f, 0.05f);
+        return t.end_frame(g, true, clearing);
+    };
+    const auto a2 = pair(0);
+    pair(1);
+    check(t.between(0.0f) == a2, "the picture at phase 0 is the frame before, pixel for pixel" + how);
+    (void)a;
+    // A cut: the camera 30 units away in a tick. No picture between; the caller shows the frame.
+    perspective(g);
+    object(g, camera_at(30.4f), model_at(30.0f, 0.0f), 0x80100000u);
+    t.end_frame(g, true, clearing);
+    check(t.between(0.5f).empty() && t.renderer.pairing().cuts == 1, "a camera cut gives no picture between" + how);
+    t.renderer.discard_held();
+}
+
+// Leaving interpolation or changing filtering invalidates recorded GPU resources
+// and old frame history, even if no replacement frame is available yet.
+void replay_changes(Target& t, Gx& g) {
+    const auto frame = [&](float x, bool held) {
+        perspective(g);
+        object(g, camera_at(0), model_at(x, 0), 0x80100000u);
+        t.end_frame(g, held);
+    };
+    frame(0, true), frame(0.2f, true);
+    check(!t.between(0.5f).empty(), "replay history starts with consecutive frames");
+    frame(0.4f, false);
+    check(!t.renderer.held() && t.between(0.5f).empty(), "an ordinary frame discards old replay resources");
+    frame(0.6f, true);
+    check(t.between(0.5f).empty(), "resuming interpolation never blends across a gap in history");
+    frame(0.8f, true);
+    check(!t.between(0.5f).empty(), "the next consecutive frame resumes interpolation");
+    t.renderer.discard_held();
+    check(!t.renderer.held() && t.between(0.5f).empty(), "a mode change clears replay before a new frame arrives");
+    frame(1.0f, true), frame(1.2f, true);
+    check(!t.between(0.5f).empty(), "replay is ready before changing filtering");
+    t.renderer.set_anisotropy(2);
+    check(!t.renderer.held() && t.between(0.5f).empty(), "changing filtering discards descriptors using destroyed samplers");
+    t.renderer.set_anisotropy(1);
+}
+
+// The phase of each picture presented between two frames (interp::phase), as main.cpp's loop
+// asks for it.
+void phases() {
+    interp::set_frame_rate(punchout::FrameRate::display, 120.0);
+    const double tick = 1e9 / 60.0;
+    check(std::fabs(interp::phase(0, uint64_t(tick / 2)) - 0.5) < 1e-9 && interp::phase(0, uint64_t(tick)) == 1.0,
+          "at 120 Hz, the pictures are at phases 1/2 and 1");
+    check(interp::phase(0, uint64_t(3 * tick)) == 1.0 && interp::phase(1000, 0) == 1.0 / 64.0, "phases stay between 1/64 and 1");
+    interp::set_frame_rate(punchout::FrameRate::display, 144.0);
+    check(std::fabs(interp::phase(0, uint64_t(tick * 0.3)) - 0.3) < 1e-6, "at 144 Hz, where the time says");
+    check(!interp::between_frames(), "without the tagged loader in the build, no pictures between are offered");
+    interp::set_frame_rate(punchout::FrameRate::original, 0);
 }
 
 const rt::FunctionEntry kNoFunctions[] = {{0x80004000u, [](rt::Cpu&) {}}};
@@ -695,6 +883,13 @@ int main(int argc, char** argv) {
         z_textures(t, g);
         depth_copy(t, g);
         rg8_gb8(t, g);
+        g.setup();
+        between_frames(t, g, true);
+        between_frames(t, g, false);
+        g.setup();
+        replay_changes(t, g);
+        g.setup();
+        phases();
         t.finish(g, false);  // everything this renderer's textures are in, drawn by it
     }
     {

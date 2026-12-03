@@ -26,7 +26,7 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
-        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud ||
+        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.frame_rate != b.frame_rate ||
         a.texture_dump != b.texture_dump || a.texture_load != b.texture_load)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
@@ -144,7 +144,7 @@ int main() {
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;
         s.volume = 65, s.mute_unfocused = true;
-        s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle;
+        s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
         std::string e;
@@ -173,6 +173,11 @@ int main() {
         check(error_of("[display]\naspect = 1:1\n").find("from 4:3 to 4:1") != std::string::npos, "narrower than 4:3 is refused");
         check(error_of("[display]\naspect = wide\n").find("aspect is console, auto") != std::string::npos, "an aspect that isn't one");
         check(error_of("[display]\nhud = left\n").find("hud is edges, middle or stretched") != std::string::npos, "a HUD place that isn't one");
+        check(d.frame_rate == punchout::FrameRate::original, "the game's own frame rate by default");
+        check(punchout::parse_settings("[display]\nframe_rate = display\n", s, e) && s.frame_rate == punchout::FrameRate::display,
+              "frame_rate display");
+        check(error_of("[display]\nframe_rate = 120\n").find("frame_rate is original, display or unlimited") != std::string::npos,
+              "a frame rate that isn't one");
     }
     check(error_of("[display]\nlook = vhs\n").find("look is plain or crt") != std::string::npos, "an unknown look");
     check(error_of("[display]\nscanlines = 101\n").find("from 0 to 100") != std::string::npos, "scanlines out of range");

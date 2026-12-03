@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "interp.hpp"
 #include "os.hpp"
 #include "save_history.hpp"
 #include "qilin/path.hpp"
@@ -621,6 +622,22 @@ void Menu::display_page() {
         ImGui::SameLine();
     }
     ImGui::Checkbox("Vsync", &s_.vsync);
+    {
+        // Pictures between the game's frames (interp.hpp), as Mario Kart's menu has them.
+        static constexpr const char* kRates[] = {"60 (original)", "The display's refresh rate", "Unlimited"};
+        const bool can = interp::supported();
+        int rate = int(s_.frame_rate);
+        ImGui::BeginDisabled(!can);
+        if (ImGui::Combo("Frame rate", &rate, kRates, 3)) s_.frame_rate = FrameRate(rate);
+        ImGui::EndDisabled();
+        // The game draws 60 frames a second whatever is chosen; more are pictures drawn between them.
+        ImGui::TextDisabled("%s", !can ? "(not in this build: it needs the tagged matrix loader)"
+                                  : s_.frame_rate == FrameRate::display
+                                      ? "(pictures drawn between the game's 60 frames, one for each refresh of a faster display; one frame, 17 ms, later)"
+                                  : s_.frame_rate == FrameRate::unlimited
+                                      ? "(pictures between the game's 60 frames as fast as they draw, without vsync; one frame, 17 ms, later)"
+                                      : "(each of the game's frames as it comes, as on the console)");
+    }
     ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay);
 #if !defined(QILIN_IOS)  // iPadOS: the display's own refresh, no modes to choose
     ImGui::SeparatorText("Refresh rate");
