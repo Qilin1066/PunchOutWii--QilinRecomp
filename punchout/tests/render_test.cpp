@@ -389,6 +389,32 @@ void depth_copy(Target& t, Gx& g) {
         std::snprintf(want, sizeof want, "0x%02X", k.want);
         check(near(p, k.want, k.want, k.want, 2), std::string("an EFB copy of depth as ") + k.name + " is " + want + ": " + rgb(p));
     }
+    // The copy filter isn't for a copy of depth (its bytes are one number, not channels to blend):
+    // with deflicker weights of 16/32/16 set, the last line above a step in depth keeps its own
+    // value. Blended with the line below it would be 0x4C + (0xB3 - 0x4C) / 4 = 0x65.
+    {
+        quad(g, 0, 0, 640, 32, -0.3f, 0, 0, 0);
+        quad(g, 0, 32, 640, 528, -0.7f, 0, 0, 0);
+        g.BP(0x53, 8u | (8u << 6) | (10u << 12) | (12u << 18));
+        g.BP(0x54, 10u | (8u << 6) | (8u << 12));
+        g.BP(0x43, 3);                                    // Z24: the copy reads depth
+        g.BP(0x49, 0), g.BP(0x4A, 63u | (63u << 10));
+        g.BP(0x4B, kCopyTex >> 5), g.BP(0x4D, 64 / 32);
+        const uint32_t cmd = 1u << 3;                     // Z8
+        g.BP(0x52, cmd);
+        gx::record_copy(g.regs(), cmd);
+        g.BP(0x53, 0x595000), g.BP(0x54, 0x15);           // GXInit's again
+        g.BP(0x43, 0);
+        g.texture(kCopyTex, 64, 64, 1);
+        g.color_from(8, 4);
+        quad(g, 0, 0, 640, 528, -0.1f, 255, 255, 255, true);
+        g.no_texture();
+        g.color_from(10, 5);
+        const auto px = t.finish(g);
+        const uint8_t* p = at(px, 320, 259);              // the copy's line 31, the last above the step
+        check(near(p, int(z >> 16), int(z >> 16), int(z >> 16), 2),
+              "the copy filter leaves a copy of depth alone (0x4C above a step, not 0x65): " + rgb(p));
+    }
 }
 
 void rg8_gb8(Target& t, Gx& g) {
