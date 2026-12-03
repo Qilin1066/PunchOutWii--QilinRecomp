@@ -55,6 +55,7 @@ void AudioOut::mark_failed(const char* reason) {
 
 bool AudioOut::try_open() {
     if (std::chrono::steady_clock::now() < retry_at_) return false;
+    SDL_SetHint(SDL_HINT_APP_NAME, "Punch-Out!!");  // the stream's name in the system's volume mixer
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { unavailable("SDL audio cannot start"); return false; }
     audio_initialized_ = true;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate_)};
