@@ -438,6 +438,14 @@ if(QILIN_GAME_DOL)
         set_source_files_properties(${gen_sources} PROPERTIES COMPILE_OPTIONS "/w;/bigobj")
         # Lifted code calls nest as deeply as the guest's: a large host stack.
         target_link_options(punchout PRIVATE /STACK:16777216)
+        # MSBuild compiles one project's files one at a time without this: the lifted files take long
+        # (cmake --build --parallel runs projects side by side, not one project's files).
+        # Bounded: a lifted file's compiler takes up to about 1 GB, and unbounded /MP with several
+        # builds at once ran a 32 GB PC out of memory (Mario Kart's and Simpsons' measurement).
+        set(QILIN_MSVC_MP 6 CACHE STRING "Files of the game MSVC compiles at once (/MP<n>)")
+        if(CMAKE_GENERATOR MATCHES "Visual Studio")
+            target_compile_options(punchout PRIVATE /MP${QILIN_MSVC_MP})
+        endif()
     else()
         if(QILIN_SANITIZE AND NOT QILIN_SANITIZE_LIFTED)
             set_source_files_properties(${gen_sources} PROPERTIES COMPILE_OPTIONS "-w;-fno-sanitize=all;-g0")
