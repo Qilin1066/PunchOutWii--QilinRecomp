@@ -740,6 +740,7 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
     HANDLE h = CreateThread(nullptr, kHostStack, [](LPVOID p) -> DWORD {
         std::unique_ptr<Start> st(static_cast<Start*>(p));
         set_this_thread_priority(Priority::high);  // the game's threads pace its frames
+        rt::prepare_crash_stack();                 // lifted calls nest deep: an overflow is reported too
         st->fn(st->arg);
         return 0;
     }, s, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
@@ -754,6 +755,7 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
     if (pthread_create(&id, &a, [](void* p) -> void* {
             std::unique_ptr<Start> st(static_cast<Start*>(p));
             set_this_thread_priority(Priority::high);  // the game's threads pace its frames
+            rt::prepare_crash_stack();                 // lifted calls nest deep: an overflow is reported too
             st->fn(st->arg);
             return nullptr;
         }, s) != 0)
