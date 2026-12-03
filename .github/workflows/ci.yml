@@ -140,6 +140,35 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 ctest --test-dir build --output-on-failure --timeout 1500
 
+  # The lifter's tests that compile lifted code (the sequence and differential tests) built for AVX2
+  # processors (x86-64-v3: every GitHub x86-64 runner has it; -march=native would vary between
+  # runners), at -O2 and -O3, with Clang: as the downloads build the game (-march=native with the
+  # bundled Clang), where its code for lifted code differs from the baseline build's (Mario Kart's
+  # and Billy Hatcher's job: there Clang's vzeroupper after preserve_all zeroed registers the
+  # caller kept, which only the sequence test showed). No Vulkan host: these need none.
+  lifted-avx2:
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: [O2, O3]
+    name: lifted-avx2-clang19-${{ matrix.opt }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Clang and Ninja
+        run: |
+          grep -qw avx2 /proc/cpuinfo || { echo "this runner has no AVX2"; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-14 clang-19 ninja-build
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQILIN_HOST=OFF -DQILIN_WERROR=ON             -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19             -DCMAKE_C_FLAGS=-march=x86-64-v3 -DCMAKE_CXX_FLAGS=-march=x86-64-v3             "-DCMAKE_C_FLAGS_RELEASE=-${{ matrix.opt }} -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELEASE=-${{ matrix.opt }} -DNDEBUG"
+      - name: Build
+        run: cmake --build build --parallel 4 --target qilin_seqtest qilin_difftest qilin_tests
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -R '^qilin_(seqtest|difftest|tests)$'
+
   # The thread hand-overs and the guest clock with ThreadSanitizer (Clang 19). Newer kernels
   # randomise mmap over more bits than TSan's memory layout allows: lowered for the run.
   tsan:
