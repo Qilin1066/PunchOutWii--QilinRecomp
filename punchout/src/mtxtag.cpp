@@ -20,8 +20,15 @@
 //             again only when it changes), the view at 803AAC50 (the
 //             renderer's current camera: a 4x4 the camera's function writes,
 //             rows as vectors, which 801BFE84 turns into GX's 3x4 by
-//             transposing), the product loaded into slot 0. One load per item:
-//             the world matrix's address tells one object from another.
+//             transposing), the product loaded into slot 0. One load per item.
+//             The world matrix's address doesn't tell one object from another:
+//             seen in a fight, every animated item's is at a new address each
+//             frame (43 loads a frame never paired). So these pair by their
+//             order, the n-th load of the site with the n-th, as Mario Kart's
+//             sites without an id do (a frame with another count draws them as
+//             it has them; the jump rule catches any two that swap places).
+//             PUNCHOUT_INTERP_LOG also logs how many items (r31) were in the
+//             frame before, for judging the item as an id instead.
 //   801BEC9C  a list of matrices (r3, 48 bytes each, walked in r28), each
 //             times the view (r5, turned into GX's 3x4 at r1+104 in its frame)
 //             into the slots one by one: a skinned model's bones.
@@ -35,8 +42,12 @@
 #include <cstdint>
 #include <span>
 
+#include <cstdlib>
+#include <unordered_set>
+
 #include "gpu.hpp"
 #include "interp.hpp"
+#include "video.hpp"
 #include "qilin/rt/system.hpp"
 
 namespace punchout::mtxtag {
@@ -69,13 +80,42 @@ struct Site {
     uint16_t view_offset;  // kCallerStack: the view's place in the caller's frame
 };
 constexpr Site kSites[] = {
-    {0x801C0218u, 31, 24, ViewAt::kCurrent, 0},          // 801C0090: an item's world matrix's address
+    {0x801C0218u, 0, -1, ViewAt::kCurrent, 0},           // 801C0090: an item of a model, by its order
     {0x801BED04u, 28, -1, ViewAt::kCallerStack, 104},    // 801BEC9C: the bone matrix's own address
     {0x801BEC68u, 0, -1, ViewAt::kCurrent, 0},           // 801BEC24: one matrix in every slot
 };
 
+// PUNCHOUT_INTERP_LOG: whether 801C0090's items (r31) would tell objects apart, every 600
+// frames: the share of a frame's items that were items of the frame before too.
+struct ItemProbe {
+    bool on = false;
+    uint32_t frame = 0, frames = 0;
+    uint64_t items = 0, again = 0;
+    std::unordered_set<uint32_t> before, now;
+    void note(uint32_t item) {
+        const uint32_t f = frame_count();
+        if (f != frame) {
+            if (++frames >= 600) {
+                rt::log("mtxtag: 801C0090's items over 600 frames: %.1f a frame, %.1f%% of them items of the frame before too",
+                        double(items) / 600.0, items ? 100.0 * double(again) / double(items) : 0.0);
+                frames = 0, items = again = 0;
+            }
+            before.swap(now), now.clear(), frame = f;
+        }
+        ++items, again += before.count(item);
+        now.insert(item);
+    }
+};
+ItemProbe g_items = [] {
+    ItemProbe p;
+    const char* e = std::getenv("PUNCHOUT_INTERP_LOG");
+    p.on = e && *e;
+    return p;
+}();
+
 void GXLoadPosMtxImm(Cpu& c) {
     const uint32_t matrix = c.r[3], xf_address = c.r[4] << 2;
+    if (g_items.on && c.lr == 0x801C0218u) g_items.note(c.r[31]);
     for (const Site& s : kSites) {
         if (s.lr != c.lr) continue;
         float view[12];

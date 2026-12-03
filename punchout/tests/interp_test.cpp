@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <thread>
 #include <vector>
 
@@ -284,6 +285,37 @@ void changed_texgen() {
     }
 }
 
+// Punch-Out's model items (801C0090's loads): no id tells them apart (their world matrices are
+// at new addresses each frame), so the n-th load of the site pairs with the n-th. Three items
+// moving apart pair in order and are half way at 0.5; a frame with one more item pairs none of
+// them (drawn as the newer frame has them, never one item blended towards another).
+void items_by_order() {
+    const auto frame = [](gx::Frame& f, std::initializer_list<float> xs) {
+        add_view(f);
+        for (float x : xs) {
+            add_model(f, 0, x);
+            f.loads.back().tag = 0x801C021Au, f.loads.back().id = 0;
+        }
+    };
+    gx::Frame prev, cur;
+    frame(prev, {-1.0f, 0.0f, 1.0f});
+    frame(cur, {-1.2f, 0.1f, 1.4f});
+    interp::Blender b;
+    check(b.pair(prev, cur) && b.counts().paired == 3 && b.counts().alone == 0, "items without an id pair by their order");
+    std::vector<gx::State> out(cur.states.size());
+    b.states(cur, 0.5f, out.data());
+    check(std::fabs(out[0].posmtx[0][3] + 1.1f) < 1e-5f && std::fabs(out[1].posmtx[0][3] - 0.05f) < 1e-5f &&
+              std::fabs(out[2].posmtx[0][3] - 1.2f) < 1e-5f,
+          "each item is half way to its own place");
+    gx::Frame more;
+    frame(more, {-1.2f, 0.1f, 1.4f, 3.0f});
+    b.pair(prev, more);
+    check(b.counts().paired == 0 && b.counts().alone == 4, "another count of items pairs none of them");
+    out.resize(more.states.size());
+    b.states(more, 0.5f, out.data());
+    check(std::fabs(out[1].posmtx[0][3] - 0.1f) < 1e-5f, "and they stay where the newer frame has them");
+}
+
 // The blend of two matrices: rotations as rotations (half a half turn stands a bar on end).
 void blend_maths() {
     const float a[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -335,6 +367,7 @@ int main() {
     changed_texgen();
     skipped_frames();
     blend_maths();
+    items_by_order();
     callback_handoff();
     std::printf("interp_test: %d failures\n", failures);
     return failures ? 1 : 0;
