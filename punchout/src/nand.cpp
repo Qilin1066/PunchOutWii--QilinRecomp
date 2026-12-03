@@ -72,6 +72,10 @@ std::string absolute(const std::string& path) {
     return out.empty() ? "/" : out;
 }
 fs::path host_path(const std::string& guest) { return g_root / absolute(guest).substr(1); }
+// A path with a character a host reads as a separator or a drive ('\\', ':'): `..\..\x` or `C:x`
+// would leave the flash's folder on Windows. The console's own names have neither; the callers
+// answer as for any malformed path (as Rhythm Heaven Fever's NAND does).
+bool odd_path(const std::string& guest) { return guest.find_first_of("\\:") != std::string::npos; }
 // A safe write's copy of `target`, through descriptor fd.
 fs::path safe_copy(const fs::path& target, size_t fd) {
     fs::path name = target.filename();
@@ -111,6 +115,7 @@ FILE* file_of(Cpu& c, uint32_t info) {
 
 // ---- the operations, each giving a NAND result
 int32_t do_create(const std::string& path) {
+    if (odd_path(path)) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (fs::exists(p, ec)) return kExists;
@@ -120,6 +125,7 @@ int32_t do_create(const std::string& path) {
     return std::fclose(f) == 0 ? kOk : kAccess;
 }
 int32_t do_delete(const std::string& path) {
+    if (odd_path(path)) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (!fs::exists(p, ec)) return kNoExists;
@@ -128,7 +134,7 @@ int32_t do_delete(const std::string& path) {
 }
 // mode: 1 read, 2 write, 3 both. `safe` (and writing): through a copy, swapped in on close.
 int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe = false) {
-    if (mode < 1 || mode > 3) return kInvalid;
+    if (mode < 1 || mode > 3 || odd_path(path)) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (!fs::is_regular_file(p, ec)) return fs::exists(p, ec) ? kInvalid : kNoExists;
@@ -215,6 +221,7 @@ int32_t do_length(Cpu& c, uint32_t info, uint32_t out) {
     return kOk;
 }
 int32_t do_move(const std::string& path, const std::string& dir) {
+    if (odd_path(path) || odd_path(dir)) return kInvalid;
     const fs::path from = host_path(path), to = host_path(dir) / from.filename();
     std::error_code ec;
     if (!fs::exists(from, ec) || !fs::is_directory(host_path(dir), ec)) return kNoExists;
@@ -223,6 +230,7 @@ int32_t do_move(const std::string& path, const std::string& dir) {
     return ec ? kAccess : kOk;
 }
 int32_t do_change_dir(const std::string& path) {
+    if (odd_path(path)) return kInvalid;
     const std::string a = absolute(path);
     std::error_code ec;
     if (!fs::is_directory(g_root / a.substr(1), ec)) return kNoExists;
@@ -268,6 +276,7 @@ void NANDGetCurrentDir(Cpu& c) {
 void NANDChangeDir(Cpu& c) { reply(c, do_change_dir(guest_string(c.r[3]))); }
 void NANDChangeDirAsync(Cpu& c) { reply_async(c, do_change_dir(guest_string(c.r[3])), c.r[4], c.r[5]); }  // (path, cb, block)
 void NANDGetType(Cpu& c) {  // (path, u8* type): 1 file, 2 directory
+    if (odd_path(guest_string(c.r[3]))) return reply(c, kInvalid);
     const fs::path p = host_path(guest_string(c.r[3]));
     std::error_code ec;
     if (!fs::exists(p, ec)) return reply(c, kNoExists);
