@@ -1,7 +1,7 @@
 // qilin_seqtest: every generated program (seqgen.cpp), run lifted and on the reference
 // interpreter from the same random states; registers, CR, XER, LR, CTR, GQRs, the
 // reservation, traps and memory must all agree at the end. (From Billy Hatcher
-// QilinRecomp, by way of Mario Kart's, where it found Clang's vzeroupper after preserve_all.)
+// QilinRecomp, where it found Clang's vzeroupper after preserve_all: cpu.hpp's QILIN_RARE.)
 //
 // A program that traps is compared on its memory and the trap alone: the trap hook
 // never returns, and a caller's registers that its callee can't touch are still in
@@ -48,7 +48,9 @@ void on_replaced(rt::Cpu&, uint32_t f) {
     std::println(stderr, "seqtest: unexpected call to replaced function {:08X}", f);
     std::abort();
 }
-const rt::CpuHooks kHooks{slow_read, slow_write, on_call, on_trap, on_replaced, [](rt::Cpu&) {}};
+unsigned g_polls = 0;
+void on_poll(rt::Cpu&) { ++g_polls; }  // (leaves the Cpu as it found it, as the runtime's must)
+const rt::CpuHooks kHooks{slow_read, slow_write, on_call, on_trap, on_replaced, [](rt::Cpu&) {}, on_poll};
 
 // The program on the reference interpreter: branches here, everything else ref::step.
 // False if it runs away (a generator bug: the loops are bounded).
@@ -189,16 +191,18 @@ int main() {
             s.mem = memory.base();
             s.lo = kWin, s.hi = kWin + kWinSize;  // (anything else is a generator bug: `fault`)
 
-            // Lifted.
+            // Lifted (with the safe points taken every other trial).
             std::memcpy(win, init.data(), kWinSize);
             c.mem = memory.base();
             c.hooks = &kHooks;
+            rt::g_poll_due.store(trial % 4 >= 2, std::memory_order_relaxed);
             bool trapped = false;
             try {
                 t.fn(c);
             } catch (const Trapped&) {
                 trapped = true;
             }
+            rt::g_poll_due.store(false, std::memory_order_relaxed);
             std::memcpy(after.data(), win, kWinSize);
 
             // Reference.
@@ -240,6 +244,7 @@ int main() {
             }
         }
     }
-    std::println("seqtest: {} programs, {} runs ({} trapped), {} failing programs", seqtest::kCaseCount, runs, trapped_runs, failures);
+    std::println("seqtest: {} programs, {} runs ({} trapped), {} safe points taken, {} failing programs", seqtest::kCaseCount, runs,
+                 trapped_runs, g_polls, failures);
     return failures ? 1 : 0;
 }

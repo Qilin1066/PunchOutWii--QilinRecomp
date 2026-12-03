@@ -123,7 +123,13 @@ void on_idle(Cpu& c) {
     if (g_idle) g_idle(c);
 }
 
-const CpuHooks kHooks{on_read, on_write, on_call, on_trap, on_replaced, on_idle};
+IdleHook g_poll = nullptr;
+void on_poll(Cpu& c) {
+    if (g_poll) g_poll(c);
+    else g_poll_due.store(false, std::memory_order_relaxed);
+}
+
+const CpuHooks kHooks{on_read, on_write, on_call, on_trap, on_replaced, on_idle, on_poll};
 
 bool in_ram(uint32_t a, uint32_t n) {
     return (a >= kMem1 && a - kMem1 + n <= kMem1Size) || (a >= kMem2 && a - kMem2 + n <= kMem2Size);
@@ -186,6 +192,7 @@ void provide(std::span<const Provided> replacements) {
 }
 
 void set_idle(IdleHook hook) { g_idle = hook; }
+void set_poll(IdleHook hook) { g_poll = hook; }
 void set_mmio(MmioRead read, MmioWrite write) {
     g->mmio_read = read;
     g->mmio_write = write;

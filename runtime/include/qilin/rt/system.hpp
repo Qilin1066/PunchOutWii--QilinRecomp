@@ -65,6 +65,10 @@ void set_mmio(MmioRead read, MmioWrite write);
 // Without one, they spin.
 using IdleHook = void (*)(Cpu&);
 void set_idle(IdleHook hook);
+// Every other lifted loop tests rt::g_poll_due on its way round (cpu.hpp) and
+// calls this when it is set: the hook clears the flag and delivers what's due.
+// Whoever keeps time sets the flag (from any thread). Without a hook, nothing.
+void set_poll(IdleHook hook);
 
 // A Cpu for a new guest thread: zeroed registers, guest memory and the hooks.
 Cpu new_cpu();

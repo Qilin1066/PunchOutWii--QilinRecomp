@@ -3,9 +3,10 @@
 //
 // The differential test (gen.cpp) lifts one instruction at a time, which checks each
 // instruction's wiring but none of what the lifter does across instructions: the
-// registers kept in locals and written back around calls and at the way out, single
-// mode's floats with their "written" flags, CTR loops. Each case here is a small
-// program (as Billy Hatcher QilinRecomp's and Mario Kart's test): a
+// registers kept in locals and written back only where dirty, a call's write-backs cut
+// down to what the callee may touch (RegSet), single mode's floats with their "written"
+// flags and the double version taking over after a call, CTR loops and their safe
+// points. Each case here is a small program (as Billy Hatcher QilinRecomp's test): a
 // caller of random slice instructions with forward branches, conditional returns, a CTR
 // loop and calls (or a tail call) to a callee of random instructions, lifted as the
 // lifter lifts a game's functions, and run against the reference interpreter.
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <map>
 #include <print>
 #include <random>
 #include <string>
@@ -301,8 +303,19 @@ int main(int argc, char** argv) {
             --k;
             continue;
         }
-        // As the lifter lifts a game's functions.
-        const LiftInput caller_in = input_for(start, w, callee), callee_in = input_for(callee, cw, 0);
+        // As the lifter lifts a game: each function's summary, closed over the calls, cuts a
+        // call's write-backs down to what the callee may touch.
+        LiftInput caller_in = input_for(start, w, callee), callee_in = input_for(callee, cw, 0);
+        std::map<uint32_t, CallSummary> summaries;
+        summaries[start] = summarize(caller_in);
+        if (callee) summaries[callee] = summarize(callee_in);
+        const std::map<uint32_t, RegSet> effects = close_over_calls(summaries);
+        const auto regs = [&effects](uint32_t a) {
+            const auto it = effects.find(a);
+            return it == effects.end() ? nullptr : &it->second;
+        };
+        caller_in.callee_regs = regs;
+        callee_in.callee_regs = regs;
         std::string words = "{", cwords = "{";
         for (uint32_t x : w) words += std::format("0x{:08X}u,", x);
         for (uint32_t x : cw) cwords += std::format("0x{:08X}u,", x);
