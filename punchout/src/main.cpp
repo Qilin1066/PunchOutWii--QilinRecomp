@@ -414,6 +414,8 @@ int main(int argc, char** argv) {
     // a crash the file is what's left to read (or send).
     rt::install_crash_handler();
     rt::set_thread_role("the main thread (the window, drawing, presenting)");
+    // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too.
+    qilin::host::set_fatal_handler([](const char* message) { rt::fatal(nullptr, "%s", message); });
     if (!bench_dff && !render_dff) {  // (a benchmark or a replay leaves the game's log alone)
         const std::filesystem::path dir = qilin::host::user_folder(), log = dir / "punchout.log";
         std::error_code ec;
