@@ -254,16 +254,26 @@ if(QILIN_HOST)
         set_source_files_properties(punchout/tests/render_test.cpp punchout/src/renderer.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     endif()
     add_test(NAME punchout_render_test COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    # (25 minutes each: under ASan with lavapipe, CI's sanitizer job, they take many times a plain run.)
+    set_tests_properties(punchout_render_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
     # The same checks on each pixel shader path: the ubershader alone, and
     # every draw specialised to its shape (compiled as it's needed).
     add_test(NAME punchout_render_test_ubershader COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test_ubershader PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "PUNCHOUT_UBERSHADER=1")
+    set_tests_properties(punchout_render_test_ubershader PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_UBERSHADER=1")
     add_test(NAME punchout_render_test_specialized COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test_specialized PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 ENVIRONMENT "PUNCHOUT_SPECIALIZE_SYNC=1")
+    set_tests_properties(punchout_render_test_specialized PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_SPECIALIZE_SYNC=1")
     # And with every vertex in the full layout (the compact one is the default).
     add_test(NAME punchout_render_test_full_vertices COMMAND punchout_render_test)
-    set_tests_properties(punchout_render_test_full_vertices PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "PUNCHOUT_FULL_VERTICES=1")
+    set_tests_properties(punchout_render_test_full_vertices PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_FULL_VERTICES=1")
+
+    # More environment for the tests that open a Vulkan device (VAR=value;...): CI's LeakSanitizer
+    # run preloads the driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before
+    # the leak check, which then can't name (or suppress) what the driver keeps.
+    set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
+    if(QILIN_GRAPHICS_TEST_ENV)
+        set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
+                     punchout_render_test_specialized punchout_render_test_full_vertices APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+    endif()
 
     # The downloads' launcher, `Play Punch-Out` (Windows: .exe; macOS: the
     # app's program), which reads kit/game.txt (tools/player-kit/launcher).
