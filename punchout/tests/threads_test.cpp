@@ -37,7 +37,8 @@ constexpr uint32_t kCreateThread = 0x802085CCu, kResumeThread = 0x80208C3Cu, kSu
                    kSignalCond = 0x802067CCu, kInitMessageQueue = 0x80205A98u, kSendMessage = 0x80205AF8u,
                    kReceiveMessage = 0x80205BC0u, kJamMessage = 0x80205C9Cu, kCreateAlarm = 0x801FFCE4u,
                    kSetAlarm = 0x801FFF44u, kSleepTicks = 0x802092C8u, kGetTime = 0x80209370u,
-                   kTicksToCalendarTime = 0x802095BCu, kShutdownSystem = 0x80206B84u, kRestart = 0x80206CA0u;
+                   kTicksToCalendarTime = 0x802095BCu, kShutdownSystem = 0x80206B84u, kRestart = 0x80206CA0u,
+                   kDisableInterrupts = 0x802052FCu, kRestoreInterrupts = 0x80205324u;
 
 // Guest memory the tests use (MEM1, clear of the addresses the OS fixes).
 constexpr uint32_t kThreadC = 0x80100800u, kStackC = 0x80128000u;
@@ -82,6 +83,15 @@ void expect(const char* test, const std::vector<std::string>& want) {
 constexpr uint32_t kFnHigh = 0x80004000u, kFnLowSender = 0x80004010u, kFnMutexTaker = 0x80004020u,
                    kFnCounter = 0x80004030u, kFnExiter = 0x80004040u, kFnAlarm = 0x80004050u,
                    kFnSelf = 0x80004060u, kFnHolder = 0x80004070u, kFnWanter = 0x80004080u, kFnMiddle = 0x80004090u, kFnCancelled = 0x800040A0u, kFnOldSleep = 0x800040B0u, kFnNewSleep = 0x800040C0u, kFnChain = 0x800040D0u, kFnChainWaiter = 0x800040E0u;
+constexpr uint32_t kFnResumeA = 0x800040F0u, kFnLoopingHandler = 0x80004100u;
+
+// A lifted loop as qilin lift emits it: each time round its back edge tests
+// the poll flag and, when it's set, calls the poll hook (a safe point).
+void lifted_loop(Cpu& c, int ms) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < end)
+        if (rt::poll_due()) c.hooks->poll(c);
+}
 
 void fn_high(Cpu& c) {  // runs as soon as it's resumed, and returns a value
     note("high " + std::to_string(c.r[3]));
@@ -178,6 +188,14 @@ void fn_chain(Cpu& c) {
     os(c, kUnlockMutex, kMutex + 0x40);
 }
 void fn_chain_waiter(Cpu& c) { os(c, kLockMutex, kMutex + 0x40); os(c, kUnlockMutex, kMutex + 0x40); }
+void fn_resume_a(Cpu& c) {  // an alarm handler that readies thread A
+    os(c, kResumeThread, kThreadA);
+}
+void fn_looping_handler(Cpu& c) {  // one that readies A, then loops: nothing may switch inside it
+    os(c, kResumeThread, kThreadA);
+    lifted_loop(c, 10);
+    note("handler-done");
+}
 
 // What qilin lift generates for a replaced function: a stub in the function
 // table that hands the call to the runtime's registry.
@@ -200,8 +218,11 @@ const rt::FunctionEntry kFunctions[] = {  // sorted by address
     {kFnMiddle, fn_middle},
     {kFnCancelled, fn_cancelled}, {kFnOldSleep, fn_old_sleep}, {kFnNewSleep, fn_new_sleep},
     {kFnChain, fn_chain}, {kFnChainWaiter, fn_chain_waiter},
+    {kFnResumeA, fn_resume_a}, {kFnLoopingHandler, fn_looping_handler},
     STUB(kCreateAlarm),
     STUB(kSetAlarm),
+    STUB(kDisableInterrupts),
+    STUB(kRestoreInterrupts),
     STUB(kInitMessageQueue),
     STUB(kSendMessage),
     STUB(kReceiveMessage),
@@ -426,6 +447,44 @@ void test_alarm_and_sleep(Cpu& c) {
            {"alarm", "slept", "on time", "disarmed"});
 }
 
+// Safe points in lifted loops (poll_point, with the poll clock): an alarm
+// that readies a higher thread switches to it inside a loop that calls
+// nothing; not while interrupts are off, nor inside a handler that loops.
+void test_safe_points(Cpu& c) {
+    const uint64_t ms = punchout::kTimerHz / 1000;
+    const auto alarm_in = [&](uint64_t ticks, uint32_t handler) {
+        os(c, kCreateAlarm, kAlarm);
+        c.r[3] = kAlarm, c.r[4] = 0, c.r[5] = 0, c.r[6] = static_cast<uint32_t>(ticks), c.r[7] = handler;
+        rt::call(c, kSetAlarm);
+    };
+    create(c, kThreadA, kFnHigh, 7, kStackA, 8);
+    alarm_in(3 * ms, kFnResumeA);
+    note("looping");
+    lifted_loop(c, 100);
+    note("loop-done");
+    os(c, kJoinThread, kThreadA, kOut);
+    expect("a loop's back edge is a safe point: an alarm's thread runs inside it", {"looping", "high 7", "loop-done"});
+
+    create(c, kThreadA, kFnHigh, 8, kStackA, 8);
+    const uint32_t was = os(c, kDisableInterrupts);
+    alarm_in(3 * ms, kFnResumeA);
+    lifted_loop(c, 30);
+    note("loop-done");
+    os(c, kRestoreInterrupts, was);  // the alarm arrives here
+    note("restored");
+    os(c, kJoinThread, kThreadA, kOut);
+    expect("with interrupts off, a loop takes nothing", {"loop-done", "high 8", "restored"});
+
+    create(c, kThreadA, kFnHigh, 9, kStackA, 8);
+    alarm_in(3 * ms, kFnLoopingHandler);
+    note("looping");
+    lifted_loop(c, 100);
+    note("loop-done");
+    os(c, kJoinThread, kThreadA, kOut);
+    expect("a handler's loop switches nothing: the thread it readied runs after it",
+           {"looping", "handler-done", "high 9", "loop-done"});
+}
+
 // OSTicksToCalendarTime and OSGetTime: dates from the time base, which
 // counts from 1 January 2000 local time as on the console.
 std::string calendar(Cpu& c, int64_t ticks) {
@@ -496,6 +555,8 @@ int main(int argc, char** argv) {
     rt::init({kFunctions, replaced});
     rt::provide(punchout::thread_replacements());
     rt::provide(punchout::os_replacements());
+    rt::set_poll(punchout::poll_point);  // as the game's hardware layer does (hw.cpp)
+    punchout::start_poll_clock();
 
     static Cpu main_cpu = rt::new_cpu();
     main_cpu.r[1] = 0x80180000u;
@@ -528,6 +589,7 @@ int main(int argc, char** argv) {
     test_cancellation(c);
     test_donation_withdrawal(c);
     test_alarm_and_sleep(c);
+    test_safe_points(c);
     test_calendar(c);
     test_memory_map(c);
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
