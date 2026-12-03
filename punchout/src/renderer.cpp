@@ -266,12 +266,15 @@ struct Renderer::Impl {
     std::unordered_map<int32_t, Spare> textures;  // by id, with the usage they were made for
     std::vector<Spare> spares;
     std::map<uint32_t, Image> xfbs;  // by guest address
+    // The picture the display shows (Renderer::set_shown): never handed out again or destroyed
+    // as a spare, since the display draws it again under the menu.
+    VkImage shown = VK_NULL_HANDLE;
 
     // An image of this size and use: a spare one if there is one.
     Image obtain(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
         for (size_t i = 0; i < spares.size(); ++i) {
             const Image& im = spares[i].image;
-            if (spares[i].usage == usage && im.width == w && im.height == h && im.levels == levels) {
+            if (spares[i].usage == usage && im.width == w && im.height == h && im.levels == levels && im.image != shown) {
                 Image found = im;
                 spares[i] = spares.back();
                 spares.pop_back();
@@ -293,12 +296,13 @@ struct Renderer::Impl {
         }
         s.garbage.clear();
         std::erase_if(spares, [this](Spare& sp) {
-            if (frames - sp.since <= kSpareFrames) return false;
+            if (frames - sp.since <= kSpareFrames || sp.image.image == shown) return false;
             sp.image.destroy(gpu);
             return true;
         });
         while (spares.size() > cap) {  // the oldest first
-            auto oldest = std::min_element(spares.begin(), spares.end(), [](const Spare& a, const Spare& b) { return a.since < b.since; });
+            const auto age = [this](const Spare& sp) { return sp.image.image == shown ? UINT64_MAX : sp.since; };  // (the shown one stays)
+            auto oldest = std::min_element(spares.begin(), spares.end(), [&](const Spare& a, const Spare& b) { return age(a) < age(b); });
             oldest->image.destroy(gpu);
             *oldest = spares.back();
             spares.pop_back();
@@ -1678,6 +1682,7 @@ void Renderer::render(gx::Frame& frame) {
     st.render_ns.fetch_add(gx::now_ns() - t0, std::memory_order_relaxed);
     st.rendered.fetch_add(1, std::memory_order_relaxed);
 }
+void Renderer::set_shown(const host::Image* image) { impl_->shown = image ? image->image : VK_NULL_HANDLE; }
 const host::Image* Renderer::xfb(uint32_t address) const {
     const auto it = impl_->xfbs.find(address & 0x1FFFFFFFu);
     return it == impl_->xfbs.end() ? nullptr : &it->second;

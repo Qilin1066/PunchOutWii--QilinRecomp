@@ -747,6 +747,7 @@ int main(int argc, char** argv) {
                 if (f->captured && display) {  // PUNCHOUT_DFF: our picture of the captured frame, beside it
                     for (const auto& c : f->copies)
                         if (const qilin::host::Image* x = c.to_xfb ? renderer->xfb(c.dest) : nullptr) {
+                            renderer->set_shown(x);
                             display->present_image(x->image, x->view, x->width, x->height, aspect, x->height / renderer_scale);
                             const std::vector<uint8_t> px = display->read_back();
                             std::string name = std::getenv("PUNCHOUT_DFF");
@@ -776,11 +777,15 @@ int main(int argc, char** argv) {
         uint32_t xfb, w, h;
         if (!punchout::take_xfb(&sequence, 0, xfb, w, h)) continue;
         if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
+            renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
             display->present_image(x->image, x->view, x->width, x->height, aspect, h);
             steer_to_vblank();
         } else {
             uint64_t s2 = sequence - 1;
-            if (punchout::take_frame(&s2, 0, rgba, w, h)) display->present(w, h, rgba.data(), aspect, h);
+            if (punchout::take_frame(&s2, 0, rgba, w, h)) {
+                if (renderer) renderer->set_shown(nullptr);
+                display->present(w, h, rgba.data(), aspect, h);
+            }
         }
         if (dump && ++shown % every == 0) {
             const std::vector<uint8_t> px = display->read_back();
