@@ -1,6 +1,6 @@
 # PunchOutWii--QilinRecomp
 
-A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 2009) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
+A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 2009) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64, and for the iPad through the Mac download. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the Europe/Australia release, disc `R7PP01`, **revision 1**. The tools read `main.dol` and the disc files from a path you give them.
 
@@ -34,10 +34,13 @@ Each [release](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/releases) h
 | Linux on x86-64 (glibc 2.35 or later) | `PunchOutWii--QilinRecomp-<version>-linux-x86_64.tar.gz` | unpack it, double-click **`Play Punch-Out`** |
 | Linux on ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS, Trixie or later) | `PunchOutWii--QilinRecomp-<version>-linux-arm64.tar.gz` | unpack it, double-click **`Play Punch-Out`** |
 | macOS 14.5 or newer, Apple silicon or Intel | `PunchOutWii--QilinRecomp-<version>-macos.dmg` | drag **`Punch-Out.app`** onto Applications and open it (the first time: System Settings, Privacy & Security, *Open Anyway*) |
+| iPad or iPhone, iOS 16 or newer, with a controller | through the Mac download | build the game on the Mac, then **Play on iPad** there (needs Xcode and your Apple ID; a free one works) |
 
 First extract the whole disc with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*). In the launcher, choose that folder, the one holding `sys` and `files` (or the `DATA` folder inside it, if Dolphin made one), or drop it onto the window: it says at once whether it is the right game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
 
 The downloads hold everything prebuilt except the game's own code, which is made on your computer from your copy and never distributed. `tools/player-kit/` builds them (`package.sh`, `package-linux.sh`, `package-macos.sh`, with `games.sh`), and `tools/player-kit/launcher/` is the launcher, the same files as in the other QilinRecomp projects (Toy Commander's copy is the master: `ADOPTING.md` there).
+
+**On an iPad.** The Mac app can also build the game for an iPad (or iPhone) and install it there with your extracted disc: **Play on iPad**, once the game is built for the Mac. It needs Xcode (the full one, free from the App Store), your Apple ID added in Xcode (a free one works, but the game then stops opening after 7 days until *Reinstall on iPad* signs it again) and the iPad connected, trusted and in Developer Mode. On the iPad the game needs a controller (Xbox, PlayStation or made-for-iPhone; a keyboard works too): there are no touch controls, and a touch is only the Wii Remote's pointer and its click, and works the settings menu. The controller plays the Wii Remote held sideways, as on a computer, and a second one is the second player; Back and Start together open the settings. Saves, settings and the log are in the Files app (On My iPad, Punch-Out, `qilin`, `punchout`). It has not been tried on a real iPad yet: CI builds the app and runs its start-up in an iPad Simulator. `docs/platforms.md` has the design.
 
 ### From the source on Windows
 
@@ -196,7 +199,7 @@ Compares cue-to-attack intervals and dodge windows between matched Dolphin and r
 | `data/R7PP01/` | `plan.tsv`: the lift / replace / drop plan for each library range |
 | `tools/check/` | Decoder, picture and timing checks; the ARM64 cross-build |
 | `tools/analysis/` | Library identification, hardware access, replacement checks, profiling and FIFO-log tools |
-| `tools/player-kit/` | The Windows, Linux and macOS downloads: packaging, checks, README templates; `launcher/` is the players' launcher |
+| `tools/player-kit/` | The Windows, Linux and macOS downloads, and the iOS kit the Mac download carries (`ios.cmake`, `ios/`, `docs/platforms.md`): packaging, checks, README templates; `launcher/` is the players' launcher |
 | `tools/pi/`, `tools/tests/` | The Pi 4 cross toolchain file; launcher and timing-tool tests |
 | `third_party/rhf/` | The Rhythm Heaven Fever decomp's symbols and splits (CC0), for the libraries both games share |
 | `docs/` | Roadmap and design targets, prior art, naming, analysis and status notes |
