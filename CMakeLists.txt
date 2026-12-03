@@ -395,12 +395,15 @@ add_test(NAME punchout_settings_test COMMAND punchout_settings_test)
 
 # The wider picture without the game (hud.cpp, enhance.cpp): frames recorded through the real
 # recorder from GX register writes, unwidened and widened, their cameras and flat parts compared.
-add_executable(punchout_enhance_test punchout/tests/enhance_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp
-               punchout/src/enhance.cpp punchout/src/texture.cpp)
-target_include_directories(punchout_enhance_test PRIVATE punchout/src host/include)
-target_link_libraries(punchout_enhance_test PRIVATE qilin_rt qilin_warnings)
-qilin_tool(punchout_enhance_test)
-add_test(NAME punchout_enhance_test COMMAND punchout_enhance_test)
+# (The recorder's texture packs read and write PNG files through the host layer.)
+if(TARGET qilin_host)
+    add_executable(punchout_enhance_test punchout/tests/enhance_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp
+                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/priority.cpp)
+    target_include_directories(punchout_enhance_test PRIVATE punchout/src host/include)
+    target_link_libraries(punchout_enhance_test PRIVATE qilin_host qilin_rt qilin_warnings)
+    qilin_tool(punchout_enhance_test)
+    add_test(NAME punchout_enhance_test COMMAND punchout_enhance_test)
+endif()
 # Pictures between frames without a window, GPU or game (interp.cpp): pairing and blending on
 # frames made by hand, with the wider picture's placing (Mario Kart's mkdd_interp_test).
 add_executable(punchout_interp_test punchout/tests/interp_test.cpp punchout/src/interp.cpp punchout/src/hud.cpp)
