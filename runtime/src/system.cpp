@@ -247,14 +247,28 @@ void report_crash(const char* what) {
     flush_all();
 }
 
+namespace {
+void (*g_show_fatal)(const char*) = nullptr;
+}
+
+void on_fatal(void (*show)(const char* message)) { g_show_fatal = show; }
+
 void fatal(Cpu* c, const char* format, ...) {
     va_list args;
     va_start(args, format);
+    char text[1024] = "";
+    if (g_show_fatal) {
+        va_list again;
+        va_copy(again, args);
+        std::vsnprintf(text, sizeof text, format, again);
+        va_end(again);
+    }
     vreport(c, format, args);
     va_end(args);
     if (!c && tl_role) emit("  (on %s)\n", tl_role);
     if (!g_log_path.empty()) emit("  this is in the log: %s\n", g_log_path.c_str());
     std::fflush(nullptr);
+    if (g_show_fatal) g_show_fatal(text);
     std::_Exit(70);  // EX_SOFTWARE; other guest threads may be parked: no static destructors
 }
 

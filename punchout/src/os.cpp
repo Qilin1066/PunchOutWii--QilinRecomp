@@ -403,19 +403,26 @@ std::atomic<bool> g_pause_asked{false};
 std::mutex& g_pause_lock = *new std::mutex;
 std::condition_variable& g_pause_cv = *new std::condition_variable;
 bool g_parked = false;  // under g_pause_lock
+bool g_menu_pause = false, g_background_pause = false;  // who asks; under g_pause_lock
 }  // namespace
 
 uint64_t time_base() {
     return g_epoch + static_cast<uint64_t>(g_clock.read(host_ns)) * 243u / 4000u;  // 60.75 MHz
 }
 
-void request_pause(bool on) {
+namespace {
+void ask_pause(bool& reason, bool on) {
     {
         std::lock_guard l(g_pause_lock);
-        g_pause_asked.store(on, std::memory_order_relaxed);
+        reason = on;
+        g_pause_asked.store(g_menu_pause || g_background_pause, std::memory_order_relaxed);
     }
     g_pause_cv.notify_all();
 }
+}  // namespace
+
+void request_pause(bool on) { ask_pause(g_menu_pause, on); }
+void request_background_pause(bool on) { ask_pause(g_background_pause, on); }
 
 bool game_parked() {
     std::lock_guard l(g_pause_lock);

@@ -9,6 +9,9 @@
 
 #include "qilin/host/vulkan.hpp"
 #include "qilin/path.hpp"
+#if defined(QILIN_IOS)
+#include "qilin/host/ios.hpp"
+#endif
 
 namespace qilin::host {
 
@@ -18,6 +21,10 @@ std::filesystem::path user_data_base() {
     // Wide: a narrow getenv gives it in the ANSI code page, which can't hold
     // every user name (Japanese on an English Windows, say).
     if (const wchar_t* p = _wgetenv(L"LOCALAPPDATA"); p && *p) return p;
+#elif defined(QILIN_IOS)
+    // The app's Documents, which the Files app shows (UIFileSharingEnabled):
+    // the player can copy saves in and out, and backups include them.
+    return ios::documents();
 #elif defined(__APPLE__)
     if (const char* p = std::getenv("HOME"); p && *p) return std::filesystem::path(p) / "Library" / "Application Support";
 #else
@@ -27,8 +34,12 @@ std::filesystem::path user_data_base() {
     return {};
 }
 
-// v0.17.0's folder, where it is (without creating it).
+// v0.17.0's folder, where it is (without creating it). None on iPadOS,
+// which v0.17.0 never ran on.
 std::filesystem::path old_folder() {
+#if defined(QILIN_IOS)
+    return {};
+#endif
     char* pref = SDL_GetPrefPath("Qilin", "PunchOut-QilinComp");  // this creates it, if missing: removed below when empty
     if (!pref) return {};
     std::filesystem::path p(reinterpret_cast<const char8_t*>(pref));  // SDL paths are UTF-8

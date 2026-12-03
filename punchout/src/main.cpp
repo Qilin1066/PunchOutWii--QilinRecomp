@@ -59,6 +59,16 @@
 #include <SDL3/SDL_video.h>
 #include "threads.hpp"
 #include "video.hpp"
+
+#if defined(QILIN_IOS)
+// iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
+// (renamed SDL_main) on the main thread, as Toy Commander's.
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <exception>
+#include "qilin/host/ios.hpp"
+#include "qilin/rt/memory.hpp"
+#endif
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -366,7 +376,11 @@ static int check_speaker_decoder() {
     return blocks == exact ? 0 : 1;
 }
 
+#if defined(QILIN_IOS)
+static int run(int argc, char** argv) {  // (main is at the end: the disc from Documents, on a big stack)
+#else
 int main(int argc, char** argv) {
+#endif
     namespace rt = qilin::rt;
     // Windows: the arguments in UTF-8 from the UTF-16 command line, not the
     // ANSI code page (a disc folder named in Japanese, or one with accents on a Japanese system).
@@ -426,6 +440,12 @@ int main(int argc, char** argv) {
     rt::set_thread_role("the main thread (the window, drawing, presenting)");
     // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too.
     qilin::host::set_fatal_handler([](const char* message) { rt::fatal(nullptr, "%s", message); });
+#if defined(QILIN_IOS)
+    // stderr is the log already (ios::start: in the data folder as on the
+    // desktops, punchout.log, and the start before's punchout.old.log).
+    static const std::string ios_log_path = qilin::utf8_path(qilin::host::ios::log_file());
+    if (!ios_log_path.empty()) rt::set_log_path(ios_log_path.c_str());
+#else
     if (!bench_dff && !render_dff) {  // (a benchmark or a replay leaves the game's log alone)
         const std::filesystem::path dir = qilin::host::user_folder(), log = dir / "punchout.log";
         std::error_code ec;
@@ -439,6 +459,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "punchout: the log %s can't be written: only here\n", log_path.c_str());
         }
     }
+#endif
     rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
     rt::provide(punchout::os_replacements());
@@ -530,7 +551,12 @@ int main(int argc, char** argv) {
                 if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w)))
                     h = int(float(m->h) * (m->pixel_density > 0 ? m->pixel_density : 1.0f));
             }
+#if defined(QILIN_IOS)
+            // An iPad's GPU and battery: 3x at most (an iPad Pro's 2048 lines would ask for 5x); the menu goes higher.
+            scale = h > 0 ? unsigned(std::clamp((h + 479) / 480, 1, 3)) : 2u;
+#else
             scale = h > 0 ? unsigned(std::clamp((h + 479) / 480, 1, 8)) : 3u;
+#endif
             rt::log("internal resolution auto: %ux for a screen %d pixels high", scale, h);
         }
         if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
@@ -639,6 +665,9 @@ int main(int argc, char** argv) {
     uint64_t sequence = 0, shown = 0;
     std::vector<uint8_t> rgba;
     if (display) start_watchdog();
+#if defined(QILIN_IOS)
+    bool parked_for_background = false;  // the app in the background: the game parked, its sound paused
+#endif
     for (;;) {
         g_main_passes.fetch_add(1, std::memory_order_relaxed);
         const unsigned player_mode = scripted_player2 ? 1 : settings.second_player;
@@ -655,6 +684,32 @@ int main(int argc, char** argv) {
             std::fflush(nullptr);
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
         }
+#if defined(QILIN_IOS)
+        // The app in the background (the display saw it at its poll): the
+        // game parks at its next retrace with its time stopped (os.hpp), its
+        // sound pauses, the controls let go and nothing is drawn (the system
+        // allows no GPU work there); nothing extra is saved: the game's saves
+        // are written as it makes them. In front again, it goes on where it
+        // was (the display makes its images again at the next present). The
+        // settings menu, if open, keeps its own pause.
+        if (display && display->in_background()) {
+            if (!parked_for_background) {
+                parked_for_background = true;
+                punchout::request_background_pause(true);
+                punchout::g_controls.store(0, std::memory_order_relaxed);
+                punchout::g_controls2.store(0, std::memory_order_relaxed);
+                if (audio) audio->set_paused(true);
+                display->rumble(false);
+            }
+            SDL_Delay(50);  // the system suspends the app meanwhile: this only runs on the way in and out
+            continue;
+        }
+        if (parked_for_background) {
+            parked_for_background = false;
+            punchout::request_background_pause(false);
+            if (audio) audio->set_paused(false);
+        }
+#endif
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
@@ -824,3 +879,112 @@ int main(int argc, char** argv) {
         }
     }
 }
+
+#if defined(QILIN_IOS)
+namespace {
+namespace fs = std::filesystem;
+
+// The game's data on iPadOS. There's no command line: it's the one extracted
+// disc in the app's Documents, where the Mac app's "Play on iPad" copies the
+// folder the player chose (as Documents/<its name>/...) and the Files app
+// shows it (On My iPad, Punch-Out). A folder is one if `qilin identify` would
+// take it: sys/main.dol in it. Also taken: the folder of a disc's partitions
+// (DATA/sys/main.dol inside: Dolphin's "Extract Entire Disc" makes one), and
+// the disc's own sys and files copied straight into Documents. Names
+// starting with a dot (the Mac's "._" files) are skipped. None, more than
+// one, or one without the rest of the disc: a message saying what to do,
+// and "Check again". Empty in the self test.
+fs::path disc_folder_in(const fs::path& dir) {
+    std::error_code ec;
+    if (fs::is_regular_file(dir / "sys" / "main.dol", ec)) return dir;
+    if (fs::is_regular_file(dir / "DATA" / "sys" / "main.dol", ec)) return dir / "DATA";
+    return {};
+}
+
+std::string disc_in_documents() {
+    const fs::path documents = qilin::host::ios::documents();
+    for (;;) {
+        std::vector<fs::path> found;
+        std::error_code ec;
+        if (const fs::path here = disc_folder_in(documents); !here.empty()) found.push_back(here);
+        for (fs::directory_iterator it(documents, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = qilin::utf8_path(it->path().filename());
+            if (name.empty() || name[0] == '.' || name == "sys" || name == "files" || name == "DATA") continue;
+            std::error_code type_ec;
+            if (!it->is_directory(type_ec)) continue;
+            if (const fs::path disc = disc_folder_in(it->path()); !disc.empty()) found.push_back(disc);
+        }
+        std::sort(found.begin(), found.end());
+        const auto shown = [&](const fs::path& p) {
+            const fs::path rel = p.lexically_relative(documents);
+            return rel.empty() || rel == "." ? std::string("the app's own folder") : qilin::utf8_path(rel);
+        };
+        std::string title, text;
+        if (found.size() == 1) {
+            const fs::path& disc = found[0];
+            std::error_code e1, e2, e3;
+            if (fs::is_regular_file(disc / "sys" / "boot.bin", e1) && fs::is_regular_file(disc / "sys" / "fst.bin", e2) &&
+                fs::is_directory(disc / "files", e3))
+                return qilin::utf8_path(disc);
+            title = "The disc isn't all there";
+            text = shown(disc) + " has the game's main.dol but not the rest of the disc (sys/boot.bin, sys/fst.bin and files). Copy "
+                   "the whole folder you extracted the disc into (the Files app: On My iPad, Punch-Out; a copy may still be on its "
+                   "way), then press Check again.";
+        } else if (found.empty()) {
+            title = "No game data";
+            text = "No extracted disc here yet. Punch-Out!! is built from your own disc (Europe/Australia, R7PP01, revision 1): the "
+                   "folder you extracted it into with Dolphin, the one holding sys and files, goes in this app's folder. The Mac "
+                   "app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Punch-Out). Then press Check again.";
+        } else {
+            title = "More than one disc";
+            text = "There's more than one extracted disc in this app's folder:";
+            for (const fs::path& f : found) text += " " + shown(f) + ",";
+            text.back() = '.';
+            text += " Leave only one there (the Files app: On My iPad, Punch-Out), then press Check again.";
+        }
+        if (qilin::host::ios::self_test()) {
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: no game data: %s\n", text.c_str());
+            return {};
+        }
+        if (!qilin::host::ios::ask(title.c_str(), text.c_str(), "Check again", "Quit")) {
+            std::fflush(nullptr);
+            std::_Exit(0);
+        }
+    }
+}
+
+std::string g_program, g_disc;
+char* g_args[3];
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    qilin::host::ios::start("punchout.log", "punchout.old.log");
+    qilin::rt::on_fatal(qilin::host::ios::show_fatal);
+    g_disc = disc_in_documents();
+    if (qilin::host::ios::self_test()) {
+        // What the game needs of the system before its window: the guest's
+        // 4 GB of address space (rt::init's), MEM1 and MEM2 backed in it.
+        qilin::rt::GuestMemory memory;
+        if (memory.reserve() && memory.commit(0x80000000u, 24u << 20) && memory.commit(0x90000000u, 64u << 20))
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: 4 GB reserved, MEM1 and MEM2 backed\n");
+        else
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: can't reserve 4 GB of address space\n");
+        qilin::host::ios::self_test_display();
+    }
+    g_program = argc > 0 && argv[0] ? argv[0] : "punchout";
+    g_args[0] = g_program.data(), g_args[1] = g_disc.data(), g_args[2] = nullptr;
+    // On a stack as large as Windows gives the desktop game (iOS gives the
+    // main thread 1 MB): the renderer, the menu and MoltenVK's shader
+    // translation run there.
+    return qilin::host::ios::run_on_big_stack([](void*) {
+        try {
+            return run(2, g_args);
+        } catch (const std::exception& e) {  // nothing may be thrown past the stack's switch
+            qilin::rt::fatal(nullptr, "%s", e.what());
+        } catch (...) {
+            qilin::rt::fatal(nullptr, "an exception nobody caught");
+        }
+    }, nullptr, 16u << 20);
+}
+#endif
