@@ -541,6 +541,13 @@ target_link_libraries(punchout_nand_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_nand_test)
 add_test(NAME punchout_nand_test COMMAND punchout_nand_test)
 
+# The DSP's and AI's registers and the audio DMA's clock, without a microcode or a sound device.
+add_executable(punchout_audio_dma_test punchout/tests/audio_dma_test.cpp punchout/src/dsp.cpp)
+target_include_directories(punchout_audio_dma_test PRIVATE punchout/src)
+target_link_libraries(punchout_audio_dma_test PRIVATE qilin_rt qilin_warnings)
+qilin_tool(punchout_audio_dma_test)
+add_test(NAME punchout_audio_dma_test COMMAND punchout_audio_dma_test)
+
 add_executable(qilin_analog_test host/tests/analog_test.cpp)
 target_include_directories(qilin_analog_test PRIVATE host/include)
 target_link_libraries(qilin_analog_test PRIVATE qilin_warnings)
