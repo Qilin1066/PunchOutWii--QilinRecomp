@@ -634,6 +634,11 @@ int main(int argc, char** argv) {
             std::fflush(nullptr);
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
         }
+        // Full screen as last left (F11, Alt+Enter), kept for the next start.
+        if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
+            settings.fullscreen = display->fullscreen();
+            if (!punchout::save_settings(data, settings)) rt::log("the settings can't be saved");
+        }
         if (menu) {
             menu->tick();
             if (menu->quit_requested()) {
