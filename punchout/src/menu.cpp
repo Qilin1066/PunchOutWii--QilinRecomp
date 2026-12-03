@@ -121,6 +121,11 @@ bool Menu::take_controls_changed() {
     return was;
 }
 
+void Menu::save() {
+    s_.fullscreen = display_.fullscreen();
+    if (!save_settings(folder_, s_)) qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+}
+
 bool Menu::handle(const void* event) {
     const SDL_Event& e = *static_cast<const SDL_Event*>(event);
     if (!ok_) return false;
@@ -155,8 +160,7 @@ bool Menu::handle(const void* event) {
             }
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame-time readout, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
-                if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+                save();  // (with the window's full screen as it is now, not as last saved)
                 return true;
             }
             break;
@@ -203,11 +207,7 @@ void Menu::toggle() {
 }
 
 void Menu::close() {
-    if (open_) {
-        s_.fullscreen = display_.fullscreen();
-        if (!save_settings(folder_, s_))
-            qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
-    }
+    if (open_) save();
     open_ = opening_ = peek_ = false;
     capture_ = -1;
     drawn_ = false;
@@ -267,13 +267,8 @@ void Menu::tick() {
         display_.set_picture(picture_of(s_));  // shown at once, under the menu
         if (close_asked_ || quit_) {
             close_asked_ = false;
-            if (quit_) {
-                s_.fullscreen = display_.fullscreen();
-                if (!save_settings(folder_, s_))
-                    qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
-            } else {
-                close();
-            }
+            if (quit_) save();
+            else close();
         }
         return;
     }
@@ -609,14 +604,14 @@ void Menu::game_page() {
             ImGui::TextWrapped("%s", backups[i].label.c_str());
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
-                if (!save_settings(folder_, s_)) note_ = "Settings could not be saved; restore was not queued.";
-                else if (request_save_restore(folder_, backups[i].file, note_)) restart_program();
+                if (!save_settings(folder_, s_)) restore_note_ = "Settings could not be saved; restore was not queued.";
+                else if (request_save_restore(folder_, backups[i].file, restore_note_)) restart_program();
             }
             ImGui::PopID();
         }
         ImGui::TreePop();
     }
-    if (!note_.empty()) ImGui::TextWrapped("%s", note_.c_str());
+    if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
     ImGui::SeparatorText("The Wii's own settings (read the next time the game starts)");
     const int lang = std::clamp(int(s_.language), 1, 5);  // the PAL disc's languages
     if (ImGui::BeginCombo("Language", kLanguages[lang])) {

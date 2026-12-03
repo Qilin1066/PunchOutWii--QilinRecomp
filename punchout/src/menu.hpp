@@ -54,6 +54,7 @@ private:
     bool handle(const void* sdl_event);
     void toggle();
     void close();
+    void save();  // the settings, with the window's full screen as it is now
     void draw_menu();
     void controls_page();
     void display_page();
@@ -76,6 +77,7 @@ private:
     uint32_t capture_held_ = 0;  // the pad's buttons held when it began (they don't count)
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     std::string note_;           // said under the table (what moved where)
+    std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)
     bool history_loaded_ = false;
     std::vector<SaveBackup> save_history_;
     unsigned running_scale_ = 1;
