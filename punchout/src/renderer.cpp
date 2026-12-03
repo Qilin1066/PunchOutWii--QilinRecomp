@@ -652,6 +652,14 @@ struct Renderer::Impl {
             const uint8_t kind = p[0];
             gx::PipelineKey k;
             std::memcpy(&k, p + 1, sizeof k);
+            // A record cut short (the program stopped, or the disk full, mid-append) puts every one
+            // appended after it out of step: its fields would index the tables here (kTopology,
+            // kLogicBlend) and reach Vulkan as invalid enums. Stop there, keeping what came before.
+            const auto factor = [](uint8_t f) { return f <= VK_BLEND_FACTOR_SRC_ALPHA_SATURATE; };
+            if (k.topology >= 3 || k.blend > 1 || !factor(k.src) || !factor(k.dst) || !factor(k.src_alpha) || !factor(k.dst_alpha) ||
+                k.op > VK_BLEND_OP_MAX || k.op_alpha > VK_BLEND_OP_MAX || k.write_mask > 15 || k.logic > 16 || k.depth_out > 1 ||
+                k.small_vertices > 1)
+                return;
             k = base_key(k);
             if (kind == 0) {
                 if (uber_requested.insert({k}).second) uber.push_back({true, {k, 0}});
