@@ -247,7 +247,7 @@ if(QILIN_HOST)
         target_compile_options(qilin_imgui PRIVATE -w)
     endif()
 
-    add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp)
+    add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/image.cpp)
     target_include_directories(qilin_host PUBLIC host/include PRIVATE runtime/include)  # (qilin/path.hpp)
     target_link_libraries(qilin_host PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
     if(QILIN_IOS)
@@ -301,6 +301,8 @@ if(QILIN_HOST)
     # And with every vertex in the full layout (the compact one is the default).
     add_test(NAME punchout_render_test_full_vertices COMMAND punchout_render_test)
     set_tests_properties(punchout_render_test_full_vertices PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_FULL_VERTICES=1")
+    add_test(NAME punchout_pack_test COMMAND punchout_render_test --pack-test)  # (texture packs: names, PNG files, dumps, replacements; no GPU)
+    set_tests_properties(punchout_pack_test PROPERTIES TIMEOUT 60)
 
     # More environment for the tests that open a Vulkan device (VAR=value;...): CI's LeakSanitizer
     # run preloads the driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before

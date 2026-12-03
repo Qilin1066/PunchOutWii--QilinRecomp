@@ -26,7 +26,8 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
-        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud)
+        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud ||
+        a.texture_dump != b.texture_dump || a.texture_load != b.texture_load)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
         if (a.controls[c].size() != b.controls[c].size()) return false;
@@ -61,6 +62,16 @@ int main() {
         punchout::Settings s;
         std::string e;
         check(punchout::parse_settings("", s, e) && same(s, d), "an empty file means the defaults");
+    }
+    {
+        punchout::Settings s, written = d, back;
+        std::string e;
+        written.texture_dump = true, written.texture_load = false;
+        check(!d.texture_dump && d.texture_load &&
+                  punchout::parse_settings("[display]\ntexture_dump = true\ntexture_load = false\n", s, e) && s.texture_dump && !s.texture_load &&
+                  error_of("[display]\ntexture_dump = yes\n").find("texture_dump is true or false") != std::string::npos &&
+                  punchout::parse_settings(punchout::settings_text(written), back, e) && same(back, written),
+              "texture packs: dumping off and loading on by default, both switches read and written");
     }
     {
         punchout::Settings s;

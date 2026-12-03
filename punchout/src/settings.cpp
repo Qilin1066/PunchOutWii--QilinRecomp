@@ -327,10 +327,14 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.match_refresh)) return false;
             } else if (name == "variable_refresh") {
                 if (!boolean(s.variable_refresh)) return false;
+            } else if (name == "texture_dump") {
+                if (!boolean(s.texture_dump)) return false;
+            } else if (name == "texture_load") {
+                if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
                             "' (preset fullscreen monitor aspect hud scaling smooth look scanlines mask internal_scale anisotropy true_color vsync gpu "
-                            "performance_overlay match_refresh variable_refresh)");
+                            "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
         }
@@ -492,6 +496,12 @@ std::string settings_text(const Settings& s) {
         "# A G-Sync, FreeSync or VRR display with it on in its driver: no switch and no locking to the\n"
         "# refresh; the display follows the game's 60 frames a second.\n"
         "variable_refresh = " + b(s.variable_refresh) + "\n"
+        "# Texture packs. texture_dump: save each texture the game draws, once, as a PNG file in textures/dump\n"
+        "# in this folder (named <hash>_<format>_<width>x<height>.png). texture_load: draw each PNG file so\n"
+        "# named in textures/load (or a folder inside it) in that texture's place, at any size. An empty\n"
+        "# textures/load costs nothing.\n"
+        "texture_dump = " + b(s.texture_dump) + "\n"
+        "texture_load = " + b(s.texture_load) + "\n"
         "\n"
         "[controls]\n"
         "# Preferred device identities selected in the menu; empty: automatic.\n"

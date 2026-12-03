@@ -44,6 +44,8 @@ public:
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
     bool take_controls_changed();
+    // Whether Reload was pressed under texture packs since the last call (the load folder read again).
+    bool take_reload_textures();
     // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
     void notify(const std::string& text, uint64_t ms = 20000);
     // The internal resolution the game runs at (a change waits for the next start).
@@ -70,7 +72,7 @@ private:
     std::filesystem::path folder_;
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
     bool sdl_backend_ = false, vulkan_backend_ = false;
-    bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
+    bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
     bool no_controls_ = false;   // iPadOS: neither a controller nor a keyboard is connected (said in the hint's place)
