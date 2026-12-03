@@ -720,6 +720,20 @@ int main(int argc, char** argv) {
     double shown_phase = 1.0;
     std::unique_ptr<punchout::gx::Frame> waiting_frame;  // taken while waiting to present, drawn next pass
     std::vector<uint8_t> rgba;
+    // F9's pictures (menu.hpp): the picture last shown, as the display was given it: the XFB's
+    // image read back, or the frame drawn on the processor (rgba, until the next).
+    const qilin::host::Image* shown_image = nullptr;
+    uint32_t shown_w = 0, shown_h = 0;
+    if (menu)
+        menu->set_frame_source([&](std::vector<uint8_t>& out, uint32_t& width, uint32_t& height) {
+            if (shown_image) {
+                out = qilin::host::read_image(display->gpu(), *shown_image);
+                width = shown_image->width, height = shown_image->height;
+            } else {
+                out = rgba, width = shown_w, height = shown_h;
+            }
+            return !out.empty() && out.size() == size_t{width} * height * 4;
+        });
     if (display) start_watchdog();
 #if defined(QILIN_IOS)
     bool parked_for_background = false;  // the app in the background: the game parked, its sound paused
@@ -991,6 +1005,8 @@ int main(int argc, char** argv) {
             if (!x) continue;  // (no picture of it yet)
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
             display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
+            shown_image = x;
+            if (menu) menu->frame_shown();  // (F9: a capture takes it)
             if (frame_came) steer_to_vblank();
         } else {
             if (!vi_new) {
@@ -1001,12 +1017,16 @@ int main(int argc, char** argv) {
             if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
                 renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
                 display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
+                shown_image = x;
+                if (menu) menu->frame_shown();  // (F9: a capture takes it)
                 steer_to_vblank();
             } else {
                 uint64_t s2 = sequence - 1;
                 if (punchout::take_frame(&s2, 0, rgba, w, h)) {
                     if (renderer) renderer->set_shown(nullptr);
                     display->present(w, h, rgba.data(), console_shape, h);
+                    shown_image = nullptr, shown_w = w, shown_h = h;
+                    if (menu) menu->frame_shown();  // (F9: a capture takes it)
                 }
             }
         }

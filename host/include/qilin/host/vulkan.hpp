@@ -91,5 +91,9 @@ struct Image {
 void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
                 VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT);
 bool is_depth(VkFormat format);
+// A 4-byte-a-pixel colour image in TRANSFER_SRC_OPTIMAL layout, read back as
+// its bytes, row by row with no padding (F9's capture). Waits for the GPU:
+// the caller must be the one thread submitting to gpu.queue.
+std::vector<uint8_t> read_image(const Gpu& gpu, const Image& image);
 
 }  // namespace qilin::host

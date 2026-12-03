@@ -75,7 +75,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
             return false;
         }
         if (key_reserved(name)) {
-            why = "key:" + name + " is kept for the program (Escape and F1 open the settings menu, F3 the frame times, F11 is full screen)";
+            why = "key:" + name + " is kept for the program (Escape and F1 open the settings menu, F3 the frame times, F9 a capture for a report, F11 is full screen)";
             return false;
         }
         b = {Binding::kKey, 0, name};
@@ -110,7 +110,7 @@ const char* pad_button_name(uint32_t bit) {
 
 bool key_reserved(const std::string& name) {
     const std::string l = lower(trim(name));
-    return l == "escape" || l == "f1" || l == "f3" || l == "f11";
+    return l == "escape" || l == "f1" || l == "f3" || l == "f9" || l == "f11";
 }
 
 std::string binding_text(const Binding& b) {
@@ -543,7 +543,7 @@ std::string settings_text(const Settings& s) {
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"
         "#                 LB RB LT RT L3 R3 (the left stick counts as Up/Down/Left/Right past half way)\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
-        "#                 Tab, Left Shift, Right Ctrl, F2 ... (not Escape, F1 or F11: they're the program's)\n"
+        "#                 Tab, Left Shift, Right Ctrl, F2 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
         "#   mouse         the mouse's left button\n"
         "# up/down/left/right are the player's directions (dodge, duck, block). one and two punch left and right;\n"
         "# a is the Star Punch, and the menus' OK. The pointer follows the mouse and the right stick.\n";

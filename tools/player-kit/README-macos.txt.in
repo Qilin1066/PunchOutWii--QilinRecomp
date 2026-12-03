@@ -102,8 +102,10 @@ Back + Start together, or F1 or Esc: the settings menu (the game pauses):
 controls (set by pressing them), a second player for Head-to-Head, the
 picture (size, a CRT look, internal resolution, filtering), full screen,
 the game's language and widescreen. Option+Return, F11 or the window's
-green button: full screen. On a Mac keyboard F1, F3 and F11 may need the fn
-key. F3: the frame rate.
+green button: full screen. On a Mac keyboard F1, F3, F9 and F11 may need the
+fn key. F3: the frame rate. F9: captures the next pictures for a bug report,
+with the log and the settings, in one file in captures (in the folder
+below). Send it.
 
 Settings, saves and the game's log are kept in ~/Library/Application
 Support/qilin/@GAME@, with the folder you chose, the build (work) and its

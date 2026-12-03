@@ -91,7 +91,8 @@ Back + Start together, or F1 or Esc: the settings menu (the game pauses):
 controls (set by pressing them), a second player for Head-to-Head, the
 picture (size, a CRT look, internal resolution, filtering), full screen,
 the game's language and widescreen. Alt+Enter or F11: full screen. F3: the
-frame rate.
+frame rate. F9: captures the next pictures for a bug report, with the log and
+the settings, in one file in captures (in the folder below). Send it.
 
 Settings, saves and the game's log are kept in ~/.local/share/qilin/@GAME@
 (or $XDG_DATA_HOME/qilin/@GAME@), with the folder you chose and the build's

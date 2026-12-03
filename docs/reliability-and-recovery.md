@@ -48,6 +48,10 @@ percentage points below press thresholds. Focus loss clears physical input
 and stops rumble; rumble uses renewable short leases. Closing settings waits
 for gameplay controls to be released before forwarding them again.
 
+## Reports
+
+**F9** captures the next four pictures shown (or, with the menu open, the paused one; with the game showing no new picture for a second after F9, the picture as it is, marked as stuck) as PNG, with the log so far, the settings and what the program knows of the machine, into one tar in `captures/` in the data folder; the place is shown on screen and logged (from Mario Kart: Double Dash!!'s and Ridge Racer 7's). The log alone is `punchout.log` there (`punchout.old.log`: the run before).
+
 ## Updates and checks
 
 The source launchers remember a changed disc only after a successful build,

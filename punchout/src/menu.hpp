@@ -9,6 +9,11 @@
 // (Look at the picture hides the menu until any key or button); the
 // internal resolution and the graphics device wait for the next start.
 //
+// F3 switches the frame times, top left. F9 captures the next frames shown
+// for a report: the pictures as PNG, the log and the settings, in one tar in
+// the data folder's captures/ (from Mario Kart: Double Dash!!'s and Ridge
+// Racer 7's).
+//
 // Dear ImGui (MIT) with its SDL3 backend for input and its Vulkan backend
 // drawing over the picture (display.hpp's overlay). Everything here runs on
 // the main thread. Runtime code: no std::format.
@@ -16,6 +21,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -53,6 +59,15 @@ public:
     // Lines under the frame-time graph (where the time goes), from the main loop.
     void set_frame_details(std::vector<std::string> lines) { frame_details_ = std::move(lines); }
     bool frame_times_shown() const;
+    // F9's capture for a report (captures/capture-<date>-<time>.tar in the
+    // data folder: the next frames as PNG, the log so far, the settings and
+    // what the program knows of the machine). The source gives the game's
+    // last picture as RGBA8, or false when there is none yet; the main loop
+    // calls frame_shown() after each new one is shown.
+    void set_frame_source(std::function<bool(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height)> source) {
+        frame_source_ = std::move(source);
+    }
+    void frame_shown();
 
 private:
     bool handle(const void* sdl_event);
@@ -66,6 +81,8 @@ private:
     void draw_hint();
     void draw_frame_times();
     void bind(const Binding& b);
+    void take_capture_frame();
+    void finish_capture();
 
     qilin::host::Display& display_;
     Settings& s_;
@@ -88,6 +105,15 @@ private:
     bool history_loaded_ = false;
     std::vector<SaveBackup> save_history_;
     unsigned running_scale_ = 1;
+    // F9: the frames still to take, and those taken (PNG); where the capture
+    // went is said as notify() says things.
+    std::function<bool(std::vector<uint8_t>&, uint32_t&, uint32_t&)> frame_source_;
+    unsigned frames_wanted_ = 0;
+    std::vector<std::vector<uint8_t>> frames_;
+    // When F9 was pressed, and the frames shown by then: with no new frame a
+    // second later (the game stuck), the picture as it is, once.
+    uint64_t capture_asked_ms_ = 0, frames_shown_ = 0, capture_asked_frame_ = 0;
+    bool capture_stuck_ = false;
 };
 
 }  // namespace punchout
