@@ -73,6 +73,7 @@ private:
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
+    bool no_controls_ = false;   // iPadOS: neither a controller nor a keyboard is connected (said in the hint's place)
     std::string banner_;         // said in the hint's place for a while (notify)
     uint64_t banner_until_ = 0;
     // Setting a control by pressing it.

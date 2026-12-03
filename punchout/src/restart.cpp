@@ -21,6 +21,10 @@
 #include "os.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/system.hpp"
+#if defined(QILIN_IOS)
+#include "qilin/host/ios.hpp"
+#include "qilin/host/paths.hpp"
+#endif
 
 namespace punchout {
 namespace {
@@ -38,7 +42,19 @@ void set_command_line(int argc, char** argv) {
 
 void restart_program() {
     before_exit();  // the pipeline cache, for the program started next
-#if defined(_WIN32)
+#if defined(QILIN_IOS)
+    // An app can't start itself again: the game starts afresh when the
+    // player opens it again, and a save chosen in the settings menu is
+    // restored then (its request is written already: apply_save_restore, at
+    // the start). Said before the app closes.
+    std::error_code ec;
+    const bool restoring = std::filesystem::exists(qilin::host::user_folder() / "restore-save.txt", ec);
+    qilin::host::ios::tell("Punch-Out!!", restoring ? "The save you chose is restored when the game starts again. It closes now: open it "
+                                                      "again from the Home Screen."
+                                                    : "The game asked to start again. It closes now: open it again from the Home Screen.");
+    std::fflush(nullptr);
+    std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+#elif defined(_WIN32)
     // The command line exactly as this process got it: arguments with spaces
     // (game folders often have them) stay quoted as the user quoted them.
     STARTUPINFOW si{};

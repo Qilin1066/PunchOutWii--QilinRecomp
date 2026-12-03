@@ -56,6 +56,11 @@ public:
     bool pad_connected(int place) const;
     std::string player_controller_name(int place) const;
     bool focused() const;
+    // iPadOS and iOS: the app isn't in front (the system's "will enter the
+    // background" until "did enter the foreground", as of the last poll).
+    // Nothing is presented meanwhile (the system allows no GPU work there);
+    // the caller should stop its own drawing too. Always false elsewhere.
+    bool in_background() const;
     void set_input_thresholds(unsigned stick, unsigned trigger, unsigned pointer);
     void set_rumble_strength(unsigned percent);
     uint32_t pad_buttons(int place) const;

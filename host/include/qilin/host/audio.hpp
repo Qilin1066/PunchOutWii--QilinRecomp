@@ -106,8 +106,8 @@ public:
 
     void set_volume(unsigned percent, bool muted = false);
 
-    // The device stopped (true) or playing again. A device opened again
-    // meanwhile stays as asked.
+    // The device stopped (true) or playing again (iPadOS: an app sent to the
+    // background). A device opened again meanwhile stays as asked.
     void set_paused(bool paused);
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
