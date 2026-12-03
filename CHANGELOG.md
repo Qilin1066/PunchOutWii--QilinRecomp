@@ -13,6 +13,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ### Fixed
 - **Sound after a stall**: when the audio DMA was 100 ms or more behind (a shader compiled, the disc stalled), the old buffer was kept and played a period later, and the interrupt that asks AX for the next was put off as long. The stale buffer is now discarded, the DMA reloads and asks for fresh sound at once (Mario Kart's 0.1.3 fix). And a change of the AI's stream rate while its sample counter runs keeps the count: before, all the time since the counter started was counted again at the new rate, so the counter jumped (Mario Kart's 0.1.4). `punchout_audio_dma_test` drives the real DSP and AI registers through both.
+- **A save restore that can't be carried out no longer stops every start**: a request whose backup is gone (or that names a file outside the history) was reported and left in place, so the game refused to start until `restore-save.txt` was deleted by hand. It is now set aside as `restore-save.failed.txt`: that start still says what went wrong, the next plays the current save (Mario Kart's 0.1.5 fix, with its test case). Game â†’ Previous saves shows each copy's time as the computer's own, not UTC.
 
 ## [0.23.2] - 2026-11-29
 

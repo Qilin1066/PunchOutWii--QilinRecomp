@@ -483,7 +483,7 @@ int main(int argc, char** argv) {
     }
     std::string restore_error;
     if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error))
-        rt::fatal(nullptr, "save recovery: %s (the restore request is restore-save.txt in the save folder)", restore_error.c_str());
+        rt::fatal(nullptr, "save recovery: %s", restore_error.c_str());
     punchout::load_game(qilin::native_path(folder));
     if (check_speaker) std::_Exit(check_speaker_decoder());
 

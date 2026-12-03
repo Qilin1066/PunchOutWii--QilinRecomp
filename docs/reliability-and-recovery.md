@@ -21,12 +21,13 @@ before the guest opens any files, the runtime stages that version, backs up
 the current save and replaces it. Staging occurs before history pruning, so
 restoring the oldest retained version remains safe. The pre-restore version
 is itself recoverable. Restore requests reject paths outside history and
-symlinked paths. A failed request remains available for diagnosis in
-`restore-save.txt`; its error is reported before boot.
+symlinked paths. A request that cannot be carried out is reported before
+boot and set aside as `restore-save.failed.txt`, so the next start plays the
+current save instead of stopping at the same request again.
 
 This is file history. A multi-file game's transaction boundaries are not
 inferred, and this is not a general NAND save-state system. Each entry shows
-which file will be restored and its UTC backup time.
+which file will be restored and its backup time (the computer's own time).
 
 ## Controllers
 
