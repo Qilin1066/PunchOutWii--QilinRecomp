@@ -115,6 +115,11 @@ Menu::~Menu() {
     if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
 }
 
+void Menu::notify(const std::string& text, uint64_t ms) {
+    banner_ = text;
+    banner_until_ = SDL_GetTicks() + ms;
+}
+
 bool Menu::take_controls_changed() {
     const bool was = controls_changed_;
     controls_changed_ = false;
@@ -273,11 +278,12 @@ void Menu::tick() {
         return;
     }
     if (hint_ && SDL_GetTicks() >= hint_until_) hint_ = false;
-    if (hint_ || s_.performance_overlay) {
+    const bool banner = SDL_GetTicks() < banner_until_;
+    if (hint_ || banner || s_.performance_overlay) {
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
-        if (hint_) draw_hint();
+        if (hint_ || banner) draw_hint();
         if (s_.performance_overlay) draw_frame_times();
         ImGui::Render();
         drawn_ = true;
@@ -332,7 +338,7 @@ void Menu::draw_hint() {
     ImGui::Begin("##hint", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::TextUnformatted(kHint);
+    ImGui::TextUnformatted(SDL_GetTicks() < banner_until_ ? banner_.c_str() : kHint);
     ImGui::End();
 }
 
@@ -366,6 +372,7 @@ void Menu::draw_menu() {
         }
         ImGui::EndTabBar();
     }
+    if (!banner_.empty() && SDL_GetTicks() < banner_until_) ImGui::TextWrapped("%s", banner_.c_str());
     ImGui::End();
 }
 

@@ -44,6 +44,8 @@ public:
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
     bool take_controls_changed();
+    // Said in the hint's place for a while, and in the menu (the settings file's mistakes at start).
+    void notify(const std::string& text, uint64_t ms = 20000);
     // The internal resolution the game runs at (a change waits for the next start).
     void set_running_scale(unsigned scale) { running_scale_ = scale; }
     // Lines under the frame-time graph (where the time goes), from the main loop.
@@ -71,6 +73,8 @@ private:
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false;
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)
+    std::string banner_;         // said in the hint's place for a while (notify)
+    uint64_t banner_until_ = 0;
     // Setting a control by pressing it.
     int capture_ = -1;          // the Control being set, or -1
     uint64_t capture_until_ = 0;

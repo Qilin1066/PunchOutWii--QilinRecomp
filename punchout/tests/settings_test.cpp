@@ -3,7 +3,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "settings.hpp"
 #include "qilin/host/pad.hpp"
@@ -190,6 +192,72 @@ int main() {
     check(error_of("[controls]\nvolume = 101\n").find("from 0 to 100") != std::string::npos, "volume range");
     check(error_of("[display]\nvsync = true\nVSYNC = false\n").find("set twice") != std::string::npos, "duplicate scalar settings rejected");
     check(error_of("\xEF\xBB\xBF[display]\ninternal_scale = AUTO\n").empty(), "BOM and case-insensitive auto");
+    {
+        // A name with a # in it is a comment's start unless the value is in quotes; "" is a quote there.
+        punchout::Settings s;
+        std::string e;
+        check(punchout::parse_settings("[display]\ngpu = Radeon (#2)\n", s, e) && s.gpu == "Radeon (", "a # outside quotes starts a comment");
+        check(punchout::parse_settings("[display]\ngpu = \"Radeon (#2)\"   # the second one\nmonitor = \"  LG \"\"27\"\" #1 \"\n", s, e) &&
+                  s.gpu == "Radeon (#2)" && s.monitor == "  LG \"27\" #1 ",
+              "a quoted value keeps its #, its quotes and its outer spaces");
+        check(error_of("[display]\ngpu = \"Radeon #2\n").rfind("line 2: a value that opens with a quote needs its closing quote", 0) == 0,
+              "a quote left open");
+        check(error_of("[display]\ngpu = \"Radeon\" 2\n").find("unexpected text after the closing quote") != std::string::npos,
+              "text after a closing quote");
+        // Names from drivers can hold a #, or end in a tab: quoted, so reading doesn't cut or trim them.
+        punchout::Settings named = d, back;
+        named.gpu = "AMD Radeon #2", named.monitor = "Dell\v", named.controller1 = "\tUSB pad\t", named.controller2 = "say \"pad\"";
+        check(punchout::parse_settings(punchout::settings_text(named), back, e) && same(back, named),
+              "names with a #, quotes or white space at their ends read back as written");
+    }
+    {
+        // A mistake leaves nothing behind: the lines before and after it read, and it keeps its default.
+        std::vector<std::string> errors;
+        const punchout::Settings kept = punchout::parse_settings_keeping_going(
+            "[display]\nlook = crt\nvsync = maybe\nanisotropy = 3\n[nonsense]\nvolume = 3\n[controls]\nvolume = 40\n"
+            "a = key:Q, pad:Nope\none = key:W\ncontroller1 = same\ncontroller2 = same\n", errors);
+        check(kept.look == qilin::host::Look::crt && kept.vsync == d.vsync && kept.anisotropy == d.anisotropy && kept.volume == 40 &&
+                  kept.controls[punchout::kCtlA].size() == d.controls[punchout::kCtlA].size() &&
+                  kept.controls[punchout::kCtlOne].size() == 1 && kept.controls[punchout::kCtlOne][0].key == "W" &&
+                  kept.controller1 == "same" && kept.controller2.empty(),
+              "past its mistakes, every line that reads is kept; the others (and a whole unknown section) are the defaults");
+        check(errors.size() == 5 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: five of them");
+        check(error_of("[console]\nlanguage = 9\n").rfind("line 2: language is 1 (English)", 0) == 0, "one sentence for one mistake");
+    }
+    {
+        // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_bad";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const std::string broken = "[display]\nlook = crt\nvsync = maybe\n[controls]\nvolume = 40\nplus = key:F1\n";
+        { std::ofstream(dir / "punchout.ini", std::ios::binary) << broken; }
+        std::vector<std::string> problems;
+        const punchout::Settings kept = punchout::load_settings(dir, &problems);
+        check(kept.look == qilin::host::Look::crt && kept.vsync == d.vsync && kept.volume == 40 &&
+                  kept.controls[punchout::kCtlPlus].size() == d.controls[punchout::kCtlPlus].size(),
+              "a file with mistakes doesn't stop the start: its good lines are kept");
+        check(!problems.empty() && problems[0].find("2 lines") != std::string::npos && problems[0].find("punchout.ini.bad") != std::string::npos,
+              "and the problems are told: two of them");
+        check(std::filesystem::exists(dir / "punchout.ini.bad") && [&] {
+                  std::ifstream in(dir / "punchout.ini.bad", std::ios::binary);
+                  return std::string(std::istreambuf_iterator<char>(in), {}) == broken;
+              }(),
+              "the file as it was is kept as punchout.ini.bad");
+        std::string e;
+        punchout::Settings reread;
+        check([&] {
+                  std::ifstream in(dir / "punchout.ini", std::ios::binary);
+                  return punchout::parse_settings(std::string(std::istreambuf_iterator<char>(in), {}), reread, e) && same(reread, kept);
+              }(),
+              "and punchout.ini is written back clean");
+        // A folder nothing can be written in (here: "inside" a file): the defaults, and the game goes on.
+        { std::ofstream(dir / "not-a-folder") << "x"; }
+        problems.clear();
+        const punchout::Settings unwritable = punchout::load_settings(dir / "not-a-folder", &problems);
+        check(same(unwritable, d) && !problems.empty(), "a folder that can't be written: the defaults, without stopping, and said");
+        check(!punchout::save_settings(dir / "not-a-folder", kept), "and saving there says it failed");
+        std::filesystem::remove_all(dir);
+    }
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;
 }

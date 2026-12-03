@@ -502,7 +502,8 @@ int main(int argc, char** argv) {
     if (check_speaker) std::_Exit(check_speaker_decoder());
 
     const std::filesystem::path data = qilin::host::user_folder();
-    punchout::Settings settings = punchout::load_settings(data);
+    std::vector<std::string> settings_problems;
+    punchout::Settings settings = punchout::load_settings(data, &settings_problems);
     punchout::set_console(settings.language, settings.widescreen, settings.sound);
     const float aspect = settings.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;  // as the console tells the game (sc.cpp)
     std::unique_ptr<qilin::host::Display> display;
@@ -545,6 +546,11 @@ int main(int argc, char** argv) {
         if (!offscreen) {
             menu = std::make_unique<punchout::Menu>(*display, settings, data);
             menu->set_running_scale(scale);
+            if (!settings_problems.empty()) {  // (said on screen: the log is where few players look)
+                std::string text;
+                for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
+                menu->notify(text);
+            }
         }
     }
     std::unique_ptr<qilin::host::AudioOut> audio;
@@ -571,9 +577,12 @@ int main(int argc, char** argv) {
             bindings[c].clear();
             for (const punchout::Binding& b : settings.controls[c]) {
                 int key = -1;
-                if (b.kind == punchout::Binding::kKey && display && (key = display->key_code(b.key.c_str())) < 0)
-                    rt::fatal(nullptr, "punchout.ini: %s = key:%s, but there's no key called '%s'",
-                              punchout::control_name(static_cast<punchout::Control>(c)), b.key.c_str(), b.key.c_str());
+                if (b.kind == punchout::Binding::kKey && display && (key = display->key_code(b.key.c_str())) < 0) {
+                    // (A key this keyboard layout or SDL version doesn't name: left out, not a reason to stop.)
+                    rt::log("punchout.ini: %s = key:%s, but there's no key called '%s' here: left out",
+                            punchout::control_name(static_cast<punchout::Control>(c)), b.key.c_str(), b.key.c_str());
+                    continue;
+                }
                 bindings[c].push_back({b.kind, b.pad, key});
             }
         }
