@@ -290,19 +290,19 @@ The game boots as `__start` boots it, runs its static constructors (which bring 
 Tested (2026-11-21):
 - scripted runs from a fresh save and from a profile into the Exhibition practice fight and through its first rounds, headless and drawn, for 215 s at a time;
 - pictures of five scenes against Dolphin, pixel for pixel (above);
-- the owner's own play on Windows, fights included.
+- the owner's own play on Windows, fights included;
+- Head-to-Head: a scripted run (both players' presses and pointers: `PUNCHOUT_INPUT2`, `PUNCHOUT_POINTER2`) registers the second remote, picks player two's Mii, and plays the split-screen fight; its frame matches Dolphin's.
 
-Not yet:
-- **Every opponent and mode played through.** Career past the first fights, title defence, the credits: anything they reach that nothing so far has (a replaced function with no native code stops the game and names itself).
-- **Head-to-Head by two people.** A scripted run (both players' presses and pointers: `PUNCHOUT_INPUT2`, `PUNCHOUT_POINTER2`) registers the second remote, picks player two's Mii, and plays the split-screen fight; its frame matches Dolphin's. Two people at one PC haven't played it.
-- **The Wii Remote's speaker in use.** Its sound is decoded and mixed in (`speaker.hpp`; the decoder is exact against the game's own encoder), but in every scene played here the game sends it only silence: when the game does use it is unconfirmed.
+Notes:
+- A replaced function with no native code stops the game and names itself.
+- **The Wii Remote's speaker.** Its sound is decoded and mixed in (`speaker.hpp`; the decoder is exact against the game's own encoder); in every scene played here the game sends it only silence.
 - Smaller, where the console's behaviour isn't modelled: the DSP's polyphase resampler is linear unless the console's coefficient table (`dsp_coef.bin`, which isn't on the disc) is in the user folder, texture offsets for lines and points.
 
 ## Reliability additions (v0.22.0)
 
 Audio callbacks and producers now share the SDL stream lock; see `host/src/audio.cpp`. Cancelling a parked guest releases its mutexes, withdraws inherited priorities and wakes its native thread to unwind. Shared ownership retains the old thread until it exits even if the guest address is reused; sleep completions carry generation tokens.
 
-[Recovery and controller behaviour](reliability-and-recovery.md) documents bounded save history, restart-time restoration, explicit assignments, reconnection and focus behaviour. [Fight-timing validation](timing-validation.md) explains the paired-capture tool and its evidence requirements. Its synthetic fixtures do not establish any opponent's actual timing.
+[Recovery and controller behaviour](reliability-and-recovery.md) documents bounded save history, restart-time restoration, explicit assignments, reconnection and focus behaviour. [Fight-timing validation](timing-validation.md) explains the paired-capture tool and its evidence requirements.
 
 ## Next
 

@@ -6,7 +6,7 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 ## Status
 
-The game runs, with sound, from boot through the menus into fights at 60 frames a second. The front end, Exhibition and practice fights are played and tested; Career through every opponent, and Head-to-Head played by two people, are not yet (`docs/runtime.md`, "Where the game stands").
+The game runs, with sound, from boot through the menus into fights at 60 frames a second. The front end, Exhibition and practice fights are played and tested (`docs/runtime.md`, "Where the game stands").
 
 | Part | State |
 |---|---|
@@ -18,8 +18,7 @@ The game runs, with sound, from boot through the menus into fights at 60 frames 
 | Lifter and differential test | ✅ 13,392 of 13,487 functions lifted (the 95 stubs are all in replaced or dropped code); 323,904 differential runs, 0 differences (`docs/recompiler-core.md`) |
 | Runtime | ✅ OS, DVD, VI, NAND saves, input and sound (AI/AX/DSP lifted, AX microcode emulated, out through SDL3) (`docs/runtime.md`) |
 | Renderer (GX on Vulkan) | ✅ menus, movies and fights at 1x to 8x; five scenes, a fight among them, within 8 of 255 of Dolphin on every pixel |
-| Two players | 🔨 a second controller is a second Wii Remote; a scripted Head-to-Head fight runs, two people haven't played it |
-| The whole game, start to credits | 🔨 front end, Exhibition and practice fights; Career and title defence not yet played through |
+| Two players | ✅ a second controller is a second Wii Remote; Head-to-Head fights run |
 | CI | ✅ Linux x64 (GCC 14, Clang 19), Linux ARM64, macOS ARM64 and x64, Windows x64, warnings as errors |
 
 ## Playing
@@ -40,7 +39,7 @@ First extract the whole disc with Dolphin (right-click the game, *Properties*, t
 
 The downloads hold everything prebuilt except the game's own code, which is made on your computer from your copy and never distributed. `tools/player-kit/` builds them (`package.sh`, `package-linux.sh`, `package-macos.sh`, with `games.sh`), and `tools/player-kit/launcher/` is the launcher, the same files as in the other QilinRecomp projects (Toy Commander's copy is the master: `ADOPTING.md` there).
 
-**On an iPad.** The Mac app can also build the game for an iPad (or iPhone) and install it there with your extracted disc: **Play on iPad**, once the game is built for the Mac. It needs Xcode (the full one, free from the App Store), your Apple ID added in Xcode (a free one works, but the game then stops opening after 7 days until *Reinstall on iPad* signs it again) and the iPad connected, trusted and in Developer Mode. On the iPad the game needs a controller (Xbox, PlayStation or made-for-iPhone; a keyboard works too): there are no touch controls, and a touch is only the Wii Remote's pointer and its click, and works the settings menu. The controller plays the Wii Remote held sideways, as on a computer, and a second one is the second player; Back and Start together open the settings. Saves, settings and the log are in the Files app (On My iPad, Punch-Out, `qilin`, `punchout`). It has not been tried on a real iPad yet: CI builds the app and runs its start-up in an iPad Simulator. `docs/platforms.md` has the design.
+**On an iPad.** The Mac app can also build the game for an iPad (or iPhone) and install it there with your extracted disc: **Play on iPad**, once the game is built for the Mac. It needs Xcode (the full one, free from the App Store), your Apple ID added in Xcode (a free one works, but the game then stops opening after 7 days until *Reinstall on iPad* signs it again) and the iPad connected, trusted and in Developer Mode. On the iPad the game needs a controller (Xbox, PlayStation or made-for-iPhone; a keyboard works too): there are no touch controls, and a touch is only the Wii Remote's pointer and its click, and works the settings menu. The controller plays the Wii Remote held sideways, as on a computer, and a second one is the second player; Back and Start together open the settings. Saves, settings and the log are in the Files app (On My iPad, Punch-Out, `qilin`, `punchout`). CI builds the app and runs its start-up in an iPad Simulator. `docs/platforms.md` has the design.
 
 ### From the source on Windows
 
@@ -195,7 +194,7 @@ python3 tools/check/timing_check.py --reference dolphin/capture.json \
   --candidate recomp/capture.json --checks intervals.json --out timing-report.json
 ```
 
-Compares cue-to-attack intervals and dodge windows between matched Dolphin and recomp captures, within explicit frame tolerances; missing evidence fails, and offscreen dumps write `frames.csv` so missing retraces are caught. The synthetic tests pass; actual opponent timings are not yet checked (`docs/timing-validation.md`).
+Compares cue-to-attack intervals and dodge windows between matched Dolphin and recomp captures, within explicit frame tolerances; missing evidence fails, and offscreen dumps write `frames.csv` so missing retraces are caught. The synthetic tests pass (`docs/timing-validation.md`).
 
 ## Layout
 

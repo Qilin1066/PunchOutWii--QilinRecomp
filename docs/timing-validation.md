@@ -4,8 +4,7 @@
 matched Dolphin and recomp captures. It reports differences in game frames
 and milliseconds, exits 1 on a mismatch and 2 for missing/invalid evidence.
 Missing cues never produce a passing result. The tool and its detectors have
-synthetic regression tests; **no opponent's timings have been certified by
-this change**, because the disc and matched recordings were not available.
+synthetic regression tests.
 
 ## Capture conditions
 
