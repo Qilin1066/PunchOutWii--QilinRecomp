@@ -23,6 +23,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - **NAND paths can't leave the save folder on Windows**: a name with `\` or `:` (which the host reads as a separator or a drive, as in `..\..\x` or `C:x`) is answered as invalid, as Rhythm Heaven Fever's NAND does. No path the game uses has either. `punchout_nand_test` has the cases.
 - **A frame buffer VI shows is read only inside the console's memory**: one that would run past the end of MEM1 or MEM2 (a wild address or size in the game's render mode) stops with a message instead of reading past guest memory on the main thread (Billy Hatcher's fix, with MEM2 allowed here).
 - **A damaged `pipelines.keys` can't feed bad values to the graphics driver at start**: the file is appended to every 20 s, and a record cut short (the game killed mid-write, a full disk) left every later record read out of step, its bytes taken as blend factors, topologies and logic ops while pipelines were built. A key out of range now ends the reading, keeping what came before (Billy Hatcher's fix; the built-in seed's 675 records pass the same check).
+- **Errors found while decoding the game's graphics commands are reported safely**: on the GPU thread the report walked the guest CPU's registers and stack while the game's own thread went on running with them; it now names the GPU thread instead. The "unknown command" report read the bytes before the bad command through a pointer that had wrapped past the buffer (Billy Hatcher's fixes).
 
 ## [0.23.2] - 2026-11-29
 
