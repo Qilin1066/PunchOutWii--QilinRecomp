@@ -44,11 +44,22 @@ const char* pad_button_name(uint32_t bit);  // null if it isn't one
 // Keys kept for the program: Escape and F1 (the menu), F11 (full screen).
 bool key_reserved(const std::string& name);
 
+// The HUD where the picture is wider than the console's own shape: at the
+// screen's edges, in the middle (where the console's picture would be), or
+// stretched with the picture.
+enum class Hud : uint8_t { edges, middle, stretched };
+
 struct Settings {
     // [display]
     std::string preset = "original";  // original, low-end, desktop
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
+    // The picture's shape, width:height (from 4:3 to 4:1): wider than the console's
+    // own (16:9, or 4:3 with [console] widescreen off) shows more at the sides in a
+    // fight (enhance.hpp); 0:0 is the console's own; aspect_auto: the screen's.
+    unsigned aspect_w = 0, aspect_h = 0;
+    bool aspect_auto = false;
+    Hud hud = Hud::edges;
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
     bool smooth = true;               // bilinear; off: nearest pixel
     qilin::host::Look look = qilin::host::Look::plain;
@@ -85,6 +96,12 @@ Settings default_settings();
 bool apply_preset(Settings& s, const std::string& name);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
+// The console's own picture shape: 16:9 with [console] widescreen, else 4:3.
+float console_aspect(const Settings& s);
+// The picture's shape to show the game at (width over height), on a screen of
+// shape `screen`: the aspect setting's, never narrower than the console's own
+// nor wider than 4:1.
+float aspect_ratio(const Settings& s, float screen);
 
 // Read settings from text. On a problem: false, with `error` saying what
 // and where ("line 12: ..."). `legacy`: v0.17.0's settings.ini ([video]

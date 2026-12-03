@@ -176,7 +176,18 @@ host::Picture picture_of(const Settings& s) {
     return p;
 }
 
+float console_aspect(const Settings& s) { return s.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f; }
+
+float aspect_ratio(const Settings& s, float screen) {
+    const float console = console_aspect(s);
+    const float wanted = s.aspect_auto ? screen : s.aspect_w && s.aspect_h ? float(s.aspect_w) / float(s.aspect_h) : console;
+    return wanted > console ? (wanted < 4.0f ? wanted : 4.0f) : console;
+}
+
 namespace {
+
+// The HUD's places, in Hud's order.
+constexpr const char* kHuds[] = {"edges", "middle", "stretched"};
 
 // Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
 bool parse_lines(const std::string& text, Settings& out, std::vector<std::string>& errors, bool legacy, bool keep_going) {
@@ -256,6 +267,31 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.fullscreen)) return false;
             } else if (name == "monitor") {
                 s.monitor = value;
+            } else if (name == "aspect") {
+                if (v == "console") {
+                    s.aspect_w = s.aspect_h = 0, s.aspect_auto = false;
+                } else if (v == "auto") {
+                    s.aspect_w = s.aspect_h = 0, s.aspect_auto = true;
+                } else {
+                    // W:H, whole numbers of up to four digits; from 4:3 to 4:1 (as Mario Kart's).
+                    const size_t colon = v.find(':');
+                    unsigned w = 0, h = 0;
+                    bool good = colon != std::string::npos && colon >= 1 && colon <= 4 && v.size() >= colon + 2 && v.size() <= colon + 5;
+                    for (size_t i = 0; good && i < v.size(); ++i) {
+                        if (i == colon) continue;
+                        good = std::isdigit(static_cast<unsigned char>(v[i])) != 0;
+                        unsigned& part = i < colon ? w : h;
+                        if (good) part = part * 10 + unsigned(v[i] - '0');
+                    }
+                    if (!good || w == 0 || h == 0 || w * 3 < h * 4 || w > h * 4)
+                        return fail("aspect is console, auto or width:height, from 4:3 to 4:1 (16:9, 21:9, 32:9)");
+                    s.aspect_w = w, s.aspect_h = h, s.aspect_auto = false;
+                }
+            } else if (name == "hud") {
+                unsigned pick = 0;
+                while (pick < 3 && v != kHuds[pick]) ++pick;
+                if (pick == 3) return fail("hud is edges, middle or stretched");
+                s.hud = Hud(pick);
             } else if (name == "scaling") {
                 if (v == "integer") s.scaling = host::Scaling::integer;
                 else if (v == "fit") s.scaling = host::Scaling::fit;
@@ -293,7 +329,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.variable_refresh)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor scaling smooth look scanlines mask internal_scale anisotropy true_color vsync gpu "
+                            "' (preset fullscreen monitor aspect hud scaling smooth look scanlines mask internal_scale anisotropy true_color vsync gpu "
                             "performance_overlay match_refresh variable_refresh)");
             }
             return true;
@@ -419,6 +455,13 @@ std::string settings_text(const Settings& s) {
         "# Borderless full screen (F11 or Alt+Enter switch it), and on which display (its name; empty: the main one).\n"
         "fullscreen = " + b(s.fullscreen) + "\n"
         "monitor = " + q(s.monitor) + "\n"
+        "# The picture's shape: console (the Wii's own: 16:9, or 4:3 with [console] widescreen off), auto\n"
+        "# (the screen's), or width:height from 4:3 to 4:1 (21:9, 32:9). Wider than the console's shows more\n"
+        "# at the sides in a fight (menus and movies keep the console's shape); the game still decides what\n"
+        "# it draws by the console's, so something at the far sides may be missing. hud: where the game's HUD\n"
+        "# goes on a wider picture: edges, middle (where the console's picture would be) or stretched.\n"
+        "aspect = " + (s.aspect_auto ? std::string("auto") : s.aspect_w && s.aspect_h ? std::to_string(s.aspect_w) + ":" + std::to_string(s.aspect_h) : std::string("console")) + "\n"
+        "hud = " + kHuds[unsigned(s.hud)] + "\n"
         "# The picture's size: integer (whole multiples of the console's, the sharpest), fit (the largest that\n"
         "# keeps its shape) or stretch (the whole window). smooth: filtered; false: nearest pixel.\n"
         "scaling = " + scaling_name(s.scaling) + "\n"

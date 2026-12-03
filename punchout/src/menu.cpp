@@ -568,6 +568,31 @@ void Menu::display_page() {
 #endif
 
     ImGui::SeparatorText("Picture");
+    {
+        // The picture's shape: a fight widened to it (enhance.hpp), as Mario Kart's menu has it.
+        struct Shape {
+            unsigned w, h;
+            bool automatic;
+            const char* name;
+        };
+        static constexpr Shape kShapes[] = {
+            {0, 0, false, "The console's (16:9, or 4:3: Game page)"}, {0, 0, true, "Auto (the screen's shape)"},
+            {16, 10, false, "16:10"}, {16, 9, false, "16:9"}, {64, 27, false, "21:9 ultrawide"}, {32, 9, false, "32:9 super ultrawide"},
+        };
+        const auto is = [&](const Shape& k) { return k.automatic ? s_.aspect_auto : !s_.aspect_auto && k.w == s_.aspect_w && k.h == s_.aspect_h; };
+        std::string current = std::to_string(s_.aspect_w) + ":" + std::to_string(s_.aspect_h);
+        for (const Shape& k : kShapes)
+            if (is(k)) current = k.name;
+        if (ImGui::BeginCombo("Aspect ratio", current.c_str())) {
+            for (const Shape& k : kShapes)
+                if (ImGui::Selectable(k.name, is(k))) s_.aspect_w = k.w, s_.aspect_h = k.h, s_.aspect_auto = k.automatic;
+            ImGui::EndCombo();
+        }
+        static constexpr const char* kHud[] = {"At the screen's edges", "In the middle (as on the console's shape)", "Stretched (as the game draws it)"};
+        int hud = int(s_.hud);
+        if (ImGui::Combo("HUD (wider than the console's)", &hud, kHud, 3)) s_.hud = Hud(hud);
+        ImGui::TextDisabled("(wider: more at the sides of the 3D; flat screens keep the console's shape; any width:height in punchout.ini)");
+    }
     int mode = int(s_.scaling);
     ImGui::RadioButton("Whole multiples (sharpest)", &mode, int(host::Scaling::integer));
     ImGui::SameLine();

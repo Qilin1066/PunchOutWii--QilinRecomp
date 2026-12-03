@@ -1,0 +1,28 @@
+# Enhancements: a wider picture, and pictures between frames
+
+Ported on 2026-12-03 from the two GameCube siblings, Mario Kart: Double Dash (`mkdd/src/hud.cpp`, `enhance.cpp`, `interp.cpp`; its `docs/enhancements.md`) and Billy Hatcher (`billyhatcher/src/hud.cpp`, `interp.cpp`). Addresses are in the supported build (R7PP01, `main.dol` of the European disc, Rev 1). What is said about the game's code was read in `qilin insns` output; what is said about pictures was checked without the game (`punchout_enhance_test`, `--render-dff` with `PUNCHOUT_ASPECT`) unless it says otherwise.
+
+## A. The wider picture
+
+### What the game does itself
+
+Punch-Out supports 16:9: it asks the console (`SCGetAspectRatio`, `8025A2CC`, answered by `sc.cpp` from `[console] widescreen`) once, in its video set-up (`801BA9A4`, the only caller), and keeps the answer as a byte (`[r13-0x5AA8]`, set at `801BA9E8`). Two getters read it: `801BAF94` (the byte itself, 12 callers in the game's code) and `801BAFA4` (the 2D layout's width: 854 virtual columns rather than 640). Its 2D is laid out for the shape it is told (the orthographic projection set up at `801B0E40` has a box for each shape), and its cameras' perspective, which one function builds (`80133F40`: field of view, aspect, near and far, a transposed 4x4; called from `8012C64C`, `80021B6C`, `80021DDC`, `800263F4` and `80159898`, the last with an aspect worked out from two sizes of its own), takes its aspect from the camera. The frame itself stays 640 wide in the EFB, and a TV set to 16:9 stretches it, as the display does here.
+
+So 16:9 is the console's setting, unchanged: `[console] widescreen = true` (the default) and the picture is shown at 16:9.
+
+### Wider than 16:9 (`[display] aspect`, `hud`)
+
+`aspect` is `console` (the default: the console's own shape), `auto` (the window's or screen's shape) or any width:height from 4:3 to 4:1. Wider than the console's own shape, with the widening w (21:9 on 16:9 is 4/3; 32:9 is 2):
+
+- **Which frames.** A frame is shown wide when it holds a scene: perspective drawing whose viewports, each at least two fifths of the frame both ways, reach across nine tenths of it (`hud.cpp`, `has_scene`, Billy Hatcher's rule). Any other frame (menus drawn flat, the strap screen, movies) is shown at the console's shape, untouched. The shape travels with the frame (`gx::Frame::widening`); `main.cpp` keeps it for each frame buffer the frame was copied to and presents that buffer at it.
+- **The cameras (Hor+).** Unlike the siblings, where the game's own camera setter is patched, the game is left alone and the widening is the GPU's: in a wide frame each draw through a camera's view of the scene (a perspective projection, its viewport two fifths of the frame both ways or more) gets a copy of its state with the projection's first row times 1/w. The EFB holds w times as much across and the display stretches it by w, so the vertical field of view and everything's proportions stay. A render into a corner of the EFB for a texture is no view of the scene and keeps its projection.
+- **The flat parts (the HUD).** Whatever is drawn flat (an orthographic projection) would be stretched by w. Mario Kart's and Billy Hatcher's flat squeeze, unchanged: each flat draw that doesn't fill its view is squeezed by 1/w about an anchor (`edges`: the nearer side of its view in the outer thirds, the middle in the middle third or when it reaches the middle; `middle`: the view's middle, where the console's picture would be; `stretched`: nothing is done), draws on one line move together, a scissor that clips a pane goes with it, and draws a later texture copy reads back (an effect's work area) are left alone. Full-width flat draws (fades, backgrounds) stay stretched, as they should.
+
+What this can't do, and a person should look at in a fight:
+
+- **Culling.** The game still decides what to draw by its own cameras, at the console's shape. Something just outside the 16:9 picture (the crowd, the ring's corners, the ropes) may be missing at the sides of a 21:9 or 32:9 one. If it is, the cameras' aspect (the perspective builder `80133F40`'s second argument, and whatever the engine culls by) has to be widened in the guest, as Billy Hatcher's wrapper of its setter does; `80133F40` is the place to start.
+- **Flat drawing that follows the 3D** (a mark or a number over a boxer) would be squeezed toward a side. No such draw is known; `hud::set_follows_world` is there for one.
+- **The HUD's look.** Which flat parts are the HUD, and whether any full-screen 2D (a fight's background, if it is one) looks wrong stretched.
+- **Render targets.** A camera drawing into a full-size viewport only to be copied to a texture would be widened too (its texture then holds the wider view, shown squeezed back where the game draws it). None was seen.
+
+`punchout_enhance_test` records scenes through the real recorder from GX register writes, each twice (at the console's shape and widened at 21:9, 32:9 and 16:9-on-4:3) and checks the camera's projection and every flat draw's span: one view (left, right, middle, a fade, a 95% bar, a line in two pieces, two quads in one draw), two views by scissor, four by scissor with a clipped pane, panes clipped to their own boxes, a view by viewport, a draw a copy reads back, a mark that follows the scene, a model drawn into a corner; and that a frame without a scene, or at the console's shape, is left exactly as recorded. `punchout --render-dff <file.dff> <out.ppm>` with `PUNCHOUT_ASPECT=21:9` (optionally `,middle` or `,stretched`) draws a captured frame widened, for judging a scene without running the game.

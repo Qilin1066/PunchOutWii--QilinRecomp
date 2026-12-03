@@ -25,7 +25,8 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.anisotropy != b.anisotropy || a.true_color != b.true_color || a.vsync != b.vsync || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
-        a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound)
+        a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
+        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
         if (a.controls[c].size() != b.controls[c].size()) return false;
@@ -132,10 +133,35 @@ int main() {
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;
         s.volume = 65, s.mute_unfocused = true;
+        s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle;
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
         std::string e;
         check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "every setting reads back as written");
+        s.aspect_w = s.aspect_h = 0, s.aspect_auto = true, s.hud = punchout::Hud::stretched;
+        check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "aspect auto and a stretched HUD read back");
+    }
+    {
+        // The picture's shape: the console's own unless asked for wider, never past 4:1.
+        punchout::Settings s;
+        std::string e;
+        check(d.aspect_w == 0 && d.aspect_h == 0 && !d.aspect_auto && d.hud == punchout::Hud::edges, "the console's shape by default");
+        check(punchout::aspect_ratio(d, 3.0f) == 16.0f / 9.0f, "by default the console's 16:9 whatever the screen");
+        check(punchout::parse_settings("[display]\naspect = 21:9\nhud = middle\n", s, e) && s.aspect_w == 21 && s.aspect_h == 9 &&
+                  s.hud == punchout::Hud::middle && punchout::aspect_ratio(s, 1.0f) == 21.0f / 9.0f,
+              "aspect width:height and the HUD's place");
+        check(punchout::parse_settings("[display]\naspect = auto\n", s, e) && s.aspect_auto && punchout::aspect_ratio(s, 2.4f) == 2.4f &&
+                  punchout::aspect_ratio(s, 1.25f) == 16.0f / 9.0f && punchout::aspect_ratio(s, 6.0f) == 4.0f,
+              "auto: the screen's, between the console's and 4:1");
+        check(punchout::parse_settings("[display]\naspect = 4:3\n[console]\nwidescreen = false\n", s, e) &&
+                  punchout::aspect_ratio(s, 2.0f) == 4.0f / 3.0f && punchout::console_aspect(s) == 4.0f / 3.0f,
+              "4:3 with the console's widescreen off");
+        check(punchout::parse_settings("[display]\naspect = 4:3\n", s, e) && punchout::aspect_ratio(s, 2.0f) == 16.0f / 9.0f,
+              "never narrower than the console's own");
+        check(error_of("[display]\naspect = 5:1\n").find("from 4:3 to 4:1") != std::string::npos, "wider than 4:1 is refused");
+        check(error_of("[display]\naspect = 1:1\n").find("from 4:3 to 4:1") != std::string::npos, "narrower than 4:3 is refused");
+        check(error_of("[display]\naspect = wide\n").find("aspect is console, auto") != std::string::npos, "an aspect that isn't one");
+        check(error_of("[display]\nhud = left\n").find("hud is edges, middle or stretched") != std::string::npos, "a HUD place that isn't one");
     }
     check(error_of("[display]\nlook = vhs\n").find("look is plain or crt") != std::string::npos, "an unknown look");
     check(error_of("[display]\nscanlines = 101\n").find("from 0 to 100") != std::string::npos, "scanlines out of range");

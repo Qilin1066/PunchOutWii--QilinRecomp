@@ -221,6 +221,9 @@ struct Frame {
     std::vector<int32_t> released;  // texture ids no longer used
     bool alpha_target = true;       // the EFB has alpha (RGBA6_Z24)
     bool captured = false;          // the frame PUNCHOUT_DFF captured (main.cpp saves our picture of it)
+    // How many times wider than the console's own shape the frame is shown (hud.hpp's place: 1, or
+    // the widening asked for when it holds a 3D scene; its cameras and flat parts are placed for it).
+    float widening = 1.0f;
     // Empty again, keeping the vectors' capacity (recycle_frame). A new
     // member must be reset here too.
     void clear() {
@@ -228,6 +231,7 @@ struct Frame {
         textures.clear(), released.clear();
         alpha_target = true;
         captured = false;
+        widening = 1.0f;
     }
 };
 // PUNCHOUT_DFF: the frame the next XFB copy ends is the captured one.

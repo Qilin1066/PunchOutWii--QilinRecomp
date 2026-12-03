@@ -29,10 +29,12 @@
 #include <span>
 #include <thread>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "boot.hpp"
 #include "audio.hpp"
+#include "enhance.hpp"
 #include "hw.hpp"
 #include "gx.hpp"
 #include "gpu.hpp"
@@ -493,6 +495,19 @@ int main(int argc, char** argv) {
         // Shown at its own size, a pixel for a pixel (4:3 for a 640x480 picture, in the middle of
         // the 1280x720 read back), and written so: Dolphin dumps the same pixels at its raw
         // resolution, and the two compare without either being resampled.
+        // PUNCHOUT_ASPECT=w:h[,edges|middle|stretched]: the frame as a picture that much wider than
+        // the console's 16:9 shows it (enhance.hpp), stretched to that shape (for judging a wider
+        // picture from a captured frame, without the game).
+        float wide_shape = 0;
+        if (const char* a = std::getenv("PUNCHOUT_ASPECT")) {
+            unsigned aw = 0, ah = 0;
+            char hud[16] = "edges";
+            if (std::sscanf(a, "%u:%u,%15s", &aw, &ah, hud) < 2 || !aw || !ah) rt::fatal(nullptr, "PUNCHOUT_ASPECT: expected w:h[,hud], got %s", a);
+            const punchout::Hud place = std::strcmp(hud, "middle") == 0 ? punchout::Hud::middle
+                                        : std::strcmp(hud, "stretched") == 0 ? punchout::Hud::stretched : punchout::Hud::edges;
+            wide_shape = float(aw) / float(ah);
+            punchout::enhance::set_aspect(wide_shape, 16.0f / 9.0f, place);
+        }
         uint32_t shown_w = 0, shown_h = 0;
         punchout::replay_dff(render_dff, render_loops, [&](punchout::gx::Frame& f) {
             f.captured = true;  // (PUNCHOUT_PROBE follows a pixel through a replayed frame too)
@@ -500,6 +515,7 @@ int main(int argc, char** argv) {
             for (const auto& c : f.copies)
                 if (const qilin::host::Image* x = c.to_xfb ? renderer.xfb(c.dest) : nullptr) {
                     shown_w = x->width / scale, shown_h = x->height / scale;
+                    if (wide_shape > 0) shown_w = uint32_t(std::lround(float(shown_h) * 16.0f / 9.0f * f.widening));
                     display.present_image(x->image, x->view, x->width, x->height, float(shown_w) / float(shown_h), shown_h);
                 }
         });
@@ -526,7 +542,15 @@ int main(int argc, char** argv) {
     std::vector<std::string> settings_problems;
     punchout::Settings settings = punchout::load_settings(data, &settings_problems);
     punchout::set_console(settings.language, settings.widescreen, settings.sound);
-    const float aspect = settings.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;  // as the console tells the game (sc.cpp)
+    // The console's own shape, as it tells the game (sc.cpp); a frame with a scene is shown wider
+    // where the settings ask (enhance.hpp): each frame buffer keeps the shape of the frame copied to it.
+    const float console_shape = punchout::console_aspect(settings);
+    punchout::enhance::set_aspect(punchout::aspect_ratio(settings, console_shape), console_shape, settings.hud);
+    std::unordered_map<uint32_t, float> xfb_widening;
+    const auto aspect_for = [&](uint32_t xfb) {
+        const auto it = xfb_widening.find(xfb & 0x1FFFFFFFu);
+        return console_shape * (it == xfb_widening.end() ? 1.0f : it->second);
+    };
     std::unique_ptr<qilin::host::Display> display;
     std::unique_ptr<punchout::Renderer> renderer;
     std::unique_ptr<punchout::Menu> menu;
@@ -737,6 +761,11 @@ int main(int argc, char** argv) {
         }
         if (renderer) renderer->set_anisotropy(settings.anisotropy);  // the menu's, once it's closed (unchanged: nothing to do)
         if (renderer) renderer->set_true_color(settings.true_color);
+        if (display) {  // the picture's shape and the HUD's place, as they are now (auto: the window's own)
+            int ww = 0, wh = 0;
+            if (auto* w = static_cast<SDL_Window*>(display->sdl_window())) SDL_GetWindowSizeInPixels(w, &ww, &wh);
+            punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape), console_shape, settings.hud);
+        }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
         {  // (without a display, --headless: the scripted presses and pointer alone)
             // Whose controller is whose (settings.hpp, second_player): with one player every
@@ -819,12 +848,14 @@ int main(int argc, char** argv) {
         // Draw what the guest recorded, then show what VI shows.
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
             if (auto f = punchout::gx::next_frame(i == 0 ? 4 : 0)) {
+                for (const auto& c : f->copies)
+                    if (c.to_xfb) xfb_widening[c.dest & 0x1FFFFFFFu] = f->widening;
                 renderer->render(*f);
                 if (f->captured && display) {  // PUNCHOUT_DFF: our picture of the captured frame, beside it
                     for (const auto& c : f->copies)
                         if (const qilin::host::Image* x = c.to_xfb ? renderer->xfb(c.dest) : nullptr) {
                             renderer->set_shown(x);
-                            display->present_image(x->image, x->view, x->width, x->height, aspect, x->height / renderer_scale);
+                            display->present_image(x->image, x->view, x->width, x->height, aspect_for(c.dest), x->height / renderer_scale);
                             const std::vector<uint8_t> px = display->read_back();
                             std::string name = std::getenv("PUNCHOUT_DFF");
                             name = name.substr(0, name.rfind('@')) + ".ppm";
@@ -854,13 +885,13 @@ int main(int argc, char** argv) {
         if (!punchout::take_xfb(&sequence, 0, xfb, w, h)) continue;
         if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-            display->present_image(x->image, x->view, x->width, x->height, aspect, h);
+            display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
             steer_to_vblank();
         } else {
             uint64_t s2 = sequence - 1;
             if (punchout::take_frame(&s2, 0, rgba, w, h)) {
                 if (renderer) renderer->set_shown(nullptr);
-                display->present(w, h, rgba.data(), aspect, h);
+                display->present(w, h, rgba.data(), console_shape, h);
             }
         }
         if (dump && ++shown % every == 0) {

@@ -230,14 +230,14 @@ The keyboard's defaults are the arrows, Z and X for 1 and 2, C or Space for A, E
 ## Settings (`settings.cpp`, v0.13.2; rebuilt in v0.18.0)
 
 `punchout.ini` sits in the game's data folder, next to the saves. The first run writes it with every key and comments; the settings menu (`menu.cpp`) changes it and saves it back through a temporary file. Its layout follows the other Qilin recomps (BeatTheBeat's `beatthebeat.ini`):
-- `[display]`: `preset` (original, low-end, desktop: sets `internal_scale`, `anisotropy`, `vsync` and `true_color`; keys after it override it), `fullscreen`, `monitor`, `scaling` (integer, fit, stretch), `smooth`, `look` (plain, crt), `scanlines` and `mask` (0-100), `internal_scale` (1-8; `PUNCHOUT_SCALE` overrides it), `anisotropy` (1, 2, 4, 8, 16), `true_color` (on: every pixel keeps its 24 bits, as Dolphin's "Force 24-Bit Color"; off: the console's 18-bit colour with its dither wherever the game draws with alpha, and its copies narrowed as the console narrows them), `vsync`, `gpu`.
+- `[display]`: `preset` (original, low-end, desktop: sets `internal_scale`, `anisotropy`, `vsync` and `true_color`; keys after it override it), `fullscreen`, `monitor`, `aspect` (console, auto or width:height from 4:3 to 4:1: a picture wider than the console's, `enhancements.md`) and `hud` (edges, middle, stretched), `scaling` (integer, fit, stretch), `smooth`, `look` (plain, crt), `scanlines` and `mask` (0-100), `internal_scale` (1-8; `PUNCHOUT_SCALE` overrides it), `anisotropy` (1, 2, 4, 8, 16), `true_color` (on: every pixel keeps its 24 bits, as Dolphin's "Force 24-Bit Color"; off: the console's 18-bit colour with its dither wherever the game draws with alpha, and its copies narrowed as the console narrows them), `vsync`, `gpu`.
 - `[controls]`: `rumble`, `second_player` (off, second controller, first controller), and each of the remote's buttons, in the player's terms (`up down left right one two a plus minus home`), with a comma-separated list of inputs:
   - `pad:<Xbox name>` (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3);
   - `key:<SDL key name>` (not Escape, F1 or F11, which are the program's);
   - `mouse`, its left button.
 
   An empty list leaves the button unused. Controls the file doesn't mention keep their defaults.
-- `[console]`: what `SCGetLanguage`, `SCGetAspectRatio` and `SCGetSoundMode` answer (`sc.cpp`): `language` (1-5, the PAL disc's), `widescreen`, `sound` (mono, stereo). The window's picture follows the aspect ratio.
+- `[console]`: what `SCGetLanguage`, `SCGetAspectRatio` and `SCGetSoundMode` answer (`sc.cpp`): `language` (1-5, the PAL disc's), `widescreen`, `sound` (mono, stereo). The window's picture follows the aspect ratio (wider where `[display] aspect` asks, in frames with a 3D scene).
 
 v0.17.0's `settings.ini` (`[video] scale` and `[controls]`) is read once, written out as `punchout.ini` and renamed `settings.ini.old`; a `key:Escape` in it becomes `key:H`.
 
