@@ -270,6 +270,16 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
         sound_sum += a.average_ms * a.pushes, sound_pushes += a.pushes;
         sound.max_ms = std::max(sound.max_ms, a.max_ms);
         sound.empty += a.empty, sound.dropped += a.dropped, sound.dropped_ms += a.dropped_ms, sound.ratio = a.ratio;
+        // No sound device, or one that failed: the game goes on without, and the output is tried again each second.
+        static bool sound_missing = false;  // (said once, not every second)
+        if (a.outage_ms > 0 && !sound_missing) {
+            rt::log("sound: no working output device: the game goes on without sound, and tries again each second");
+            sound_missing = true;
+        }
+        if (a.recoveries) {
+            rt::log("sound: the output device is back");
+            sound_missing = false;
+        }
     }
     if (menu && menu->frame_times_shown()) {
         char a[96], b[96];
