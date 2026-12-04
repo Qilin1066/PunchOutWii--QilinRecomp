@@ -36,7 +36,7 @@ What exists, what each project chose, and what it means for this one (C++23, Vul
 
 ## 6. NWiiRecomp (BlackLineInteractive) and Mario Kart Wiicompiled (patchzy)
 - **NWiiRecomp:** a static recompiler and runtime for GameCube and Wii, PowerPC → C++, stating no instruction-level emulation and no Dolphin code; it implements the time base and decrementer, and paired singles with GQR-based quantisation.
-- **Mario Kart Wiicompiled:** announced in July 2026 as the first static recompilation of a Wii game, in public beta since August, with Windows and x86-64 builds and, since September, an aarch64 one. It was built with AI coding tools, which drew criticism.
+- **Mario Kart Wiicompiled:** announced in July 2026 as the first static recompilation of a Wii game, in public beta since August, with Windows and x86-64 builds and, since September, an aarch64 one.
 
 **Takeaways:** Wii static recompilation is now practical and done more than one way; none of these targets Vulkan 1.3 with an ARM board as the low-end reference.
 

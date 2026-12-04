@@ -249,7 +249,7 @@ The GPU's command stream is decoded and recorded on a thread of its own.
   - In this session's 2-core sandbox the software GPU takes the cores, so the frame rate is unchanged here (34-39 frames per 5 s in a fight); the gain needs spare cores.
 
 ## [0.16.0] - 2026-11-19
-The recorder's CPU time per fight frame halved: 26 ms to 13 ms (on this session's Xeon core; a Raspberry Pi 4 core is roughly 3x slower).
+The recorder's CPU time per fight frame halved: 26 ms to 13 ms (on a Xeon core; a Raspberry Pi 4 core is roughly 3x slower).
 
 ### Changed
 - **A compact vertex layout.** Draws without tangents, binormals or more than two texture coordinates (and none sent before: emboss texgen reads the last) store 60-byte vertices instead of 132, so less to write, upload and fetch. The renderer feeds the attributes they lack from a stride-0 binding of zeros, which is what the shader sees anyway. `PUNCHOUT_FULL_VERTICES=1` forces the full layout; the render test runs both ways (a planted bug in the compact path fails it).
