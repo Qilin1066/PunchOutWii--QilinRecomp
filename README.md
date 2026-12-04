@@ -4,6 +4,29 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the Europe/Australia release, disc `R7PP01`, **revision 1**. The tools read `main.dol` and the disc files from a path you give them.
 
+## Features
+
+**Picture**
+
+- **Ultrawide:** the game's own 16:9 and beyond it, 21:9, 32:9 or anything up to 4:1, or the screen's own; fights show more of the ring at the sides, with the HUD at the edges, in the middle or stretched.
+- **Higher resolution:** the game drawn at 1x to 8x the Wii's 640x528, or at whatever fills the screen line for line.
+- **Sharper textures and colour:** anisotropic filtering up to 16x, and 24-bit colour in place of the console's 18-bit dither.
+- **Texture packs:** replacement textures as PNG files at any size, with a dump of the game's own to start from and a reload while the game runs.
+- **Picture size and look:** whole multiples for the sharpest picture, fit or fill, and an optional CRT look with raster lines and phosphor stripes.
+
+**Performance**
+
+- **High frame rates:** your display's own refresh (120, 144 Hz and above) or unlimited, with pictures drawn between the game's frames; the fight's timing stays the game's own 60 steps a second.
+- **Even frame pacing:** switches a 144 or 165 Hz display to a multiple of 60 Hz in full screen, or follows a G-Sync, FreeSync or VRR display.
+
+**Play**
+
+- **Controllers:** any gamepad, or the keyboard and mouse, in place of a sideways Wii Remote, every button rebound by pressing, with rumble and the Wii Remote speaker's sounds through the PC.
+- **Two players:** Head-to-Head with a second controller.
+- **Save protection:** up to five earlier copies of each changed save, restored from the menu.
+- **Settings menu:** in the game (F1 or Esc), pausing it, for every option above.
+- **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, and iPad or iPhone through the Mac download.
+
 ## Status
 
 The game runs, with sound, from boot through the menus into fights at 60 frames a second. The front end, Exhibition and practice fights are played and tested (`docs/runtime.md`, "Where the game stands").
