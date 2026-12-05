@@ -140,6 +140,42 @@ struct Gx {
     }
 };
 
+void test_vertex_array_changes() {
+    Gx g;
+    g.setup();
+    constexpr uint32_t kArray = 0x80005000u;
+    g.cp[0x50] = 2u << 9;  // 8-bit position indices
+    g.cp[0xA0] = kArray & 0x1FFFFFFFu;
+    g.cp[0xB0] = 12;
+    const uint8_t indices[] = {1, 1, 1};
+    const auto draw = [&] { gx::record_primitive(g.regs(), 0x90, indices, 3); };
+    rt::poke32(kArray + 12, f2u(10));
+    draw();
+    rt::poke32(kArray + 12, f2u(20));  // same CP registers, new vertex data
+    draw();
+    g.cp[0xB0] = 16;
+    rt::poke32(kArray + 16, f2u(30));
+    draw();
+    g.cp[0xA0] += 32;
+    rt::poke32(kArray + 48, f2u(40));
+    draw();
+    g.cp[0x30] = 3;
+    draw();
+    g.cp[0x70] = 1;  // xyz u8: the first byte of the previous float is 0x42
+    draw();
+    auto f = g.end();
+    check(f && f->draws.size() == 6, "the six indexed primitives were drawn");
+    if (!f || f->draws.size() != 6) return;
+    const float expected[] = {10, 20, 30, 40, 40, 66};
+    for (size_t i = 0; i < f->draws.size(); ++i) {
+        const gx::Draw& d = f->draws[i];
+        const auto matches = [&](const auto& v) { return v.pos[0] == expected[i] && (v.matrices[0] & 255) == (i >= 4 ? 3u : 0u); };
+        check(d.pipeline.small_vertices ? matches(f->small[d.first_index]) : matches(f->vertices[d.first_index]),
+              "the primitive uses the current vertex data, array and matrix index");
+    }
+    gx::recycle_frame(std::move(f));
+}
+
 // Where draw `i` of a frame lands across the EFB, in pixels (the test's quads go
 // through the identity matrix, so the projection's first row and the viewport say).
 struct Span {
@@ -426,6 +462,7 @@ int main() {
     gx::set_rendering(true);       // (frames are kept for whoever takes them: here, the test)
     test_settings_side();
     test_hud();
+    test_vertex_array_changes();
     if (g_failures) {
         std::printf("enhance_test: %d check(s) failed\n", g_failures);
         return 1;

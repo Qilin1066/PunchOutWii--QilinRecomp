@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- **Performance**: the GX recorder reuses a decoded vertex format and plan when the relevant CP registers match. Indexed vertex data is read from guest memory on each draw.
+
+- **Performance**: verified SDK routines now use native host memory operations in cached guest RAM (`memcpy`, `__fill_mem`, `strlen`, `memcmp`, `strncmp`). Transfers that need the original interrupt or hardware behaviour use the lifted routines.
+
 ## [0.24.0] - 2026-12-04
 
 ### Added
