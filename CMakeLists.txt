@@ -158,6 +158,11 @@ target_include_directories(qilin_rt PUBLIC runtime/include)
 target_link_libraries(qilin_rt PUBLIC qilin_paths PRIVATE qilin_warnings)
 
 enable_testing()
+    add_executable(qilin_cache_file_test host/tests/cache_file_test.cpp host/src/cache_file.cpp)
+    target_include_directories(qilin_cache_file_test PRIVATE host/include)
+    target_link_libraries(qilin_cache_file_test PRIVATE qilin_warnings)
+    add_test(NAME qilin_cache_file_test COMMAND qilin_cache_file_test)
+
 
 # The downloads' launcher (tools/player-kit/launcher, the same files in every
 # QilinRecomp project, copied from Toy Commander's: ADOPTING.md there): its
@@ -703,4 +708,9 @@ find_program(QILIN_POWERSHELL NAMES pwsh powershell)
 if(QILIN_POWERSHELL)
     add_test(NAME punchout_powershell_syntax_test COMMAND ${QILIN_POWERSHELL} -NoProfile -ExecutionPolicy Bypass
              -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/powershell_syntax_test.ps1)
+endif()
+
+# Checked cache persistence is part of the host archive shipped in player kits.
+if(TARGET qilin_host)
+    target_sources(qilin_host PRIVATE host/src/cache_file.cpp)
 endif()
