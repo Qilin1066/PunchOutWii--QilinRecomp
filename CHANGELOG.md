@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- **Performance**: GX CMPR decompression blends packed colours and writes pixel rows in blocks.
 - **Performance**: GX C4 and C8 texture decoding expands the palette once per large mip and uses it for each output row.
 - **Performance**: texture-cache cleanup skips frames before its earliest possible expiry, keeping the same release deadlines for decoded textures and EFB copies.
 - **Performance**: full GX RGBA8 texture tiles interleave their colour planes in vector rows on x86-64 and AArch64.
