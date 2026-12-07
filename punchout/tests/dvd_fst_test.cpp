@@ -1,0 +1,62 @@
+// Exercise the actual extracted-disc loader with synthetic FST bytes and no game files.
+#include "../src/dvd.cpp"
+#include <fstream>
+#include <stdexcept>
+namespace fs = std::filesystem;
+namespace { fs::path folder; unsigned failures = 0; }
+namespace qilin::rt {
+[[noreturn]] void fatal(Cpu*, const char*, ...) { throw std::runtime_error("invalid disc table"); }
+void log(const char*, ...) {}
+uint8_t* guest_base() { static uint8_t memory[4096]; return memory; }
+}
+namespace punchout {
+const fs::path& game_folder() { return folder; }
+void post_interrupt(std::function<void(rt::Cpu&)>) {}
+void deliver_interrupts(rt::Cpu&) {}
+void guest_callback(rt::Cpu&, uint32_t, uint32_t, uint32_t) {}
+}
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
+    folder = fs::absolute(argv[1]).lexically_normal();
+    if (folder.parent_path() != fs::current_path() || !folder.filename().string().starts_with("dvd-fst-")) return 2;
+    fs::create_directories(folder / "sys");
+    struct Cleanup { ~Cleanup() { std::error_code ec; fs::remove_all(folder,ec); } } cleanup;
+    using Bytes = std::vector<uint8_t>;
+    const auto put = [](Bytes& data, size_t at, uint32_t value) {
+        for (unsigned k = 0; k < 4; ++k) data[at+k] = uint8_t(value >> (24-8*k));
+    };
+    const auto fixture = [&](std::string name, bool directory = false) {
+        Bytes data(24 + name.size() + 1); data[0] = 1; put(data,8,2);
+        data[12] = uint8_t(directory); put(data,20,directory ? 2 : 4);
+        std::copy(name.begin(),name.end(),data.begin()+24); return data;
+    };
+    const auto check = [&](const Bytes& data, bool valid, const char* what) {
+        punchout::g_fst.clear(); punchout::g_by_start.clear(); punchout::g_current_dir = 0;
+        { std::ofstream file(folder/"sys"/"fst.bin",std::ios::binary|std::ios::trunc);
+          file.write(reinterpret_cast<const char*>(data.data()),std::streamsize(data.size())); }
+        bool accepted = true;
+        try { punchout::load_fst(); } catch (const std::runtime_error&) { accepted = false; }
+        if (accepted != valid) { std::fprintf(stderr,"FAIL %s\n",what); ++failures; }
+    };
+    auto data = fixture("file.dat"); check(data,true,"valid file");
+    data = fixture("dir",true); check(data,true,"valid directory");
+    data = fixture("file.dat"); data[0] = 0; check(data,false,"file root");
+    data = fixture("file.dat"); data[12] = 2; check(data,false,"unknown entry type");
+    data = fixture("file.dat"); put(data,12,0xffffff); check(data,false,"name offset outside table");
+    data = fixture("file.dat"); data.pop_back(); check(data,false,"unterminated name");
+    check(fixture(""),false,"empty name");
+    for (const char* name : {"..",".","../secret","..\\secret","C:secret","/secret","bad\nname","tail.","tail ","NUL","COM1.txt"})
+        check(fixture(name),false,name);
+    data = fixture("dir",true); put(data,20,1); check(data,false,"directory ends at itself");
+    data = fixture("dir",true); put(data,20,3); check(data,false,"directory ends outside root");
+    data = fixture("dir",true); put(data,16,1); check(data,false,"directory names itself as parent");
+    data = Bytes(3*12+4); data[0]=1; put(data,8,3); data[12]=1; put(data,20,2); data[24]=1; put(data,28,1); put(data,32,3);
+    data[36]='a'; data[38]='b'; put(data,24,0x01000002); check(data,false,"directory names expired sibling as parent");
+    // Root -> folder -> file, followed by a root sibling, exercises stack unwinding.
+    data = Bytes(4*12+6); data[0]=1; put(data,8,4); data[12]=1; put(data,20,3);
+    put(data,24,2); put(data,32,4); put(data,36,4); put(data,44,4);
+    data[48]='a'; data[50]='b'; data[52]='c'; check(data,true,"valid nested table and sibling");
+    data = Bytes(4*12+6); data[0]=1; put(data,8,4); data[12]=1; put(data,20,3); data[24]=1; put(data,28,1); put(data,32,4);
+    put(data,36,4); data[48]='a'; data[50]='b'; data[52]='c'; check(data,false,"child directory escapes parent");
+    return failures ? 1 : 0;
+}

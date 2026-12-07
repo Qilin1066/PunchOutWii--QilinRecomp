@@ -48,6 +48,17 @@ uint32_t be32(const std::vector<uint8_t>& d, size_t at) {
     return uint32_t{d[at]} << 24 | uint32_t{d[at + 1]} << 16 | uint32_t{d[at + 2]} << 8 | d[at + 3];
 }
 
+// Disc names become host path components. Reject names interpreted as paths or devices.
+bool fst_host_name(std::string_view name) {
+    if (name.empty() || name == "." || name == ".." || name.back() == '.' || name.back() == ' ') return false;
+    for (unsigned char c : name)
+        if (c < 0x20 || c == 0x7f || std::string_view("/\\:*?\"<>|").find(char(c)) != std::string_view::npos) return false;
+    std::string stem(name.substr(0, name.find('.')));
+    for (char& c : stem) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$") return false;
+    return !(stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1' && stem[3] <= '9');
+}
+
 void load_fst() {
     if (!g_fst.empty()) return;
     const auto path = game_folder() / "sys" / "fst.bin";
@@ -58,6 +69,7 @@ void load_fst() {
         std::fclose(f);
     }
     if (d.size() < 12) rt::fatal(nullptr, "cannot read the disc's file table %s", qilin::utf8_path(path).c_str());
+    if (d[0] != 1 || be32(d, 4) != 0) rt::fatal(nullptr, "%s has an invalid root directory", qilin::utf8_path(path).c_str());
     const uint32_t count = be32(d, 8);
     const size_t strings = size_t{count} * 12;
     if (count == 0 || strings > d.size()) rt::fatal(nullptr, "%s is malformed", qilin::utf8_path(path).c_str());
@@ -69,8 +81,13 @@ void load_fst() {
         while (dirs.size() > 1 && i >= g_fst[dirs.back()].size) dirs.pop_back();
         const size_t e = size_t{i} * 12;
         const uint32_t name_at = be32(d, e) & 0xFFFFFFu;
-        std::string name;
-        for (size_t k = strings + name_at; k < d.size() && d[k]; ++k) name += static_cast<char>(d[k]);
+        if (d[e] > 1) rt::fatal(nullptr, "%s: entry %u has an unknown type", qilin::utf8_path(path).c_str(), i);
+        if (name_at >= d.size() - strings) rt::fatal(nullptr, "%s: entry %u has a name outside the table", qilin::utf8_path(path).c_str(), i);
+        const auto first = d.begin() + static_cast<std::ptrdiff_t>(strings + name_at);
+        const auto end = std::find(first, d.end(), uint8_t{0});
+        if (end == d.end() || end == first) rt::fatal(nullptr, "%s: entry %u has an empty or unterminated name", qilin::utf8_path(path).c_str(), i);
+        std::string name(first, end);
+        if (!fst_host_name(name)) rt::fatal(nullptr, "%s: entry %u has an unsafe host file name", qilin::utf8_path(path).c_str(), i);
         Entry& x = g_fst[i];
         x.dir = d[e] != 0;
         x.name = name;
@@ -79,7 +96,8 @@ void load_fst() {
         x.size = be32(d, e + 8);
         x.path = g_fst[x.parent].path.empty() ? name : g_fst[x.parent].path + "/" + name;
         if (x.dir) {
-            x.parent = be32(d, e + 4);
+            if (be32(d, e + 4) != x.parent || x.size <= i || x.size > g_fst[x.parent].size || dirs.size() >= 128)
+                rt::fatal(nullptr, "%s: entry %u has an invalid directory hierarchy", qilin::utf8_path(path).c_str(), i);
             dirs.push_back(i);
         } else {
             g_by_start[x.start] = i;

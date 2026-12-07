@@ -203,6 +203,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
             errors.push_back("line " + std::to_string(n) + ": " + why);
             return false;
         };
+        if (line.find('\0') != std::string::npos) return fail("a setting contains a NUL character");
         if (n == 1 && line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
         // A # starts a comment, except inside a value written in double quotes (a display or a
         // graphics device can be called "Monitor #2"); there, "" is a quote.

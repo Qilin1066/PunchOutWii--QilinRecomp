@@ -714,3 +714,18 @@ endif()
 if(TARGET qilin_host)
     target_sources(qilin_host PRIVATE host/src/cache_file.cpp)
 endif()
+
+# Bounded DOL loading, including an allocation-limited oversized-file regression.
+add_executable(qilin_dol_load_test recomp/tests/dol_load_test.cpp)
+target_link_libraries(qilin_dol_load_test PRIVATE qilin_dol qilin_warnings)
+if(COMMAND qilin_tool)
+    qilin_tool(qilin_dol_load_test)
+endif()
+add_test(NAME qilin_dol_load_test COMMAND qilin_dol_load_test "${CMAKE_CURRENT_BINARY_DIR}/dol-load-check-$<CONFIG>")
+
+# Malformed extracted-disc tables must stop before unsafe paths or directory walks.
+add_executable(qilin_dvd_fst_test punchout/tests/dvd_fst_test.cpp)
+target_include_directories(qilin_dvd_fst_test PRIVATE punchout/src runtime/include host/include)
+target_link_libraries(qilin_dvd_fst_test PRIVATE qilin_warnings)
+qilin_tool(qilin_dvd_fst_test)
+add_test(NAME qilin_dvd_fst_test COMMAND qilin_dvd_fst_test "${CMAKE_CURRENT_BINARY_DIR}/dvd-fst-check-$<CONFIG>")
