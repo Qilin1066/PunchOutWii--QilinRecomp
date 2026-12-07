@@ -11,9 +11,15 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-07
+
 - The saver stays alive until shader compiler workers finish, so its final snapshot includes their results.
 
 - Pipeline cache persistence uses Road Rage's checked, synced, unique temporary replacement. Failed writes remain pending for retry without losing concurrent pipeline additions. Shader-key batches are replaced whole so a short write cannot corrupt their journal.
+
+### Changed
+
+- Updated the project code and documentation notices to all rights reserved.
 
 ## [0.24.0] - 2026-12-04
 
