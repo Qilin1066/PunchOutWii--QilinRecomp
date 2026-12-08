@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Changed
+
+- Launcher 16 (`tools/player-kit/launcher/`): the same launcher folder as every sister project, the union of their copies (Toy Commander's several games per download, Wii Play's Dolphin disc images, Road Rage's image extraction, shader preparation, disc library scan and crash report, Metropolis Street Racer's bounded file reads and safer program swaps, and the shared JSON, version and command parser tests). Each game-specific feature is a `game.txt` key, off by default, so nothing changes for this game's players beyond the shared fixes; ADOPTING.md lists the keys.
+
 ### Fixed
 
 - **Function discovery: a pointer whose `lis` was hoisted out of a loop** (from Wii Play's recompilation, 003fafd). A `lis`/`addi` pair that builds a function's address in text is found when the `lis` sits before the loop that uses it, read as the register's constant value at the `addi`, so such a callback is lifted. Punch-Out's own disc reads the same (the coverage is unchanged); the case is in `qilin_tests`.
