@@ -311,6 +311,8 @@ if(QILIN_HOST)
     add_test(NAME punchout_render_test COMMAND punchout_render_test)
     # (25 minutes each: under ASan with lavapipe, CI's sanitizer job, they take many times a plain run.)
     set_tests_properties(punchout_render_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
+    add_test(NAME punchout_render_test_scaled_copy COMMAND punchout_render_test --scaled-copy-test)
+    set_tests_properties(punchout_render_test_scaled_copy PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
     # The same checks on each pixel shader path: the ubershader alone, and
     # every draw specialised to its shape (compiled as it's needed).
     add_test(NAME punchout_render_test_ubershader COMMAND punchout_render_test)

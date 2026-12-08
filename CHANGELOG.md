@@ -14,6 +14,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 ### Fixed
 
 - **Function discovery: a pointer whose `lis` was hoisted out of a loop** (from Wii Play's recompilation, 003fafd). A `lis`/`addi` pair that builds a function's address in text is found when the `lis` sits before the loop that uses it, read as the register's constant value at the `addi`, so such a callback is lifted. Punch-Out's own disc reads the same (the coverage is unchanged); the case is in `qilin_tests`.
+- **A sharp picture at higher internal resolutions** (Wii Play's renderer, d2f1658): the copy to the screen no longer blurs across the console's own rows with the TV's deflicker filter when the game is drawn above 1x; copies with unusual weights (an effect's), and texture and depth copies, keep the game's filter. `punchout_render_test --scaled-copy-test` checks a 2x edge.
 
 ### Added
 
