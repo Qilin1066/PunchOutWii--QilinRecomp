@@ -103,6 +103,8 @@ private:
     std::string note_;           // said under the table (what moved where)
     std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)
     bool history_loaded_ = false;
+    std::vector<std::string> sound_devices_;  // the playback devices, asked once when the page is first shown
+    bool sound_devices_loaded_ = false;
     std::vector<SaveBackup> save_history_;
     unsigned running_scale_ = 1;
     // F9: the frames still to take, and those taken (PNG); where the capture

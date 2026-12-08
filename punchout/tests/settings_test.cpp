@@ -27,7 +27,7 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
-        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.hud_placement != b.hud_placement || a.hud_inset_x != b.hud_inset_x || a.hud_inset_y != b.hud_inset_y || a.frame_rate != b.frame_rate ||
+        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.sound_device != b.sound_device || a.hud_placement != b.hud_placement || a.hud_inset_x != b.hud_inset_x || a.hud_inset_y != b.hud_inset_y || a.frame_rate != b.frame_rate ||
         a.texture_dump != b.texture_dump || a.texture_load != b.texture_load)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
@@ -150,6 +150,7 @@ int main() {
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;
         s.volume = 65, s.mute_unfocused = true;
         s.smaa = true, s.fsr = true, s.sharpness = 35;
+        s.sound_device = "Speakers (High Definition Audio Device)";
         s.hud_placement = punchout::HudPlacement::custom, s.hud_inset_x = 5, s.hud_inset_y = 25;
         s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};

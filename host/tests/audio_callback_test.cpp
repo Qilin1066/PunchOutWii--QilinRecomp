@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <cstdio>
+#include <string>
 #include <thread>
 #include <vector>
 int main() {
@@ -32,6 +33,24 @@ int main() {
     { AudioOut out; }
     if (!SDL_WasInit(SDL_INIT_AUDIO)) { std::puts("FAIL lost another owner's audio subsystem"); return 1; }
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    // A sound device by name (the settings' sound_device): one the system lists plays; one that
+    // isn't connected plays on the default. Neither leaves the subsystem running.
+    {
+        const auto devices = AudioOut::playback_devices();
+        if (devices.empty() || SDL_WasInit(SDL_INIT_AUDIO)) { std::puts("FAIL no playback devices listed (dummy driver)"); return 1; }
+        for (const std::string& name : {devices.front(), std::string("qilin: no such device")}) {
+            AudioOut out(name);
+            std::vector<int16_t> silence(4096 * 2, 0);
+            out.push(silence.data(), 4096, 32000);
+            SDL_Delay(60);
+            const auto stats = out.take_stats();
+            if (stats.open_failures != 0 || stats.callbacks == 0) {
+                std::printf("FAIL device \"%s\": failures=%u callbacks=%u\n", name.c_str(), stats.open_failures, stats.callbacks);
+                return 1;
+            }
+        }
+        if (SDL_WasInit(SDL_INIT_AUDIO)) { std::puts("FAIL leaked audio subsystem after a named device"); return 1; }
+    }
     for (int cycle = 0; cycle < 3; ++cycle) {
         AudioOut out;
         std::vector<int16_t> samples(8192 * 2, 1000);
@@ -54,6 +73,6 @@ int main() {
         }
         out.push(nullptr, 0, 0);
     }
-    std::puts("outage recovery, subsystem ownership, concurrent callbacks, formats, volume and shutdown: passed");
+    std::puts("outage recovery, subsystem ownership, concurrent callbacks, formats, volume, a device by name and shutdown: passed");
     return 0;
 }

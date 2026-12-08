@@ -18,6 +18,7 @@
 #include "interp.hpp"
 #include "os.hpp"
 #include "save_history.hpp"
+#include "qilin/host/audio.hpp"
 #include "qilin/host/capture.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/system.hpp"
@@ -540,6 +541,13 @@ void Menu::controls_page() {
     percent("Rumble strength", s_.rumble_strength, 0, 100);
     percent("Playback volume", s_.volume, 0, 100);
     ImGui::Checkbox("Mute when unfocused", &s_.mute_unfocused);
+    if (!sound_devices_loaded_) sound_devices_ = host::AudioOut::playback_devices(), sound_devices_loaded_ = true;
+    if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
+        if (ImGui::Selectable("The system's default", s_.sound_device.empty())) s_.sound_device.clear();
+        for (const std::string& name : sound_devices_)
+            if (ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
+        ImGui::EndCombo();
+    }
     ImGui::Checkbox("Rumble", &s_.rumble);
     ImGui::SameLine();
     ImGui::Checkbox("Wii Remote speaker", &s_.speaker);

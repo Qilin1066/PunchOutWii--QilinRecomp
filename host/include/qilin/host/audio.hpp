@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 
 struct SDL_AudioStream;
@@ -96,7 +97,12 @@ public:
     // sound in pieces too large for that (twice a piece and 10 ms). The cap is twice the target.
     static constexpr double kTargetMs = 40.0;
 
-    AudioOut();  // playback outages are reported and retried; the game keeps running
+    // Playback outages are reported and retried; the game keeps running. `device`: a playback
+    // device by its name (Billy Hatcher's [sound] device); empty, one that isn't connected or
+    // one that won't open: the system's default, which SDL follows when the system's changes.
+    explicit AudioOut(std::string device = {});
+    // The playback devices' names, for the settings.
+    static std::vector<std::string> playback_devices();
     ~AudioOut();
     AudioOut(const AudioOut&) = delete;
     AudioOut& operator=(const AudioOut&) = delete;
@@ -130,6 +136,8 @@ private:
     void unavailable(const char* reason);
     void mark_failed(const char* reason);
     mutable std::mutex device_mutex_;  // pointer/lifecycle, then SDL stream lock
+    std::string device_;                // asked for by name (empty: the default)
+    bool device_failed_ = false;        // ... and it wouldn't open: the default from then on
     bool audio_initialized_ = false, warned_ = false, paused_ = false;
     std::chrono::steady_clock::time_point retry_at_{};
     std::atomic<bool> failed_{false};

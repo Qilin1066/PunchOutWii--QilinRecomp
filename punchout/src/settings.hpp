@@ -93,6 +93,7 @@ struct Settings {
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
     unsigned volume = 100;
     bool mute_unfocused = false;
+    std::string sound_device;  // a playback device by name (Billy Hatcher's); empty: the system's default. From the next start.
     bool rumble = true;  // the Wii Remote's rumble on the controller
     // A second player's Wii Remote (Head-to-Head): 0 none, every controller plays the first remote;
     // 1 the second controller to have a button pressed, the first playing the first remote with the

@@ -622,7 +622,7 @@ int main(int argc, char** argv) {
     if ((!headless && !offscreen) || std::getenv("PUNCHOUT_AUDIO")) {
         // (With no window nothing reads SDL's events, so SDL mustn't turn Ctrl+C or a kill into one.)
         if (headless) SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-        audio = std::make_unique<qilin::host::AudioOut>();
+        audio = std::make_unique<qilin::host::AudioOut>(settings.sound_device);
         punchout::set_audio_sink([](const int16_t* lr, size_t frames, unsigned rate, void* out) {
             static_cast<qilin::host::AudioOut*>(out)->push(lr, frames, rate);
         }, audio.get());

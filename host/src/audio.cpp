@@ -24,9 +24,22 @@ struct StreamLock {
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
 }  // namespace
 
-AudioOut::AudioOut() {
+AudioOut::AudioOut(std::string device) : device_(std::move(device)) {
     rate_ = 32000;
     (void)try_open();
+}
+
+std::vector<std::string> AudioOut::playback_devices() {
+    std::vector<std::string> out;
+    const bool started = SDL_InitSubSystem(SDL_INIT_AUDIO);
+    int n = 0;
+    if (SDL_AudioDeviceID* ids = started ? SDL_GetAudioPlaybackDevices(&n) : nullptr) {
+        for (int i = 0; i < n; ++i)
+            if (const char* name = SDL_GetAudioDeviceName(ids[i])) out.push_back(name);
+        SDL_free(ids);
+    }
+    if (started) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    return out;
 }
 
 void AudioOut::close() {
@@ -59,9 +72,29 @@ bool AudioOut::try_open() {
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { unavailable("SDL audio cannot start"); return false; }
     audio_initialized_ = true;
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate_)};
-    stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, [](void* self, SDL_AudioStream* stream, int additional, int) {
-        static_cast<AudioOut*>(self)->feed(stream, additional);
-    }, this);
+    // The device asked for, if it's there (Billy Hatcher's); else the system's default, which SDL
+    // moves to the new default device when the system's changes.
+    SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    if (!device_.empty() && !device_failed_) {
+        int n = 0;
+        if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
+            for (int i = 0; i < n; ++i)
+                if (const char* name = SDL_GetAudioDeviceName(ids[i]); name && device_ == name) id = ids[i];
+            SDL_free(ids);
+        }
+        if (id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+            std::fprintf(stderr, "%s: the settings' sound device \"%s\" isn't connected: using the system's default\n", "punchout", device_.c_str());
+            device_failed_ = true;
+        }
+    }
+    const auto feed_it = [](void* self, SDL_AudioStream* stream, int additional, int) { static_cast<AudioOut*>(self)->feed(stream, additional); };
+    stream_ = SDL_OpenAudioDeviceStream(id, &spec, feed_it, this);
+    if (!stream_ && id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {  // connected but won't open: the default
+        std::fprintf(stderr, "%s: the settings' sound device \"%s\" can't be opened (%s): using the system's default\n", "punchout",
+                     device_.c_str(), SDL_GetError());
+        device_failed_ = true;
+        stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed_it, this);
+    }
     if (!stream_) { unavailable("no playback device"); close(); return false; }
     SDL_AudioSpec device{};
     int piece = 0;

@@ -390,6 +390,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (name == "rumble_strength") { if (!number(s.rumble_strength, 0, 100)) return false; return true; }
         if (name == "volume") { if (!number(s.volume, 0, 100)) return false; return true; }
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
+        if (name == "sound_device") { s.sound_device = value; return true; }
         if (name == "rumble") {
             if (!boolean(s.rumble)) return false;
             return true;
@@ -558,6 +559,9 @@ std::string settings_text(const Settings& s) {
         "# Playback volume and optional muting while another window has focus.\n"
         "volume = " + std::to_string(s.volume) + "\n"
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
+        "# The sound device by its name, from the next start; empty: the system's default (and one that\n"
+        "# isn't connected, or won't open, plays on the default).\n"
+        "sound_device = " + q(s.sound_device) + "\n"
         "# The Wii Remote's rumble, on the controller.\n"
         "rumble = " + b(s.rumble) + "\n"
         "# The sounds the game plays on the Wii Remote's own speaker, from the PC's speakers.\n"

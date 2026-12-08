@@ -43,7 +43,8 @@ explicitly assigned to one player is excluded from the other player's
 automatic choice. Missing explicit devices stay disconnected.
 
 Controls also expose stick/trigger thresholds, pointer dead zone, rumble
-strength, volume and optional background muting. Release thresholds are five
+strength, volume, optional background muting and the sound device by name
+(one that isn't connected plays on the default). Release thresholds are five
 percentage points below press thresholds. Focus loss clears physical input
 and stops rumble; rumble uses renewable short leases. Closing settings waits
 for gameplay controls to be released before forwarding them again.
