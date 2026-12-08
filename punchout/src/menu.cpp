@@ -674,6 +674,16 @@ void Menu::display_page() {
         static constexpr const char* kHud[] = {"At the screen's edges", "In the middle (as on the console's shape)", "Stretched (as the game draws it)"};
         int hud = int(s_.hud);
         if (ImGui::Combo("HUD (wider than the console's)", &hud, kHud, 3)) s_.hud = Hud(hud);
+        static constexpr const char* kPlacement[] = {"Original", "Custom"};
+        int placement = int(s_.hud_placement);
+        if (ImGui::Combo("HUD placement", &placement, kPlacement, 2)) s_.hud_placement = HudPlacement(placement);
+        if (s_.hud_placement == HudPlacement::custom) {
+            int x = int(s_.hud_inset_x), y = int(s_.hud_inset_y);
+            if (ImGui::SliderInt("Horizontal inset", &x, 0, 25, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.hud_inset_x = unsigned(x);
+            if (ImGui::SliderInt("Vertical inset", &y, 0, 25, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.hud_inset_y = unsigned(y);
+        }
+        if (ImGui::Button("Reset to original")) s_.hud_placement = HudPlacement::original, s_.hud_inset_x = s_.hud_inset_y = 0;
+        ImGui::TextDisabled("Parts at the sides move in by the horizontal inset, and those also at the top or bottom by the vertical one; the middle stays.");
         ImGui::TextDisabled("(wider: more at the sides of the 3D; flat screens keep the console's shape; any width:height in punchout.ini)");
     }
     int mode = int(s_.scaling);

@@ -549,6 +549,7 @@ int main(int argc, char** argv) {
     // where the settings ask (enhance.hpp): each frame buffer keeps the shape of the frame copied to it.
     const float console_shape = punchout::console_aspect(settings);
     punchout::enhance::set_aspect(punchout::aspect_ratio(settings, console_shape), console_shape, settings.hud);
+    punchout::enhance::set_hud_insets(settings);
     std::unordered_map<uint32_t, float> xfb_widening;
     const auto aspect_for = [&](uint32_t xfb) {
         const auto it = xfb_widening.find(xfb & 0x1FFFFFFFu);
@@ -813,6 +814,7 @@ int main(int argc, char** argv) {
             int ww = 0, wh = 0;
             if (auto* w = static_cast<SDL_Window*>(display->sdl_window())) SDL_GetWindowSizeInPixels(w, &ww, &wh);
             punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape), console_shape, settings.hud);
+            punchout::enhance::set_hud_insets(settings);
         }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
         {  // (without a display, --headless: the scripted presses and pointer alone)

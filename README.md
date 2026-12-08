@@ -10,7 +10,7 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 **Picture**
 
-- **Ultrawide:** the game's own 16:9 and beyond it, 21:9, 32:9 or anything up to 4:1, or the screen's own; fights show more of the ring at the sides, with the HUD at the edges, in the middle or stretched.
+- **Ultrawide:** the game's own 16:9 and beyond it, 21:9, 32:9 or anything up to 4:1, or the screen's own; fights show more of the ring at the sides, with the HUD at the edges, in the middle or stretched, and moved in from the screen's edges by up to a quarter each way if you like.
 - **Higher resolution:** the game drawn at 1x to 8x the Wii's 640x528, or at whatever fills the screen line for line.
 - **Anti-aliasing and upscaling:** SMAA, and AMD FSR 1 upscaling with adjustable sharpening.
 - **Sharper textures and colour:** anisotropic filtering up to 16x, and 24-bit colour in place of the console's 18-bit dither.

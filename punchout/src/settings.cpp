@@ -294,6 +294,14 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                         return fail("aspect is console, auto or width:height, from 4:3 to 4:1 (16:9, 21:9, 32:9)");
                     s.aspect_w = w, s.aspect_h = h, s.aspect_auto = false;
                 }
+            } else if (name == "hud_placement") {
+                if (v == "original") s.hud_placement = HudPlacement::original;
+                else if (v == "custom") s.hud_placement = HudPlacement::custom;
+                else return fail("hud_placement is original or custom");
+            } else if (name == "hud_inset_x") {
+                if (!number(s.hud_inset_x, 0, 25)) return false;
+            } else if (name == "hud_inset_y") {
+                if (!number(s.hud_inset_y, 0, 25)) return false;
             } else if (name == "hud") {
                 unsigned pick = 0;
                 while (pick < 3 && v != kHuds[pick]) ++pick;
@@ -351,7 +359,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy true_color vsync frame_rate gpu "
+                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy true_color vsync frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -484,6 +492,12 @@ std::string settings_text(const Settings& s) {
         "# goes on a wider picture: edges, middle (where the console's picture would be) or stretched.\n"
         "aspect = " + (s.aspect_auto ? std::string("auto") : s.aspect_w && s.aspect_h ? std::to_string(s.aspect_w) + ":" + std::to_string(s.aspect_h) : std::string("console")) + "\n"
         "hud = " + kHuds[unsigned(s.hud)] + "\n"
+        "# hud_placement: original (where the game puts it) or custom: the HUD's corners moved in from the\n"
+        "# screen's edges by hud_inset_x and hud_inset_y, percent of its width and height (0 to 25). Parts at\n"
+        "# the sides move in, those also at the top or bottom down or up; the middle stays.\n"
+        "hud_placement = " + (s.hud_placement == HudPlacement::custom ? "custom" : "original") + "\n"
+        "hud_inset_x = " + std::to_string(s.hud_inset_x) + "\n"
+        "hud_inset_y = " + std::to_string(s.hud_inset_y) + "\n"
         "# The picture's size: integer (whole multiples of the console's, the sharpest), fit (the largest that\n"
         "# keeps its shape) or stretch (the whole window). smooth: filtered; false: nearest pixel.\n"
         "scaling = " + scaling_name(s.scaling) + "\n"

@@ -20,6 +20,13 @@ namespace punchout::hud {
 enum class Place : uint8_t { edges, middle, stretched };
 void set_place(Place p);
 
+// The HUD moved in from the screen's edges (the settings' hud_placement custom, after Simpsons Road
+// Rage's): fractions of the view, across and down (0 to 0.25 each; 0, 0: where the game puts it).
+// A part at a side of its view is moved towards the middle by `x` of the view's width, and one also
+// at the top or the bottom by `y` of its height; the middle stays. On every frame that holds a
+// scene, at the console's own shape too.
+void set_insets(float x, float y);
+
 // How many times wider than the console's own picture (16:9, or 4:3 with the
 // console's widescreen off) the frame now ending is to be shown if it holds a
 // scene (1: nothing to do). Asked once per frame, on the thread that records.
@@ -39,5 +46,11 @@ float place(gx::Frame& frame);
 // spanning [left, right] is squeezed about; false if it's left as it is (it
 // fills the view's width, or the HUD is stretched).
 bool anchor_of(Place p, float left, float right, float x0, float x1, bool follows_world, float& anchor);
+
+// The inset's rule, in EFB pixels (y down): how far a part spanning [x0, x1] x [y0, y1] in a view
+// [left, right] x [top, bottom] moves for insets `ix`, `iy` (fractions of the view); false if it
+// stays (it fills the view's width, sits in the middle third across, or reaches the middle).
+bool inset_of(float left, float right, float top, float bottom, float x0, float x1, float y0, float y1, float ix, float iy,
+              float& dx, float& dy);
 
 }  // namespace punchout::hud

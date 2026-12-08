@@ -48,6 +48,9 @@ bool key_reserved(const std::string& name);
 // screen's edges, in the middle (where the console's picture would be), or
 // stretched with the picture.
 enum class Hud : uint8_t { edges, middle, stretched };
+// Where the HUD's corners are: where the game puts them, or moved in from the screen's edges by
+// Settings::hud_inset_x and hud_inset_y (after Simpsons Road Rage's; hud.hpp's set_insets).
+enum class HudPlacement : uint8_t { original, custom };
 // Pictures a second: the game's own 60 (each frame shown as it comes), the
 // display's refresh rate, or as many as the computer draws. Above the game's
 // own they are pictures drawn between its frames (interp.hpp).
@@ -64,6 +67,8 @@ struct Settings {
     unsigned aspect_w = 0, aspect_h = 0;
     bool aspect_auto = false;
     Hud hud = Hud::edges;
+    HudPlacement hud_placement = HudPlacement::original;
+    unsigned hud_inset_x = 0, hud_inset_y = 0;  // custom: percent of the screen's width and height, 0-25
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
     bool smooth = true;               // bilinear; off: nearest pixel
     bool smaa = false;                // SMAA 1x anti-aliasing

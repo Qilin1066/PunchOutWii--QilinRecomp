@@ -27,7 +27,7 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
-        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.frame_rate != b.frame_rate ||
+        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.hud_placement != b.hud_placement || a.hud_inset_x != b.hud_inset_x || a.hud_inset_y != b.hud_inset_y || a.frame_rate != b.frame_rate ||
         a.texture_dump != b.texture_dump || a.texture_load != b.texture_load)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
@@ -150,6 +150,7 @@ int main() {
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;
         s.volume = 65, s.mute_unfocused = true;
         s.smaa = true, s.fsr = true, s.sharpness = 35;
+        s.hud_placement = punchout::HudPlacement::custom, s.hud_inset_x = 5, s.hud_inset_y = 25;
         s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
@@ -201,6 +202,20 @@ int main() {
                   error_of("[display]\nfsr = yes\n").find("fsr is true or false") != std::string::npos,
               "SMAA and FSR are switches");
         check(error_of("[display]\nsharpness = 101\n").find("from 0 to 100") != std::string::npos, "sharpness out of range");
+    }
+    {
+        // The HUD moved in from the edges (Simpsons Road Rage's hud_placement): original by default, 0-25 percent.
+        punchout::Settings s;
+        std::string e;
+        check(d.hud_placement == punchout::HudPlacement::original && d.hud_inset_x == 0 && d.hud_inset_y == 0, "the HUD where the game puts it by default");
+        check(punchout::parse_settings("[display]\nhud_placement = custom\nhud_inset_x = 7\nhud_inset_y = 25\n", s, e) &&
+                  s.hud_placement == punchout::HudPlacement::custom && s.hud_inset_x == 7 && s.hud_inset_y == 25,
+              "hud_placement custom and its insets");
+        check(error_of("[display]\nhud_placement = moved\n").find("hud_placement is original or custom") != std::string::npos,
+              "a placement that isn't one");
+        check(error_of("[display]\nhud_inset_x = 26\n").find("from 0 to 25") != std::string::npos &&
+                  error_of("[display]\nhud_inset_y = -1\n").find("from 0 to 25") != std::string::npos,
+              "insets past 25 percent, or negative, don't read");
     }
     check(error_of("[display]\nlook = vhs\n").find("look is plain or crt") != std::string::npos, "an unknown look");
     check(error_of("[display]\nscanlines = 101\n").find("from 0 to 100") != std::string::npos, "scanlines out of range");

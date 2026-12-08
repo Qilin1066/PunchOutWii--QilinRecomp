@@ -21,5 +21,8 @@ void set_aspect(float aspect, float console, Hud hud);
 // How many times wider than the console's shape frames with a scene are shown
 // (1 to 3).
 float widening();
+// The HUD moved in from the screen's edges as the settings ask (hud_placement custom: hud_inset_x
+// and hud_inset_y; original: where the game puts it). Main thread, whenever the settings change.
+void set_hud_insets(const Settings& s);
 
 }  // namespace punchout::enhance

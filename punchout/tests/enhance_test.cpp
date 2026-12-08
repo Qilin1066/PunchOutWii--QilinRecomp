@@ -414,6 +414,58 @@ void test_hud() {
     check(hud::anchor_of(hud::Place::edges, 0, 640, 33, 607, false, a), "574 of 640 doesn't");
     check(!hud::anchor_of(hud::Place::edges, 0, 640, -200, 800, false, a), "wider than the view fills it");
     check(!hud::anchor_of(hud::Place::stretched, 0, 640, 100, 200, false, a), "stretched: nothing is placed");
+
+    // The HUD moved in from the edges (hud_placement custom): the rule on its own, a 640x480 view, 10% each way.
+    float dx = 0, dy = 0;
+    check(hud::inset_of(0, 640, 0, 480, 20, 120, 20, 60, 0.1f, 0.1f, dx, dy) && dx == 64 && dy == 48, "top left: in and down by 10%");
+    check(hud::inset_of(0, 640, 0, 480, 520, 620, 400, 440, 0.1f, 0.1f, dx, dy) && dx == -64 && dy == -48, "bottom right: in and up");
+    check(hud::inset_of(0, 640, 0, 480, 20, 120, 200, 240, 0.1f, 0.1f, dx, dy) && dx == 64 && dy == 0, "left, half way down: in across only");
+    check(!hud::inset_of(0, 640, 0, 480, 270, 370, 20, 60, 0.1f, 0.1f, dx, dy) && dx == 0 && dy == 0, "the middle third stays");
+    check(!hud::inset_of(0, 640, 0, 480, 80, 300, 20, 60, 0.1f, 0.1f, dx, dy), "a part reaching the middle stays");
+    check(!hud::inset_of(0, 640, 0, 480, 33, 607, 20, 60, 0.1f, 0.1f, dx, dy), "a bar across the view stays");
+    check(!hud::inset_of(0, 640, 0, 480, 20, 120, 20, 60, 0, 0, dx, dy), "no inset: nothing moves");
+    // And through the recorder: at the console's own shape, and widened (squeezed to the edge, then moved in).
+    const auto ys = [](const gx::Frame& f, size_t i) {
+        const gx::Draw& d = f.draws[i];
+        const gx::State& s = f.states[d.state];
+        const float flip = s.pixel_center[1] < 0 ? 1.0f : -1.0f;
+        float y0 = 1e30f, y1 = -1e30f;
+        for (uint32_t k = 0; k < d.index_count; ++k) {
+            const uint32_t v = d.direct ? d.first_index + k : f.indices[d.first_index + k];
+            const float* pos = d.pipeline.small_vertices ? f.small[v].pos : f.vertices[v].pos;
+            const float* r = s.projection[1];
+            const float c = r[0] * pos[0] + r[1] * pos[1] + r[2] * pos[2] + r[3];
+            const float py = d.viewport[1] + (1 - flip * c) * 0.5f * d.viewport[3];
+            y0 = std::min(y0, py), y1 = std::max(y1, py);
+        }
+        return std::array<float, 2>{y0, y1};
+    };
+    hud::set_place(hud::Place::edges);
+    for (const float w : {1.0f, 2.0f}) {
+        Gx g;
+        g_test_widening = w;
+        hud::set_insets(0.1f, 0.1f);
+        g.setup(), g.quad(20, 20, 120, 60), g.quad(270, 200, 370, 240), g.quad(520, 400, 620, 440), g.scene_3d();
+        auto f = g.end();
+        hud::set_insets(0, 0);
+        const std::string at = "insets of 10% at " + std::to_string(w).substr(0, 3) + " times: ";
+        if (!f || f->draws.size() != 4) {
+            check(false, at + "the frame records 4 draws");
+            continue;
+        }
+        const Span tl = span_of(*f, 0), mid = span_of(*f, 1), br = span_of(*f, 2);
+        const auto tly = ys(*f, 0), midy = ys(*f, 1), bry = ys(*f, 2);
+        check(close(tl.x0, 20 / w + 64) && close(tl.x1, 120 / w + 64) && close(tly[0], 68) && close(tly[1], 108),
+              at + "the top left part moves in and down (" + std::to_string(tl.x0) + ".." + std::to_string(tl.x1) + ", " +
+                  std::to_string(tly[0]) + ".." + std::to_string(tly[1]) + ")");
+        check(close(br.x0, 640 - 120 / w - 64) && close(br.x1, 640 - 20 / w - 64) && close(bry[0], 352) && close(bry[1], 392),
+              at + "the bottom right part moves in and up (" + std::to_string(br.x0) + ".." + std::to_string(br.x1) + ", " +
+                  std::to_string(bry[0]) + ".." + std::to_string(bry[1]) + ")");
+        check(close(mid.x0, 320 - 50 / w) && close(mid.x1, 320 + 50 / w) && close(midy[0], 200) && close(midy[1], 240),
+              at + "the middle stays where it was (squeezed about the middle)");
+        check(f->widening == w, at + "the frame is shown at its shape");
+        gx::recycle_frame(std::move(f));
+    }
     hud::set_widening_source(nullptr);
 }
 

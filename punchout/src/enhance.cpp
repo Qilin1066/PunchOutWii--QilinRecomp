@@ -34,4 +34,9 @@ void set_aspect(float aspect, float console, Hud hud) {
 
 float widening() { return wanted(); }
 
+void set_hud_insets(const Settings& s) {
+    const bool custom = s.hud_placement == HudPlacement::custom;
+    hud::set_insets(custom ? float(s.hud_inset_x) / 100.0f : 0.0f, custom ? float(s.hud_inset_y) / 100.0f : 0.0f);
+}
+
 }  // namespace punchout::enhance
