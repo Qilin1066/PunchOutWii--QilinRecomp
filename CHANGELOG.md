@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Fixed
+
+- **Function discovery: a pointer whose `lis` was hoisted out of a loop** (from Wii Play's recompilation, 003fafd). A `lis`/`addi` pair that builds a function's address in text is found when the `lis` sits before the loop that uses it, read as the register's constant value at the `addi`, so such a callback is lifted. Punch-Out's own disc reads the same (the coverage is unchanged); the case is in `qilin_tests`.
+
 ### Added
 
 - **SMAA and AMD FSR 1** (Billy Hatcher's and Mario Kart's passes, `host/src/post.cpp`): `[display] smaa`, `fsr` and `sharpness` (0-100), and the Display page's *SMAA anti-aliasing*, *AMD FSR 1 upscaling* and *FSR sharpness*. SMAA runs at the picture's own size; FSR scales it up to the size it is shown at where that is larger (not at whole multiples), and is greyed out on a graphics device whose queue has no compute shaders. Both are off by default and in the original and low-end presets. Their authors' sources are fetched pinned at configure time (`host/shaders/post/third_party.txt`) and their licences go into every download's `LICENSES/`.
