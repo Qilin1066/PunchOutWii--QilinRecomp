@@ -23,7 +23,7 @@ void check(bool ok, const char* what) {
 bool same(const punchout::Settings& a, const punchout::Settings& b) {
     if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
         a.scaling != b.scaling || a.smooth != b.smooth || a.smaa != b.smaa || a.fsr != b.fsr || a.sharpness != b.sharpness || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
-        a.anisotropy != b.anisotropy || a.true_color != b.true_color || a.vsync != b.vsync || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
+        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.true_color != b.true_color || a.vsync != b.vsync || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
@@ -134,6 +134,22 @@ int main() {
         check(!punchout::parse_settings("[display]\npreset = huge\n", s, e) && e.find("presets are") != std::string::npos,
               "an unknown preset");
         check(error_of("[display]\nanisotropy = 3\n").find("1, 2, 4, 8 or 16") != std::string::npos, "anisotropy is a power of two");
+        check(s.msaa == 4 && punchout::Settings{}.msaa == 1, "multisampling: off by default, 4x in the desktop preset");
+        {
+            punchout::Settings o, l;
+            std::string eo;
+            check(punchout::parse_settings("[display]\npreset = original\n", o, eo) && o.msaa == 1 &&
+                      punchout::parse_settings("[display]\npreset = low-end\n", l, eo) && l.msaa == 1,
+                  "multisampling: off in the original and low-end presets");
+        }
+        check(punchout::parse_settings("[display]\nmsaa = off\n", s, e) && s.msaa == 1 && punchout::parse_settings("[display]\nmsaa = 2\n", s, e) &&
+                  s.msaa == 2 && punchout::settings_text(s).find("\nmsaa = 2\n") != std::string::npos &&
+                  punchout::settings_text(punchout::Settings{}).find("\nmsaa = off\n") != std::string::npos,
+              "msaa: off, 2, 4 or 8, written back as read");
+        check(error_of("[display]\nmsaa = 3\n").find("msaa is off, 2, 4 or 8") != std::string::npos &&
+                  error_of("[display]\nmsaa = 16\n").find("msaa is off, 2, 4 or 8") != std::string::npos &&
+                  error_of("[display]\nmsaa = lots\n").find("msaa is off, 2, 4 or 8") != std::string::npos,
+              "msaa that isn't off or a power of two up to 8");
         punchout::Settings o, l, t;
         std::string eo;
         check(punchout::parse_settings("[display]\npreset = original\n", o, eo) && !o.true_color &&
@@ -144,7 +160,7 @@ int main() {
     {
         punchout::Settings s = d;
         s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = qilin::host::Scaling::integer;
-        s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8;
+        s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8, s.msaa = 8;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.second_player = 1, s.speaker = false, s.language = 3, s.widescreen = false, s.sound = 0;
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;

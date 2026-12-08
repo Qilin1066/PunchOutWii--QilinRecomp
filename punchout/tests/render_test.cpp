@@ -41,6 +41,11 @@ namespace interp = punchout::interp;
 namespace {
 
 int g_failures = 0;
+// PUNCHOUT_MSAA=n: the renderers here multisample (Renderer::set_msaa), as the setting would.
+unsigned env_msaa() {
+    const char* e = std::getenv("PUNCHOUT_MSAA");
+    return e ? unsigned(std::clamp(std::atoi(e), 1, 8)) : 1u;
+}
 
 void check(bool ok, const std::string& what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str());
@@ -173,7 +178,7 @@ void quad(Gx& g, float x0, float y0, float x1, float y1, float z, uint8_t r, uin
 struct Target {
     host::Gpu& gpu;
     punchout::Renderer renderer;
-    Target(host::Gpu& g, unsigned scale = 1) : gpu(g), renderer(g, scale) {}
+    Target(host::Gpu& g, unsigned scale = 1) : gpu(g), renderer(g, scale, 1, env_msaa()) {}
 
     std::vector<uint8_t> finish(Gx& g, bool clear_after = true) {
         g.BP(0x49, 0), g.BP(0x4A, 639u | (527u << 10));
@@ -293,6 +298,75 @@ bool vulkan_13_device() {
 }
 
 // ---- the scenarios
+
+// Multisampling (Renderer::set_msaa; Billy Hatcher's case): 4x mixes the pixels along a diagonal
+// edge, which 1x never does, and along an alpha test's edge; a quad on pixel edges is the same
+// either way. A change carries the EFB's picture over, both ways (from the samples, into the samples).
+void multisampling(Target& t, Gx& g) {
+    const unsigned before = t.renderer.msaa();
+    t.renderer.set_msaa(4);
+    const unsigned four = t.renderer.msaa();
+    check(four == std::min(4u, t.renderer.max_msaa()) && four <= 4, "multisampling: 4x, or the device's most below it (" + std::to_string(four) + ")");
+    const auto drawn = [&](unsigned n, int& mixed) {
+        t.renderer.set_msaa(n);
+        quad(g, 100, 100, 300, 300, -0.5f, 255, 255, 255);  // (on pixel edges)
+        draw(g, 0x90, {{400, 100, -0.5f, 255, 255, 255, 255}, {600, 300, -0.5f, 255, 255, 255, 255}, {400, 300, -0.5f, 255, 255, 255, 255}});
+        const auto px = t.finish(g);
+        mixed = 0;
+        for (int y = 90; y < 310; ++y)
+            for (int x = 390; x < 610; ++x) mixed += at(px, x, y)[0] > 0 && at(px, x, y)[0] < 255;
+        return px;
+    };
+    int mixed1 = 0, mixed4 = 0;
+    const auto one = drawn(1, mixed1), more = drawn(4, mixed4);
+    bool same = true;
+    for (int y = 90; y < 310; ++y)
+        for (int x = 90; x < 310; ++x) same = same && std::memcmp(at(one, x, y), at(more, x, y), 3) == 0;
+    check(mixed1 == 0, "multisampling off: no pixel between the colours on a diagonal edge (" + std::to_string(mixed1) + ")");
+    if (four > 1) {
+        check(mixed4 >= 150 && mixed4 <= 260, "multisampling: a 200-pixel diagonal edge's pixels mixed (" + std::to_string(mixed4) + ")");
+        // The middle of a mixed pixel: about half (at 4x a pixel the edge crosses through its centre has 2 of 4, or 1 or 3).
+        check(at(more, 500, 200)[0] > 40 && at(more, 500, 200)[0] < 215, "multisampling: a pixel on the edge is between the colours (" + rgb(at(more, 500, 200)) + ")");
+    }
+    check(same, "multisampling: a quad on pixel edges is the same as without");
+    // A cut-out's edge (the alpha test, gx.frag's COVERAGE): a band whose alpha rises 10.75 a line down
+    // and 40 across its 500 columns (from 0 at its top left), drawn where it passes "greater than 128":
+    // a shallow slope. Without multisampling the edge is hard; with it, the pixels it crosses between
+    // their samples are mixed (the test made for each sample), and nothing else is.
+    const auto cut = [&](unsigned n, int& mixed) {
+        t.renderer.set_msaa(n);
+        g.BP(0xF3, 128u | (4u << 16) | (7u << 19));
+        draw(g, 0x80, {{100, 200, -0.5f, 255, 255, 255, 0}, {600, 200, -0.5f, 255, 255, 255, 40}, {600, 220, -0.5f, 255, 255, 255, 255},
+                       {100, 220, -0.5f, 255, 255, 255, 215}});
+        g.BP(0xF3, (7u << 16) | (7u << 19));
+        const auto px = t.finish(g);
+        mixed = 0;
+        for (int y = 190; y < 230; ++y)
+            for (int x = 90; x < 610; ++x) mixed += at(px, x, y)[0] > 0 && at(px, x, y)[0] < 255;
+        return px;
+    };
+    int cut1 = 0, cut4 = 0;
+    const auto hard = cut(1, cut1), soft = cut(4, cut4);
+    check(cut1 == 0 && near(at(hard, 300, 203), 0, 0, 0) && near(at(hard, 300, 217), 255, 255, 255),
+          "multisampling off: the alpha test's edge is hard (" + std::to_string(cut1) + " pixels mixed)");
+    if (four > 1)
+        check(cut4 >= 200 && cut4 <= 1000 && near(at(soft, 300, 203), 0, 0, 0) && near(at(soft, 300, 217), 255, 255, 255),
+              "multisampling: the alpha test's edge is smoothed, one pixel deep (" + std::to_string(cut4) + " pixels mixed)");
+    // Carried over: a frame left in the EFB (not cleared), the samples changed, half of it drawn over.
+    const auto carried = [&](unsigned to, const char* how) {
+        quad(g, 0, 0, 640, 528, -0.5f, 200, 40, 90);
+        t.finish(g, false);
+        t.renderer.set_msaa(to);
+        quad(g, 0, 0, 320, 528, -0.5f, 10, 220, 30);
+        const auto px = t.finish(g);
+        check(near(at(px, 160, 264), 10, 220, 30) && near(at(px, 480, 264), 200, 40, 90) && near(at(px, 639, 527), 200, 40, 90),
+              std::string("multisampling: the EFB's picture is carried over ") + how + " (" + rgb(at(px, 480, 264)) + ")");
+    };
+    t.renderer.set_msaa(1);
+    carried(4, "into the samples");
+    carried(1, "from the samples");
+    t.renderer.set_msaa(before);
+}
 
 void sanity(Target& t, Gx& g) {
     quad(g, 0, 0, 640, 528, -0.5f, 200, 40, 90);
@@ -897,6 +971,7 @@ int main(int argc, char** argv) {
         Gx g;
         g.setup();
         sanity(t, g);
+        multisampling(t, g);
         copy_filter(t, g);
         if (gpu.logic_op) logic_ops(t, g, false, "the GPU's");
         lines_and_points(t, g, gpu.wide_lines && gpu.large_points, "the GPU's");

@@ -791,6 +791,21 @@ void Menu::display_page() {
     }
     ImGui::EndDisabled();
     if (limit <= 1.0f) ImGui::TextDisabled("This GPU has no anisotropic filtering.");
+    {  // multisampling: the counts the device's colour and depth attachments both have (the renderer keeps to its formats')
+        const VkPhysicalDeviceLimits& l = display_.gpu().properties.limits;
+        const VkSampleCountFlags counts = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts;
+        std::snprintf(label, sizeof label, s_.msaa <= 1 ? "Off (the console's)" : "%ux", s_.msaa);
+        if (ImGui::BeginCombo("Anti-aliasing (MSAA)", label)) {
+            for (unsigned n : {1u, 2u, 4u, 8u}) {
+                if (n > 1 && !(counts & n)) continue;
+                std::snprintf(label, sizeof label, n == 1 ? "Off (the console's)" : "%ux", n);
+                if (ImGui::Selectable(label, s_.msaa == n)) s_.msaa = n;
+            }
+            ImGui::EndCombo();
+        }
+        if (s_.msaa > 1 && !(counts & s_.msaa)) ImGui::TextDisabled("This GPU hasn't %ux: the most below it is used.", s_.msaa);
+        else ImGui::TextDisabled("Smooths polygons' and cut-outs' (leaves, grass) edges; costs GPU time and memory, more at a high resolution.");
+    }
     ImGui::Checkbox("True colour", &s_.true_color);
     ImGui::TextDisabled(s_.true_color ? "24-bit colour: smooth gradients." : "The console's 18-bit colour and its dither pattern, as on a Wii.");
 

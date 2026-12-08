@@ -597,7 +597,7 @@ int main(int argc, char** argv) {
             rt::log("internal resolution auto: %ux for a screen %d pixels high", scale, h);
         }
         if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
-        renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy);
+        renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy, settings.msaa);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
         saving = renderer.get();
         punchout::g_before_exit = [] { saving->save_now(); };
@@ -809,6 +809,7 @@ int main(int argc, char** argv) {
         }
         if (renderer) renderer->set_anisotropy(settings.anisotropy);  // the menu's, once it's closed (unchanged: nothing to do)
         if (renderer) renderer->set_true_color(settings.true_color);
+        if (renderer) renderer->set_msaa(settings.msaa);  // (applied at the next frame's start, when changed)
         apply_texture_packs();
         if (display) {  // the picture's shape and the HUD's place, as they are now (auto: the window's own)
             int ww = 0, wh = 0;

@@ -152,10 +152,10 @@ Settings default_settings() {
 bool apply_preset(Settings& s, const std::string& name) {
     if (name == "original" || name == "low-end") {  // the console's picture: 1x, its filtering (a Pi 4 does exactly this)
         // No SMAA (a full-screen pass of three, each reading the picture again) and no FSR (two more).
-        s.scale = 1, s.anisotropy = 1, s.vsync = true, s.smaa = false, s.fsr = false;
+        s.scale = 1, s.anisotropy = 1, s.msaa = 1, s.vsync = true, s.smaa = false, s.fsr = false;
         s.true_color = name == "low-end";  // original: the console's 18-bit colour and its dither; low-end: 24 bits (no cost)
-    } else if (name == "desktop") {  // a desktop GPU: 3x (1920x1584 frame buffer), 16x anisotropic
-        s.scale = 0, s.anisotropy = 16, s.vsync = true;  // scale: auto (the screen's height)
+    } else if (name == "desktop") {  // a desktop GPU: 3x (1920x1584 frame buffer), 16x anisotropic, 4x MSAA
+        s.scale = 0, s.anisotropy = 16, s.msaa = 4, s.vsync = true;  // scale: auto (the screen's height)
         s.true_color = true;
     } else {
         return false;
@@ -336,6 +336,15 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!number(level, 1, 16)) return false;
                 if (level & (level - 1)) return fail("anisotropy is 1, 2, 4, 8 or 16");
                 s.anisotropy = level;
+            } else if (name == "msaa") {
+                unsigned m = 1;  // (kept only once it has passed, as anisotropy)
+                if (v != "off") {
+                    const size_t said = errors.size();
+                    const bool whole = number(m, 1, 8);
+                    errors.resize(said);  // (number's own words: this setting has its own)
+                    if (!whole || (m & (m - 1))) return fail("msaa is off, 2, 4 or 8");
+                }
+                s.msaa = m;
             } else if (name == "true_color") {
                 if (!boolean(s.true_color)) return false;
             } else if (name == "vsync") {
@@ -359,7 +368,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy true_color vsync frame_rate gpu "
+                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa true_color vsync frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -519,6 +528,9 @@ std::string settings_text(const Settings& s) {
         "internal_scale = " + (s.scale ? std::to_string(s.scale) : std::string("auto")) + "\n"
         "# Texture filtering at an angle: 1 (the console's), 2, 4, 8 or 16.\n"
         "anisotropy = " + std::to_string(s.anisotropy) + "\n"
+        "# Multisample anti-aliasing: off (the console's), 2, 4 or 8 samples a pixel, at most what the GPU has.\n"
+        "# It smooths polygons' edges, for GPU time and memory (more at a high internal_scale).\n"
+        "msaa = " + (s.msaa > 1 ? std::to_string(s.msaa) : std::string("off")) + "\n"
         "# Colour depth: true, 24-bit colour (smooth gradients); false, the console's 18 bits with its dither\n"
         "# pattern, as on a Wii (the game draws fights that way).\n"
         "true_color = " + b(s.true_color) + "\n"
