@@ -108,7 +108,7 @@ struct Flat {
 
 // The extent of a draw's vertices as the vertex shader places them.
 template <class V>
-void extent(const gx::Frame& f, const gx::Draw& d, const gx::State& s, const V* v, float lo[2], float hi[2]) {
+void extent(const gx::Frame& f, const gx::Draw& d, const gx::State& s, const V* v, float lo[2], float hi[2], float* depth = nullptr) {
     const auto one = [&](const V& p) {
         const uint32_t row = p.matrices[0] & 63u;
         float view[4] = {0, 0, 0, 1};
@@ -119,6 +119,7 @@ void extent(const gx::Frame& f, const gx::Draw& d, const gx::State& s, const V* 
         const float* q = s.projection[3];  // w: 1 in an orthographic projection
         const float w = q[0] * view[0] + q[1] * view[1] + q[2] * view[2] + q[3];
         if (!(w > 0)) return;
+        if (depth) depth[0] = std::min(depth[0], view[2]), depth[1] = std::max(depth[1], view[2]);
         for (unsigned a = 0; a < 2; ++a) {
             const float* r = s.projection[a];
             const float c = (r[0] * view[0] + r[1] * view[1] + r[2] * view[2] + r[3]) / w;
@@ -192,6 +193,19 @@ bool scene_view(const gx::Draw& d, float width, float height) {
     return std::fabs(d.viewport[2]) >= kScenePort * width && std::fabs(d.viewport[3]) >= kScenePort * height;
 }
 
+// Some screen effects use a perspective projection for a flat, screen-sized quad (from Wii
+// Play's hud.cpp). Widening that projection shrinks the effect to the old screen's edges. They
+// may test depth to mask nearer geometry, as Wii Sports Resort's Skydiving does.
+bool screen_effect(const gx::Frame& f, const gx::Draw& d) {
+    if (d.depth_write || d.index_count < 3 || d.index_count > 6) return false;
+    const gx::State& s = f.states[d.state];
+    float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f}, depth[2] = {1e30f, -1e30f};
+    if (d.pipeline.small_vertices) extent(f, d, s, f.small.data(), lo, hi, depth);
+    else extent(f, d, s, f.vertices.data(), lo, hi, depth);
+    return lo[0] <= -0.99f && hi[0] >= 0.99f && lo[1] <= -0.99f && hi[1] >= 0.99f &&
+           depth[1] - depth[0] <= 1e-5f * std::max(1.0f, std::fabs(depth[0]));
+}
+
 // Whether the frame holds a scene: perspective drawing whose viewports, each two fifths of the
 // frame both ways or more, reach across nine tenths of its width.
 bool has_scene(const gx::Frame& f) {
@@ -203,7 +217,7 @@ bool has_scene(const gx::Frame& f) {
         const float vw = std::fabs(d.viewport[2]);
         const float x0 = std::min(d.viewport[0], d.viewport[0] + d.viewport[2]);
         if (x0 >= lo && x0 + vw <= hi) continue;  // (inside what's found: no need to look at its state)
-        if (flat(f.states[d.state])) continue;
+        if (flat(f.states[d.state]) || screen_effect(f, d)) continue;
         lo = std::min(lo, x0), hi = std::max(hi, x0 + vw);
         if (hi - lo >= 0.9f * width) return true;
     }
@@ -222,12 +236,13 @@ void widen(gx::Frame& f, float w) {
     made.clear();
     const float k = 1.0f / w;
     for (gx::Draw& d : f.draws) {
+        // (Asked first: a screen effect can share its state with a camera's draws.)
+        if (!scene_view(d, width, height) || flat(f.states[d.state]) || screen_effect(f, d)) continue;
         const auto same = std::find_if(made.begin(), made.end(), [&](const Made& m) { return m.from == d.state; });
         if (same != made.end()) {
             d.state = same->to;
             continue;
         }
-        if (!scene_view(d, width, height) || flat(f.states[d.state])) continue;
         gx::State widened = f.states[d.state];
         for (unsigned c = 0; c < 4; ++c) widened.projection[0][c] *= k;
         const uint32_t to = push_like(f, widened, d.state);
