@@ -151,7 +151,8 @@ Settings default_settings() {
 
 bool apply_preset(Settings& s, const std::string& name) {
     if (name == "original" || name == "low-end") {  // the console's picture: 1x, its filtering (a Pi 4 does exactly this)
-        s.scale = 1, s.anisotropy = 1, s.vsync = true;
+        // No SMAA (a full-screen pass of three, each reading the picture again) and no FSR (two more).
+        s.scale = 1, s.anisotropy = 1, s.vsync = true, s.smaa = false, s.fsr = false;
         s.true_color = name == "low-end";  // original: the console's 18-bit colour and its dither; low-end: 24 bits (no cost)
     } else if (name == "desktop") {  // a desktop GPU: 3x (1920x1584 frame buffer), 16x anisotropic
         s.scale = 0, s.anisotropy = 16, s.vsync = true;  // scale: auto (the screen's height)
@@ -167,6 +168,9 @@ host::Picture picture_of(const Settings& s) {
     host::Picture p;
     p.scaling = s.scaling;
     p.smooth = s.smooth;
+    p.smaa = s.smaa;
+    p.fsr = s.fsr;
+    p.sharpness = float(s.sharpness) / 100.0f;
     p.look = s.look;
     p.scanlines = float(s.scanlines) / 100.0f;
     p.mask = float(s.mask) / 100.0f;
@@ -302,6 +306,12 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 else return fail("scaling is integer, fit or stretch");
             } else if (name == "smooth") {
                 if (!boolean(s.smooth)) return false;
+            } else if (name == "smaa") {
+                if (!boolean(s.smaa)) return false;
+            } else if (name == "fsr") {
+                if (!boolean(s.fsr)) return false;
+            } else if (name == "sharpness") {
+                if (!number(s.sharpness, 0, 100)) return false;
             } else if (name == "look") {
                 if (v == "plain") s.look = host::Look::plain;
                 else if (v == "crt") s.look = host::Look::crt;
@@ -341,7 +351,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud scaling smooth look scanlines mask internal_scale anisotropy true_color vsync frame_rate gpu "
+                            "' (preset fullscreen monitor aspect hud scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy true_color vsync frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -478,6 +488,11 @@ std::string settings_text(const Settings& s) {
         "# keeps its shape) or stretch (the whole window). smooth: filtered; false: nearest pixel.\n"
         "scaling = " + scaling_name(s.scaling) + "\n"
         "smooth = " + b(s.smooth) + "\n"
+        "# smaa: SMAA anti-aliasing (smooths jagged edges). fsr: AMD FSR 1 upscaling where the picture is shown\n"
+        "# larger than it's drawn (not at whole multiples), with its sharpening, 0 to 100.\n"
+        "smaa = " + b(s.smaa) + "\n"
+        "fsr = " + b(s.fsr) + "\n"
+        "sharpness = " + std::to_string(s.sharpness) + "\n"
         "# Its look: plain, or crt (a CRT television: raster lines and phosphor stripes). For crt, how dark the\n"
         "# gaps between lines are and how strong the stripes, 0 to 100.\n"
         "look = " + (s.look == host::Look::crt ? "crt" : "plain") + "\n"

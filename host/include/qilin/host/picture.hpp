@@ -17,6 +17,11 @@ struct Picture {
     Scaling scaling = Scaling::fit;
     bool smooth = true;       // bilinear; off: nearest pixel
     Look look = Look::plain;
+    // Before the look (post.hpp): SMAA 1x anti-aliasing at the picture's own
+    // size, then AMD FSR 1 (EASU, and RCAS at `sharpness`, 0..1) up to the
+    // size it's shown at, where that is larger and the scaling isn't integer.
+    bool smaa = false, fsr = false;
+    float sharpness = 0.8f;
     float scanlines = 0.6f;   // CRT: how dark the gaps between raster lines are, 0..1
     float mask = 0.3f;        // CRT: the phosphor stripes' strength, 0..1
     bool vsync = true;        // at the display's refresh, no tearing; off: the lowest latency

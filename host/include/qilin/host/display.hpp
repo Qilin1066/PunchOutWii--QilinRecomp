@@ -3,8 +3,9 @@
 // tests and for machines without a display.
 //
 // The picture is drawn into the window through a look (plain, or a CRT
-// television), at a size the settings choose, and anything drawn over it
-// (the settings menu) after. F11 or Alt+Enter switch borderless full screen.
+// television), at a size the settings choose, after anti-aliasing and
+// upscaling where they ask for them (SMAA, FSR 1), and anything drawn over
+// it (the settings menu) after. F11 or Alt+Enter switch borderless full screen.
 //
 // Runtime code: no std::format (macOS 10.15).
 #pragma once
@@ -110,6 +111,8 @@ public:
     // Headless: the last frame presented, as RGBA8 at the target's size.
     std::vector<uint8_t> read_back();
     const std::string& device_name() const;
+    // FSR 1 needs compute shaders on the queue that draws.
+    bool fsr_available() const;
 
     // The picture's settings, from the next present.
     void set_picture(const Picture& p);

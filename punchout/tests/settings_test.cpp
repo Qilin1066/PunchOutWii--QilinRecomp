@@ -22,7 +22,7 @@ void check(bool ok, const char* what) {
 
 bool same(const punchout::Settings& a, const punchout::Settings& b) {
     if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
-        a.scaling != b.scaling || a.smooth != b.smooth || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
+        a.scaling != b.scaling || a.smooth != b.smooth || a.smaa != b.smaa || a.fsr != b.fsr || a.sharpness != b.sharpness || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
         a.anisotropy != b.anisotropy || a.true_color != b.true_color || a.vsync != b.vsync || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
@@ -149,6 +149,7 @@ int main() {
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;
         s.volume = 65, s.mute_unfocused = true;
+        s.smaa = true, s.fsr = true, s.sharpness = 35;
         s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
@@ -183,6 +184,23 @@ int main() {
               "frame_rate display");
         check(error_of("[display]\nframe_rate = 120\n").find("frame_rate is original, display or unlimited") != std::string::npos,
               "a frame rate that isn't one");
+    }
+    {
+        // SMAA and FSR 1 (from Billy Hatcher's): off by default and in the original preset, the display told.
+        punchout::Settings s;
+        std::string e;
+        check(!d.smaa && !d.fsr && d.sharpness == 80, "SMAA and FSR off by default, sharpness 80");
+        check(punchout::parse_settings("[display]\nsmaa = true\nfsr = true\nsharpness = 0\n", s, e) && s.smaa && s.fsr && s.sharpness == 0,
+              "SMAA, FSR and its sharpness");
+        const auto pic = punchout::picture_of(s);
+        check(pic.smaa && pic.fsr && pic.sharpness == 0.0f, "and the display is told");
+        check(punchout::parse_settings("[display]\nsmaa = true\nfsr = true\npreset = original\n", s, e) && !s.smaa && !s.fsr &&
+                  punchout::parse_settings("[display]\npreset = original\nsmaa = true\n", s, e) && s.smaa,
+              "the original preset turns SMAA and FSR off; a key after it turns one on");
+        check(error_of("[display]\nsmaa = on\n").find("smaa is true or false") != std::string::npos &&
+                  error_of("[display]\nfsr = yes\n").find("fsr is true or false") != std::string::npos,
+              "SMAA and FSR are switches");
+        check(error_of("[display]\nsharpness = 101\n").find("from 0 to 100") != std::string::npos, "sharpness out of range");
     }
     check(error_of("[display]\nlook = vhs\n").find("look is plain or crt") != std::string::npos, "an unknown look");
     check(error_of("[display]\nscanlines = 101\n").find("from 0 to 100") != std::string::npos, "scanlines out of range");

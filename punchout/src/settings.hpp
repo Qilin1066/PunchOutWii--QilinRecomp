@@ -66,6 +66,9 @@ struct Settings {
     Hud hud = Hud::edges;
     qilin::host::Scaling scaling = qilin::host::Scaling::fit;
     bool smooth = true;               // bilinear; off: nearest pixel
+    bool smaa = false;                // SMAA 1x anti-aliasing
+    bool fsr = false;                 // AMD FSR 1 where the picture is shown larger than it's drawn
+    unsigned sharpness = 80;          // FSR's sharpening, 0-100
     qilin::host::Look look = qilin::host::Look::plain;
     unsigned scanlines = 60;          // CRT: the gaps between raster lines, 0-100 (percent dark)
     unsigned mask = 30;               // CRT: the phosphor stripes, 0-100

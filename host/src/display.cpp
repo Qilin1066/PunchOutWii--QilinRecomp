@@ -2,7 +2,8 @@
 //
 // Each present draws into the window's image (or, headless, the target)
 // with dynamic rendering: black, then the picture through its look in the
-// rectangle the scaling gives, then the overlay. One present is in flight at
+// rectangle the scaling gives, then the overlay. Before that, the passes on the
+// picture itself (post.hpp: SMAA, FSR 1), where the settings ask for them. One present is in flight at
 // a time (the fence is waited for before the next is recorded), so the one
 // descriptor set is rewritten for each.
 #include "qilin/host/display.hpp"
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "post.hpp"
 #include "qilin/host/vulkan.hpp"
 #include "shaders.inc"
 
@@ -122,6 +124,7 @@ struct Display::Impl {
     Picture picture;
     SDL_Window* window = nullptr;
     Gpu gpu;
+    Post post;  // SMAA and FSR 1 before the look
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat swap_format = VK_FORMAT_UNDEFINED;
@@ -492,8 +495,25 @@ struct Display::Impl {
         return {{x, y}, {uint32_t(std::lround(w)), uint32_t(std::lround(h))}};
     }
 
+    // Before a frame's commands, with nothing in flight: the passes before the
+    // look made ready for this picture and size, and the look's source set.
+    void prepare(VkImageView view, uint32_t sw, uint32_t sh, VkExtent2D dst_size, float aspect, uint32_t lines) {
+        const VkRect2D r = place(dst_size, aspect, lines);
+        // FSR where the picture is shown larger than it is: at whole multiples its pixels are the point.
+        const bool fsr = picture.fsr && picture.scaling != Scaling::integer && (r.extent.width > sw || r.extent.height > sh);
+        const Post::Result shown = post.prepare(view, sw, sh, picture.smaa, fsr, r.extent.width, r.extent.height, picture.sharpness);
+        VkDescriptorImageInfo ii{picture.smooth || picture.look == Look::crt ? linear : nearest, shown.view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wr.dstSet = set;
+        wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        wr.pImageInfo = &ii;
+        vkUpdateDescriptorSets(gpu.device, 1, &wr, 0, nullptr);
+    }
+
     // Record: the source ready to sample (uploading the frame if it's ours),
-    // then the drawing into dst, left in final_layout.
+    // the passes on it, then the drawing into dst, left in final_layout.
     void record(VkImage dst, VkImageView dst_view, VkExtent2D dst_size, VkImageLayout final_layout, float aspect, uint32_t lines,
                 VkImage src) {
         if (src == VK_NULL_HANDLE) {
@@ -506,6 +526,7 @@ struct Display::Impl {
         } else {  // drawn by the caller: wait for it
             transition(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
+        post.record(cmd);
         transition(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         color.imageView = dst_view;
@@ -594,6 +615,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
     need_format(d.gpu, kFrameFormat, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
                 "frames");
     d.make_drawing();
+    d.post.create(d.gpu);
     if (d.window) d.build_swapchain();
     else d.make_pipelines(kFrameFormat);
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -622,6 +644,7 @@ Display::~Display() {
         d.staging.destroy(d.gpu);
         d.frame.destroy(d.gpu);
         d.target.destroy(d.gpu);
+        d.post.destroy();
         d.destroy_pipelines();
         vkDestroySampler(d.gpu.device, d.linear, nullptr);
         vkDestroySampler(d.gpu.device, d.nearest, nullptr);
@@ -897,16 +920,9 @@ void Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
         dst_view = d.target.view;
         dst_size = {d.target.width, d.target.height};
     }
-    // The source, through the sampler the settings ask for (the fence was
-    // waited for: the set isn't in use).
-    VkDescriptorImageInfo ii{d.picture.smooth || d.picture.look == Look::crt ? d.linear : d.nearest,
-                             src ? view : d.frame.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    wr.dstSet = d.set;
-    wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    wr.pImageInfo = &ii;
-    vkUpdateDescriptorSets(d.gpu.device, 1, &wr, 0, nullptr);
+    // The source, through the passes and the sampler the settings ask for
+    // (the fence was waited for: the sets aren't in use).
+    d.prepare(src ? view : d.frame.view, sw, sh, dst_size, aspect, lines);
 
     check(vkResetFences(d.gpu.device, 1, &d.done), "vkResetFences");
     check(vkResetCommandBuffer(d.cmd, 0), "vkResetCommandBuffer");
@@ -1000,6 +1016,7 @@ void Display::present_again() {
 }
 
 Gpu& Display::gpu() { return impl_->gpu; }
+bool Display::fsr_available() const { return impl_->post.fsr_available(); }
 
 std::vector<uint8_t> Display::read_back() {
     Impl& d = *impl_;

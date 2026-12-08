@@ -252,8 +252,20 @@ if(QILIN_HOST)
         target_compile_options(qilin_imgui PRIVATE -w)
     endif()
 
-    add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp)
-    target_include_directories(qilin_host PUBLIC host/include PRIVATE runtime/include)  # (qilin/path.hpp)
+    # SMAA's tables and AMD FSR 1's constants (both MIT), pinned in host/shaders/post/third_party.txt
+    # (fetched, never committed: as Billy Hatcher's and Mario Kart's).
+    set(QILIN_POST_SOURCES ${CMAKE_BINARY_DIR}/_deps/qilin_post)
+    file(STRINGS host/shaders/post/third_party.txt post_pins REGEX "^[0-9a-f]")
+    foreach(pin IN LISTS post_pins)
+        separate_arguments(pin)
+        list(GET pin 0 pin_hash)
+        list(GET pin 1 pin_path)
+        list(GET pin 2 pin_url)
+        file(DOWNLOAD ${pin_url} ${QILIN_POST_SOURCES}/${pin_path} EXPECTED_HASH SHA256=${pin_hash} TLS_VERIFY ON)
+    endforeach()
+    add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/fsr_constants.cpp
+                host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp)
+    target_include_directories(qilin_host PUBLIC host/include PRIVATE runtime/include ${QILIN_POST_SOURCES})  # (qilin/path.hpp)
     target_link_libraries(qilin_host PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
     if(QILIN_IOS)
         target_sources(qilin_host PRIVATE host/src/ios.cpp host/src/moltenvk.cpp)
@@ -261,9 +273,11 @@ if(QILIN_HOST)
     # Vulkan structures are written {sType} with the rest zeroed: that's the idiom, not a mistake.
     # (On the sources, so it comes after -Wextra on the command line.)
     if(NOT MSVC)
-        set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/audio.cpp host/src/paths.cpp host/src/ios.cpp host/tests/vktest.cpp
-                                    PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+        set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/audio.cpp host/src/paths.cpp
+                                    host/src/ios.cpp host/tests/vktest.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     endif()
+    # AMD's own header, built for the CPU: its warnings aren't ours.
+    set_source_files_properties(host/src/fsr_constants.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 
     # The Vulkan layer's own test: a device, an offscreen frame, read back. Skips
     # (exit 77) where there's no Vulkan 1.3 device, as on CI runners.

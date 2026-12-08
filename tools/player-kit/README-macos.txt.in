@@ -99,7 +99,7 @@ A Wii Remote held sideways, buttons only (no motion controls).
 
 Back + Start together, or F1 or Esc: the settings menu (the game pauses):
 controls (set by pressing them), a second player for Head-to-Head, the
-picture (size, a CRT look, internal resolution, filtering), full screen,
+picture (size, SMAA, FSR 1, a CRT look, internal resolution, filtering), full screen,
 the game's language and widescreen. Option+Return, F11 or the window's
 green button: full screen. On a Mac keyboard F1, F3, F9 and F11 may need the
 fn key. F3: the frame rate. F9: captures the next pictures for a bug report,
