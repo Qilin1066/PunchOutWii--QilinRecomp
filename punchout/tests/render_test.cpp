@@ -538,6 +538,24 @@ void z_textures(Target& t, Gx& g) {
     }
 }
 
+// A frame with more textures than a pool of descriptor sets holds (4096 and some): drawn, not
+// fatal. 4500 I8 textures, each one tile; the last one drawn is white over the middle.
+void many_textures(Target& t, Gx& g) {
+    constexpr uint32_t kMany = 0x00700000u, kCount = 4500;
+    uint8_t* tiles = rt::guest_ptr(0x80000000u | kMany);
+    std::memset(tiles, 0x00, size_t{kCount} * 32);
+    std::memset(tiles + size_t{kCount - 1} * 32, 0xFF, 32);
+    g.color_from(8, 4);  // the texture's colour
+    for (uint32_t i = 0; i < kCount; ++i) {
+        g.texture(kMany + i * 32, 8, 4, 1);
+        quad(g, 300, 250, 340, 280, -0.5f, 255, 255, 255, true);
+    }
+    g.color_from(10, 5);
+    g.no_texture();
+    const auto px = t.finish(g);
+    check(near(at(px, 320, 264), 255, 255, 255), "a frame of 4500 textures is drawn, the last one over the rest: " + rgb(at(px, 320, 264)));
+}
+
 // A texture's LOD bias, the game's (in 1/32) and the player's (set_lod_bias, as Billy Hatcher's):
 // drawn one texel a pixel, a bias of +1 takes the second level (black here; the first is white).
 void lod_bias(Target& t, Gx& g) {
@@ -1049,6 +1067,7 @@ int main(int argc, char** argv) {
         strips_and_lists(t, g);
         z_textures(t, g);
         lod_bias(t, g);
+        many_textures(t, g);
         depth_copy(t, g);
         rg8_gb8(t, g);
         g.setup();
