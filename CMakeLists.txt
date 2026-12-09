@@ -352,9 +352,10 @@ if(QILIN_HOST)
         # The launcher's icon for the game too, which the player's PC links
         # (the player kit's icon.o; QILIN_WINDOWS_RESOURCES is launcher.cmake's).
         if(QILIN_WINDOWS_RESOURCES)
-            add_library(qilin_game_icon OBJECT tools/player-kit/game_icon.rc)
+            # (punchout/res/game.rc: the icon and the game's manifest, UTF-8 and long paths)
+            add_library(qilin_game_icon OBJECT punchout/res/game.rc)
         elseif(QILIN_PLAYER_KIT)
-            message(FATAL_ERROR "the player kit needs QILIN_WINDOWS_RESOURCES=ON (the game's icon)")
+            message(FATAL_ERROR "the player kit needs QILIN_WINDOWS_RESOURCES=ON (the game's icon and manifest)")
         endif()
     endif()
 endif()
@@ -520,6 +521,26 @@ endif()
 # The game's runtime: everything in punchout but the code lifted from main.dol.
 set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp)
 
+# Windows: the game's manifest (UTF-8 for every narrow path and string, long paths, so a data
+# folder deeper than 260 characters works): MSVC's linker takes the .manifest, MinGW links the
+# resource (where there is a resource compiler: QILIN_WINDOWS_RESOURCES, launcher.cmake's).
+function(punchout_manifest target)
+    if(MSVC)
+        target_sources(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/punchout/res/punchout.manifest)
+    elseif(WIN32 AND QILIN_WINDOWS_RESOURCES)
+        target_sources(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/punchout/res/game.rc)
+    endif()
+endfunction()
+if(WIN32 AND (MSVC OR QILIN_WINDOWS_RESOURCES))  # the manifest at work: paths in any script, and long ones
+    add_executable(punchout_utf8_paths_test punchout/tests/utf8_paths_test.cpp)
+    target_link_libraries(punchout_utf8_paths_test PRIVATE qilin_rt qilin_warnings)
+    punchout_manifest(punchout_utf8_paths_test)
+    add_test(NAME punchout_utf8_paths_test COMMAND punchout_utf8_paths_test)
+    # A data folder past 260 characters: skipped where the system doesn't allow long paths.
+    add_test(NAME punchout_long_paths_test COMMAND punchout_utf8_paths_test long)
+    set_tests_properties(punchout_long_paths_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # ---- The game: built only from the player's own main.dol ----
 # cmake -DQILIN_GAME_DOL=<extracted disc>/sys/main.dol: qilin lift turns it
 # into C++ at build time (into the build tree, never the source tree), with the
@@ -552,6 +573,7 @@ if(QILIN_GAME_DOL)
         DEPENDS qilin ${QILIN_GAME_DOL} ${CMAKE_CURRENT_SOURCE_DIR}/data/R7PP01/plan.tsv
         COMMENT "Lifting the game's main.dol to C++")
     add_executable(punchout ${punchout_runtime_sources} ${gen_sources})
+    punchout_manifest(punchout)
     target_include_directories(punchout PRIVATE punchout/src ${gen})
     target_link_libraries(punchout PRIVATE qilin_rt qilin_dol qilin_host qilin_imgui SDL3::SDL3-static)
     if(WIN32)
@@ -673,7 +695,7 @@ if(QILIN_PLAYER_KIT)
         target_link_libraries(punchout_kit_link_check PRIVATE "${kit_archive}" ${kit_system_libraries})
         add_dependencies(punchout_kit_link_check punchout_kit)
         if(WIN32)
-            # The game's icon (the launcher's), linked into it on the player's PC.
+            # The game's icon (the launcher's) and manifest, linked into it on the player's PC.
             add_dependencies(punchout_kit qilin_game_icon)
             install(FILES $<TARGET_OBJECTS:qilin_game_icon> DESTINATION kit/lib RENAME icon.o COMPONENT punchout)
         endif()
@@ -689,6 +711,7 @@ endif()
 # Compile/link the complete runtime without distributing or requiring game data.
 if(QILIN_HOST AND NOT QILIN_GAME_DOL AND NOT QILIN_PLAYER_KIT)
     add_executable(punchout_runtime_check ${punchout_runtime_sources} tools/player-kit/link_check.cpp)
+    punchout_manifest(punchout_runtime_check)
     target_include_directories(punchout_runtime_check PRIVATE punchout/src)
     target_link_libraries(punchout_runtime_check PRIVATE qilin_rt qilin_dol qilin_host qilin_imgui SDL3::SDL3-static qilin_warnings)
     target_compile_definitions(punchout_runtime_check PRIVATE PUNCHOUT_VERSION="${PROJECT_VERSION}")

@@ -162,6 +162,24 @@ int main() {
         }();
         check(punchout::save_backups(folder).size() == before + 1 && kept, "is in the save history");
     }
+    {
+        // NANDMove: a file made in /tmp moved home (a save's last step), the name taken; a folder too.
+        const auto home = saved.parent_path();
+        { std::ofstream(folder / "nand/tmp/moved.dat", std::ios::binary) << "moved-save"; }
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/moved.dat");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "/title/00010000/52375050/data");
+        const auto read = [](const fs::path& p) { std::ifstream in(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
+        check(call("NANDMove", path, buffer) == 0 && read(home / "moved.dat") == "moved-save" && !fs::exists(folder / "nand/tmp/moved.dat"),
+              "a file is moved from /tmp into the save's folder");
+        { std::ofstream(folder / "nand/tmp/moved.dat", std::ios::binary) << "second"; }
+        check(call("NANDMove", path, buffer) == -6 && read(home / "moved.dat") == "moved-save" && read(folder / "nand/tmp/moved.dat") == "second",
+              "onto a file that is there: EXISTS, both left as they were");
+        fs::create_directories(folder / "nand/tmp/folder");
+        { std::ofstream(folder / "nand/tmp/folder/inside.dat", std::ios::binary) << "inside"; }
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/folder");
+        check(call("NANDMove", path, buffer) == 0 && read(home / "folder/inside.dat") == "inside" && !fs::exists(folder / "nand/tmp/folder"),
+              "a folder is moved with what it holds");
+    }
     fs::remove_all(folder);
     return failures ? 1 : 0;
 }

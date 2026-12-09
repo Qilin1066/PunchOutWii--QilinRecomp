@@ -275,7 +275,11 @@ int32_t do_move(const std::string& path, const std::string& dir) {
     std::error_code ec;
     if (!fs::exists(from, ec) || !fs::is_directory(host_path(dir), ec)) return kNoExists;
     if (fs::exists(to, ec)) return kExists;
-    fs::rename(from, to, ec);
+    // The new name is on the disk before the game hears "moved" (write-through on Windows, the folder
+    // synced elsewhere: rt::rename_file, as the safe close's), so a power cut just after a save made in
+    // /tmp and moved home can't leave it in /tmp, where the game doesn't look for it. (A plain rename,
+    // as Rhythm Heaven Fever's was. Never over a file: that is EXISTS, above.)
+    rt::rename_file(from, to, ec);
     return ec ? kAccess : kOk;
 }
 int32_t do_change_dir(const std::string& path) {

@@ -193,7 +193,26 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
             return;
         }
     }
+    // SDL moves a stream on the system's default device to the new default when the system's
+    // changes, and that device takes its sound in pieces of its own size: the period asked for at
+    // open (a short one for a low latency) isn't asked of it. The queue's target follows the period,
+    // read again twice a second, so a longer one doesn't run it dry until a restart; what is queued
+    // stays. (Read before the stream's lock: SDL takes the device's first. It was read only at open.)
+    double period = 0;
+    if (now - period_read_at_ >= std::chrono::milliseconds(500)) {
+        period_read_at_ = now;
+        SDL_AudioSpec device{};
+        int piece = 0;
+        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &device, &piece) && device.freq > 0 && piece > 0)
+            period = double(piece) * 1000.0 / double(device.freq);
+    }
     const StreamLock stream_lock(stream_);
+    if (period > 0 && std::fabs(period - device_period_ms_) >= 0.5) {
+        const double was = device_period_ms_;
+        set_device_period(period);
+        std::fprintf(stderr, "%s: sound: the device's period is now %.1f ms (was %.1f): aiming for %.1f ms queued\n", "punchout", period, was,
+                     target_ms_);
+    }
     size_t before, dropped;
     {
         if (rate != rate_) {  // what is queued was made for the old rate: it goes
@@ -249,6 +268,21 @@ void AudioOut::set_paused(bool paused) {
     if (!stream_) return;
     if (!(paused ? SDL_PauseAudioStreamDevice(stream_) : SDL_ResumeAudioStreamDevice(stream_)))
         mark_failed(paused ? "cannot pause the device" : "cannot resume the device");
+}
+
+// The queue's target and cap for a device period, without emptying it (device_mutex_ and the
+// stream's lock held, or no stream).
+void AudioOut::set_device_period(double period_ms) {
+    device_period_ms_ = period_ms;
+    const AudioLimits limits = audio_limits(double(latency_ms_), period_ms);
+    target_ms_ = limits.target_ms, cap_ms_ = limits.cap_ms;
+    queue_.set_limits(frames_of(target_ms_, rate_), frames_of(cap_ms_, rate_));
+}
+void AudioOut::set_device_period_for_test(double period_ms) {
+    const std::lock_guard device_lock(device_mutex_);
+    if (!stream_) return set_device_period(period_ms);
+    const StreamLock stream_lock(stream_);
+    set_device_period(period_ms);
 }
 
 void AudioOut::stop_device_for_test() {

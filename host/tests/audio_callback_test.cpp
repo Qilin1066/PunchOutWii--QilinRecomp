@@ -141,5 +141,24 @@ int main() {
         }
     }
     std::puts("the latency setting: passed");
+    // SDL moves a stream on the default device to the new default when the system's changes, and
+    // that device takes its sound in pieces of its own size: the queue's target follows the period
+    // push reads again. Here the limits are set as for a device of 1024 frames at 48 kHz, and within
+    // half a second push reads the dummy device's own short one (the latency's) and goes back to it.
+    {
+        AudioOut out({}, AudioOut::kLeastLatencyMs);
+        std::vector<int16_t> silence(160 * 2, 0);
+        for (int i = 0; i < 40; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
+        const double own = out.device_period_ms(), own_target = out.target_ms();
+        out.set_device_period_for_test(21.3);
+        const bool followed = out.device_period_ms() == 21.3 && out.target_ms() == qilin::host::audio_limits(10, 21.3).target_ms;
+        for (int i = 0; i < 150 && out.device_period_ms() != own; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
+        if (own <= 0 || own > 10 || !followed || out.device_period_ms() != own || out.target_ms() != own_target) {
+            std::printf("FAIL the device's period isn't followed: %.1f ms (target %.1f), then %s, %.1f ms (target %.1f)\n", own, own_target,
+                        followed ? "followed" : "not followed", out.device_period_ms(), out.target_ms());
+            return 1;
+        }
+        std::puts("a device's period read again: followed");
+    }
     return 0;
 }
