@@ -11,6 +11,8 @@
 //
 // punchout_gpu_test --call-past-memory: a call whose end lies past 4 GB stops naming it.
 //
+// punchout_gpu_test --watch-test: the texture cache's page watch, and each writer of guest memory against it.
+//
 // punchout_gpu_test --bench-dff <file.dff> [times]: punchout --bench-record without the game (the
 // recorder's cost on a captured frame; PUNCHOUT_PROFILE=<file> samples it as in the game).
 // punchout_gpu_test --render-dff <file.dff> <out.ppm> [loops]: punchout --render-dff without the game
@@ -21,11 +23,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "gpu.hpp"
+#include "audio.hpp"
 #include "boot.hpp"
 #include "gx.hpp"
 #include "hw.hpp"
@@ -33,12 +41,15 @@
 #include "profile.hpp"
 #include "recorder.hpp"
 #include "renderer.hpp"
+#include "texture.hpp"
 #include "video.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/rt/cpu.hpp"
+#include "qilin/rt/native_memory.hpp"
 #include "qilin/rt/system.hpp"
 
 namespace rt = qilin::rt;
+namespace gx = punchout::gx;
 
 // The pixel engine's interrupt handler the test installs, as GX's: it reads the token register and
 // acknowledges its interrupt.
@@ -81,6 +92,275 @@ void write_list(uint32_t at, unsigned count) {
     for (unsigned i = 0; i < count; ++i) list[3 + 2 * i] = list[4 + 2 * i] = uint8_t(i);
     std::memcpy(rt::guest_ptr(at), list, sizeof list);
 }
+
+// ---- punchout_gpu_test --watch-test: the texture cache's page watch (texture.hpp's PageWatch)
+//
+// First the watch itself, on pages of its own (Billy Hatcher's watch_test): a write after protect()
+// is seen, pages not written stay clean, and with writers on other threads while pages are
+// protected again and again, no write is missed. Then each kind of writer of guest memory there is
+// besides the guest's own stores, against a texture: looked up, its cache invalidated (as
+// GXInvalidateTexAll), looked up again (the watch holds its hash: nothing hashed), written by the
+// writer, invalidated and looked up again: it must be decoded again from the new bytes. A writer
+// whose write the watch didn't see (the fault not taken, or a kernel read failing on the protected
+// page) leaves the old texture, or fails the read.
+namespace watch {
+
+void check(bool ok, const std::string& what) { ::check(ok, what.c_str()); }
+
+int pages() {
+    const size_t page = gx::PageWatch::page_size();
+    constexpr size_t kPages = 9;
+    std::vector<uint8_t> memory((kPages + 1) * page);  // (whole pages of its own inside it)
+    uint8_t* const base = memory.data() + (page - reinterpret_cast<uintptr_t>(memory.data()) % page) % page;
+    gx::PageWatch w;
+    if (!w.start(base, kPages * page)) {
+        std::puts("watch: write protection can't be used here: skipped");
+        return 77;
+    }
+    check(gx::PageWatch::page_size() % 4096 == 0, "watch: the page size is the system's (" + std::to_string(page) + " bytes)");
+    uint64_t m = 0;
+    for (size_t i = 0; i < kPages; ++i) m = w.protect(base + i * page, page);  // (a run each: a write marks its page alone)
+    check(!w.written_since(base, kPages * page, m), "watch: nothing written, nothing seen");
+    uint8_t sum = 0;
+    for (size_t i = 0; i < kPages * page; i += 64) sum = uint8_t(sum + base[i]);  // (reading protected pages doesn't fault)
+    check(w.faults() == 0 && sum == 0, "watch: reads don't fault");
+    reinterpret_cast<volatile uint8_t*>(base)[2 * page + 5] = 7;
+    check(base[2 * page + 5] == 7 && w.faults() == 1, "watch: a write to a protected page goes on after its fault");
+    check(w.written_since(base + 2 * page + 100, 8, m) && w.written_since(base, kPages * page, m), "watch: the write is seen");
+    check(!w.written_since(base, 2 * page, m) && !w.written_since(base + 3 * page, 6 * page, m), "watch: pages not written stay clean");
+    reinterpret_cast<volatile uint8_t*>(base)[2 * page + 6] = 8;
+    check(w.faults() == 1, "watch: a page written since its fault is writable until protected again");
+    const uint64_t m2 = w.protect(base + 2 * page, 1);
+    check(!w.written_since(base + 2 * page, page, m2) && w.written_since(base + 2 * page, page, m), "watch: protected again, clean from the new mark");
+    // Four writers, two pages each (page 8 left alone), while this thread protects every page again
+    // and again and reads it, as the texture cache hashes: a page found clean since its mark must
+    // hold what was read then.
+    constexpr unsigned kWriters = 4;
+    std::atomic<bool> go{false}, done{false};
+    std::vector<std::thread> writers;
+    for (unsigned t = 0; t < kWriters; ++t)
+        writers.emplace_back([&, t] {
+            while (!go.load()) std::this_thread::yield();
+            for (uint64_t n = 1; n <= 20000; ++n) {
+                const size_t at = (2 * t + (n & 1)) * page + 8 * (n % 16);
+                std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(base + at)).store(n * kWriters + t, std::memory_order_relaxed);
+                if (n % 64 == 0) std::this_thread::yield();
+            }
+        });
+    struct Seen {
+        uint64_t mark;
+        uint64_t words[16];
+    } seen[kPages];
+    const auto read = [&](size_t p, Seen& s) {
+        s.mark = w.protect(base + p * page, page);
+        for (unsigned k = 0; k < 16; ++k) s.words[k] = std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(base + p * page + 8 * k)).load(std::memory_order_relaxed);
+    };
+    for (size_t p = 0; p < kPages; ++p) read(p, seen[p]);
+    go = true;
+    unsigned missed = 0, rounds = 0;
+    const auto check_all = [&] {
+        for (size_t p = 0; p < kPages; ++p) {
+            // The words first, then whether the page was written: a write that lands before the words
+            // are read was marked before it landed.
+            uint64_t now[16];
+            for (unsigned k = 0; k < 16; ++k) now[k] = std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(base + p * page + 8 * k)).load(std::memory_order_seq_cst);
+            if (!w.written_since(base + p * page, page, seen[p].mark)) {
+                for (unsigned k = 0; k < 16; ++k) missed += now[k] != seen[p].words[k];
+            } else {
+                read(p, seen[p]);
+            }
+        }
+    };
+    std::thread watcher([&] {
+        while (!done.load()) check_all(), ++rounds;
+    });
+    for (auto& t : writers) t.join();
+    done = true;
+    watcher.join();
+    check_all();
+    check(missed == 0, "watch: four writers on other threads, pages protected again " + std::to_string(rounds) + " times: no write missed (" +
+                           std::to_string(w.faults()) + " faults)");
+    check(!w.written_since(base + 8 * page, page, m), "watch: the page no writer touched stays clean");
+    w.stop();
+    const uint64_t faults = w.faults();
+    base[3] = 1, base[5 * page] = 1;
+    check(w.faults() == faults, "watch: stopped, the pages are writable without faults");
+    // What start refuses, and two watches at once.
+    check(!w.start(base + 1, page) && !w.start(base, page + 1) && !w.start(base, 0) && !w.on(),
+          "watch: a region not of whole pages isn't watched");
+    check(w.start(base, 4 * page) && !w.start(base, 4 * page), "watch: started again after stopping; not twice");
+    gx::PageWatch other;
+    check(other.start(base + 4 * page, 4 * page), "watch: a second watch over other pages");
+    const uint64_t a = w.protect(base + page - 8, 16), o = other.protect(base + 4 * page, 4 * page);  // (16 bytes across pages 0 and 1)
+    reinterpret_cast<volatile uint8_t*>(base)[page + 3] = 9;
+    reinterpret_cast<volatile uint8_t*>(base)[6 * page] = 9;
+    check(w.written_since(base + page - 8, 16, a) && w.written_since(base + page, 1, a) && w.written_since(base, page, a) &&
+              !w.written_since(base + 2 * page, page, a),
+          "watch: a range across a page boundary protects both pages, one run: a write to the second marks both");
+    check(other.written_since(base + 6 * page, page, o) && other.written_since(base + 4 * page, 4 * page, o) && other.faults() == 1,
+          "watch: the second watch sees its own write");
+    const uint64_t faults_before = other.faults();
+    for (size_t i = 4; i < 8; ++i) reinterpret_cast<volatile uint8_t*>(base)[i * page + 1] = 3;
+    check(other.faults() == faults_before, "watch: the run's first write made all of it writable: one fault for the run");
+    // A run whose pages were protected again one by one: a write marks the page's own run alone.
+    const uint64_t o2 = other.protect(base + 4 * page, 2 * page), o3 = other.protect(base + 6 * page, page);
+    reinterpret_cast<volatile uint8_t*>(base)[6 * page + 2] = 4;
+    check(other.written_since(base + 6 * page, page, o3) && !other.written_since(base + 4 * page, 2 * page, o2),
+          "watch: runs protected apart are marked apart");
+    w.stop();
+    other.stop();
+    return 0;
+}
+
+// The texture at `address`: I8, 8x4, one 32-byte tile, texture map 0. Its id; decoded into `frame` when new.
+int32_t lookup(uint32_t address, gx::Frame& frame) {
+    uint32_t bp[256] = {};
+    bp[0x88] = 7u | (3u << 10) | (1u << 20);  // 8x4, I8
+    bp[0x94] = (address & 0x1FFFFFFFu) >> 5;
+    uint32_t w = 0, h = 0;
+    return gx::texture_for(bp, 0, frame, w, h);
+}
+
+// `what` writes guest memory at `address` (32 bytes, 32-byte aligned) so that its first byte becomes something new.
+void writer(const std::string& what, uint32_t address, const std::function<void()>& write) {
+    for (uint32_t i = 0; i < 32; ++i) rt::poke8(address + i, uint8_t(0xA0 + i));
+    gx::Frame frame;
+    gx::textures_invalidated();
+    const int32_t before = lookup(address, frame);
+    gx::textures_invalidated();
+    const uint64_t hashed = gx::recorder_stats().hashed_bytes.load();
+    const bool held = lookup(address, frame) == before && gx::recorder_stats().hashed_bytes.load() == hashed;
+    write();
+    const uint8_t now = *rt::guest_ptr(address);
+    gx::textures_invalidated();
+    const size_t decoded = frame.textures.size();
+    const int32_t after = lookup(address, frame);
+    const bool seen = now != 0xA0 && after != before && frame.textures.size() == decoded + 1 && frame.textures.back().rgba[0] == now;
+    check(held && seen, what + " (" + (held ? "" : "the hash wasn't held; ") + (now != 0xA0 ? "" : "nothing written; ") +
+                            (seen ? "decoded again" : "the old texture kept") + ")");
+}
+
+void put_be(std::vector<uint8_t>& d, size_t at, uint32_t v) {
+    for (unsigned k = 0; k < 4; ++k) d[at + k] = uint8_t(v >> (24 - 8 * k));
+}
+
+int writers(rt::Cpu& c, const std::filesystem::path& folder) {
+    namespace fs = std::filesystem;
+    if (!gx::texture_watch_on()) {
+        std::puts("watch: the texture cache doesn't watch guest memory here: skipped");
+        return 77;
+    }
+    // What the writers write from, the AX command list and the DVD's file block: on a page of their own,
+    // so that only the writer under test writes the texture's page.
+    constexpr uint32_t kScratch = 0x8040E000u;
+    for (uint32_t i = 0; i < 32; ++i) rt::poke8(kScratch + i, uint8_t(0x30 + i));
+    const auto native = [](std::span<const rt::Provided> table, const char* name) {
+        for (const rt::Provided& p : table)
+            if (std::strcmp(p.name, name) == 0) return p.fn;
+        std::printf("FAIL no %s\n", name);
+        std::exit(1);
+    };
+    // The guest's own stores, as lifted code makes them (rt::write32), from a guest thread of its own.
+    writer("a lifted store from another guest thread (MEM1)", 0x80400000u, [] {
+        std::thread([] {
+            rt::Cpu g = rt::new_cpu();
+            rt::write32(g, 0x80400000u, 0x11223344u);
+        }).join();
+    });
+    writer("a lifted store from another guest thread (MEM2)", 0x90400000u, [] {
+        std::thread([] {
+            rt::Cpu g = rt::new_cpu();
+            rt::write32(g, 0x90400000u, 0x55667788u);
+        }).join();
+    });
+    writer("a lifted store through the uncached mirror (0xC0000000, the slow branch)", 0x80401000u,
+           [&] { rt::write32(c, 0xC0401000u, 0x01020304u); });
+    writer("a lifted store through MEM2's uncached mirror (0xD0000000)", 0x90401000u, [&] { rt::write16(c, 0xD0401000u, 0x0506u); });
+    // The SDK's memory routines, replaced natively by the lifter (native_memory.hpp).
+    writer("the SDK's memcpy, native (try_native_memcpy_2007)", 0x80402000u, [&] {
+        rt::g_poll_due.store(false);  // (the native routines leave a due poll to the lifted loop)
+        c.r[3] = 0x80402000u, c.r[4] = kScratch, c.r[5] = 32;
+        check(rt::try_native_memcpy_2007(c), "  (the native memcpy took it)");
+    });
+    writer("the SDK's memset, native (try_native_fill_mem)", 0x80403000u, [&] {
+        rt::g_poll_due.store(false);
+        c.r[3] = 0x80403000u, c.r[4] = 0x5A, c.r[5] = 64;
+        check(rt::try_native_fill_mem(c), "  (the native fill took it)");
+    });
+    // The OS's natives that write memory: the locked cache's DMA to RAM, DCZeroRange.
+    writer("LCStoreBlocks (the locked cache's DMA to RAM)", 0x80404000u, [&] {
+        std::memset(rt::guest_ptr(0xE0000000u), 0x77, 32);
+        c.r[3] = 0x00404000u, c.r[4] = 0xE0000000u, c.r[5] = 1;
+        native(punchout::os_replacements(), "LCStoreBlocks")(c);
+    });
+    writer("DCZeroRange", 0x80405000u, [&] {
+        c.r[3] = 0x80405000u, c.r[4] = 32;
+        native(punchout::os_replacements(), "DCZeroRange")(c);
+    });
+    // The write-gather pipe, unlinked from the GPU (GXBeginDisplayList): its bursts go to memory at the
+    // CPU FIFO's write pointer, on the guest's thread.
+    writer("the write-gather pipe's bursts into a display list's buffer", 0x80406000u, [&] {
+        rt::write16(c, kCpControl, 0x00);
+        rt::write32(c, 0xCC00300Cu, 0x00406000u), rt::write32(c, 0xCC003010u, 0x00407000u), rt::write32(c, 0xCC003014u, 0x00406000u);
+        for (int i = 0; i < 32; ++i) byte(c, uint32_t(0x61 + i));
+    });
+    // AX, the DSP's microcode run natively: its commands write the remotes' sound (and PBs, mixes) to RAM.
+    writer("AX's output to RAM (the DSP's writes: the remotes' samples)", 0x80408000u, [&] {
+        punchout::ax::start(0x4CC52064u);
+        const uint32_t list = kScratch + 0x100;
+        const uint16_t words[] = {13, 0x0040, 0x8000, 0x0040, 0x8100, 0x0040, 0x8200, 0x0040, 0x8300, 14};  // OutWm at 408000-408300, End
+        for (unsigned i = 0; i < std::size(words); ++i) rt::poke16(list + 2 * i, words[i]);
+        punchout::ax::mail(c, 0xBABE0000u | uint32_t(std::size(words)));
+        punchout::ax::mail(c, list);
+    });
+    // DVD reads: a file read into memory, and the bytes past its end up to the drive's 32 (the next
+    // file's), from a disc of two files.
+    const fs::path disc = folder / "disc";
+    fs::create_directories(disc / "sys"), fs::create_directories(disc / "files");
+    {
+        std::vector<uint8_t> fst(3 * 12 + 12);
+        fst[0] = 1, put_be(fst, 8, 3);                                // the root: 3 entries
+        put_be(fst, 12, 0), put_be(fst, 16, 0x400 / 4), put_be(fst, 20, 8);   // a.bin at 0x400, 8 bytes
+        put_be(fst, 24, 6), put_be(fst, 28, 0x408 / 4), put_be(fst, 32, 64);  // b.bin at 0x408 (next on the disc)
+        std::memcpy(fst.data() + 36, "a.bin\0b.bin\0", 12);
+        std::ofstream(disc / "sys" / "fst.bin", std::ios::binary).write(reinterpret_cast<const char*>(fst.data()), std::streamsize(fst.size()));
+        std::string a(8, '\0'), b(64, '\0');
+        for (unsigned i = 0; i < 8; ++i) a[i] = char(0x10 + i);
+        for (unsigned i = 0; i < 64; ++i) b[i] = char(0x40 + i);
+        std::ofstream(disc / "files" / "a.bin", std::ios::binary) << a;
+        std::ofstream(disc / "files" / "b.bin", std::ios::binary) << b;
+    }
+    punchout::set_game_folder(disc);
+    const uint32_t file_info = kScratch + 0x200;
+    c.r[3] = 1, c.r[4] = file_info, native(punchout::dvd_replacements(), "DVDFastOpen")(c);
+    check(c.r[3] == 1, "  (the disc's first file opened)");
+    writer("a DVD read (DVDReadPrio)", 0x80409000u, [&] {
+        c.r[3] = file_info, c.r[4] = 0x80409000u, c.r[5] = 32, c.r[6] = 0, c.r[7] = 2;
+        native(punchout::dvd_replacements(), "DVDReadPrio")(c);
+        check(c.r[3] == 32 && *rt::guest_ptr(0x80409000u) == 0x10 && *rt::guest_ptr(0x80409008u) == 0x40, "  (the read gave the file and the next file's bytes)");
+    });
+    // NAND reads: a save read back into memory. 8 KB, more than the C library's buffer, which reads
+    // straight into the destination: into a protected page that failed in the kernel.
+    const uint32_t path = 0x8040F800u, info = 0x8040F900u, buffer = 0x8040C000u;
+    const auto nand = [&](const char* name, uint32_t a = 0, uint32_t b = 0, uint32_t c3 = 0) {
+        c.r[3] = a, c.r[4] = b, c.r[5] = c3;
+        native(punchout::nand_replacements(), name)(c);
+        return int32_t(c.r[3]);
+    };
+    std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "watch.dat");
+    for (uint32_t i = 0; i < 8192; ++i) rt::poke8(buffer + i, uint8_t(0x20 + i));
+    const bool saved = nand("NANDInit") == 0 && nand("NANDCreate", path) == 0 && nand("NANDOpen", path, info, 3) == 0 &&
+                       nand("NANDWrite", info, buffer, 8192) == 8192 && nand("NANDClose", info) == 0 && nand("NANDOpen", path, info, 1) == 0;
+    check(saved, "  (a save written for the NAND read)");
+    writer("a NAND read (NANDRead)", 0x8040A000u, [&] {
+        check(nand("NANDRead", info, 0x8040A000u, 8192) == 8192, "  (the NAND read gave the whole save)");
+    });
+    nand("NANDClose", info);
+    std::printf("watch: %llu writes to watched pages caught\n", static_cast<unsigned long long>(gx::texture_watch_faults()));
+    return 0;
+}
+
+}  // namespace watch
 
 // --render-dff: the frame replayed through the recorder, drawn, shown a pixel for a pixel (in the
 // middle of the 1280x720 read back) and written.
@@ -126,6 +406,19 @@ int render_dff(const char* path, const char* out, unsigned loops) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // --watch-test: saves (the NAND read's) in a folder of its own, set before anything asks for it.
+    const bool watch_test = argc >= 2 && std::strcmp(argv[1], "--watch-test") == 0;
+    std::filesystem::path watch_folder;
+    if (watch_test) {
+        watch_folder = std::filesystem::temp_directory_path() /
+                       ("punchout-watch-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(watch_folder / "save");
+#if defined(_WIN32)
+        _wputenv_s(L"PUNCHOUT_SAVE_DIR", (watch_folder / "save").c_str());
+#else
+        setenv("PUNCHOUT_SAVE_DIR", (watch_folder / "save").c_str(), 1);
+#endif
+    }
     rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
     punchout::init_hardware();
@@ -140,6 +433,15 @@ int main(int argc, char** argv) {
         std::_Exit(code);  // (the GPU thread is waiting, and exit's destructors would wait for it)
     }
     rt::Cpu c = rt::new_cpu();
+    if (watch_test) {
+        int code = watch::pages();
+        if (code == 0) code = watch::writers(c, watch_folder);
+        std::error_code ec;
+        std::filesystem::remove_all(watch_folder, ec);
+        if (code == 0) std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+        std::fflush(nullptr);
+        std::_Exit(code ? code : g_failures ? 1 : 0);
+    }
     rt::write16(c, kCpControl, 0x10);  // the command processor reads the CPU's FIFO
 
     // punchout_gpu_test --call-past-memory: a display list call whose end lies past 4 GB (a stream the
