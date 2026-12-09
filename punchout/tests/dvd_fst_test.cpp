@@ -1,5 +1,6 @@
 // Exercise the actual extracted-disc loader with synthetic FST bytes and no game files.
 #include "../src/dvd.cpp"
+#include <cstring>
 #include <fstream>
 #include <stdexcept>
 namespace fs = std::filesystem;
@@ -58,5 +59,27 @@ int main(int argc, char** argv) {
     data[48]='a'; data[50]='b'; data[52]='c'; check(data,true,"valid nested table and sibling");
     data = Bytes(4*12+6); data[0]=1; put(data,8,4); data[12]=1; put(data,20,3); data[24]=1; put(data,28,1); put(data,32,4);
     put(data,36,4); data[48]='a'; data[50]='b'; data[52]='c'; check(data,false,"child directory escapes parent");
+
+    // A read rounded up to the drive's 32 bytes past a file's end gets what follows it on the
+    // disc: the gap after a.dat's five bytes (zeros), then b.dat, 4-byte aligned after it.
+    data = Bytes(3*12 + 12); data[0] = 1; put(data,8,3);
+    put(data,16,0x10); put(data,20,5);                  // a.dat at 0x40, 5 bytes
+    put(data,24,6); put(data,28,0x12); put(data,32,8);  // b.dat at 0x48, 8 bytes
+    std::memcpy(data.data()+36, "a.dat\0b.dat", 11);
+    check(data,true,"two packed files");
+    fs::create_directories(folder/"files");
+    { std::ofstream file(folder/"files"/"a.dat",std::ios::binary); file.write("AAAAA",5); }
+    { std::ofstream file(folder/"files"/"b.dat",std::ios::binary); file.write("BBBBBBBB",8); }
+    qilin::rt::Cpu cpu;
+    constexpr uint32_t fi = 0x100, buffer = 0x200;
+    qilin::rt::poke32(fi + 0x30, 0x10);
+    std::memset(qilin::rt::guest_ptr(buffer), 0xEE, 32);
+    cpu.r[3] = fi, cpu.r[4] = buffer, cpu.r[5] = 32, cpu.r[6] = 0, cpu.r[7] = 2;
+    punchout::DVDReadPrio(cpu);
+    const std::string want_bytes = std::string("AAAAA") + std::string(3, '\0') + "BBBBBBBB" + std::string(16, '\0');
+    if (cpu.r[3] != 32 || std::memcmp(qilin::rt::guest_ptr(buffer), want_bytes.data(), 32) != 0) {
+        std::fprintf(stderr, "FAIL a read past a file's end: not the next file's bytes\n");
+        ++failures;
+    }
     return failures ? 1 : 0;
 }

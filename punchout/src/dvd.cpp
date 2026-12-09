@@ -143,6 +143,25 @@ int32_t path_to_entry(std::string_view path) {
     return static_cast<int32_t>(dir);
 }
 
+// Disc bytes [at, at + count) after a file's end, into out: the next files' bytes where they lie
+// (the disc packs files 4 bytes apart, so a read rounded up to the drive's 32 bytes reaches into
+// the next one), zeros between them. A file that can't be read leaves its part zero.
+void read_following(uint64_t at, uint8_t* out, uint32_t count) {
+    std::memset(out, 0, count);
+    auto it = g_by_start.upper_bound(static_cast<uint32_t>(at >> 2));
+    if (it != g_by_start.begin()) --it;
+    for (; it != g_by_start.end() && (uint64_t{it->first} << 2) < at + count; ++it) {
+        const Entry& f = g_fst[it->second];
+        const uint64_t lo = std::max(at, uint64_t{f.start} << 2), hi = std::min(at + count, (uint64_t{f.start} << 2) + f.size);
+        if (lo >= hi) continue;
+        if (FILE* h = rt::open_file(game_folder() / "files" / f.path, "rb")) {
+            if (rt::seek_file(h, static_cast<int64_t>(lo - (uint64_t{f.start} << 2)), SEEK_SET))
+                if (std::fread(out + (lo - at), 1, static_cast<size_t>(hi - lo), h) != hi - lo) std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
+            std::fclose(h);
+        }
+    }
+}
+
 // Read from the file whose FST start is `start`: what the drive would return.
 int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32_t offset) {
     const auto it = g_by_start.find(start);
@@ -158,12 +177,18 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
             why = "it can't be opened";
             return false;
         }
-        std::memset(rt::guest_ptr(addr), 0, length);  // reads past the end of the file, up to the 32-byte unit, give zeros
+        std::memset(rt::guest_ptr(addr), 0, length);
         const bool sought = rt::seek_file(f, offset, SEEK_SET);
         const size_t got = sought ? std::fread(rt::guest_ptr(addr), 1, length, f) : 0;
         std::fclose(f);
         why = "a short read";
-        return sought && !(got < length && offset + got < e.size);
+        if (!sought || (got < length && offset + got < e.size)) return false;
+        // Past the end of the file, up to the 32-byte unit: what follows it on the disc.
+        if (uint64_t{offset} + length > e.size) {
+            const uint32_t from = std::max(offset, e.size);
+            read_following((uint64_t{e.start} << 2) + from, rt::guest_ptr(addr + (from - offset)), offset + length - from);
+        }
+        return true;
     };
     const char* why = "";
     bool ok = read(why);
