@@ -548,6 +548,12 @@ void Menu::controls_page() {
             if (ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
         ImGui::EndCombo();
     }
+    int latency = int(s_.sound_latency_ms);
+    if (ImGui::SliderInt("Sound latency (from the next start)", &latency, int(host::AudioOut::kLeastLatencyMs), int(host::AudioOut::kMostLatencyMs),
+                         "%d ms", ImGuiSliderFlags_AlwaysClamp))
+        s_.sound_latency_ms = unsigned(latency);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Sound queued ahead of the device: less is closer to the picture; too little for the PC, gaps (the log says).");
     ImGui::Checkbox("Rumble", &s_.rumble);
     ImGui::SameLine();
     ImGui::Checkbox("Wii Remote speaker", &s_.speaker);

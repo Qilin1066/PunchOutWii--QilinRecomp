@@ -130,14 +130,15 @@ private:
 
 class AudioOut {
 public:
-    // Queued sound aimed for, the latency it adds: 40 ms, or more where the device takes its
-    // sound in pieces too large for that (twice a piece and 10 ms). The cap is twice the target.
-    static constexpr double kTargetMs = 40.0;
+    // The sound queued ahead of the device, the latency it adds (settings: sound_latency): 40 ms
+    // unless asked otherwise, never under what the device can be kept fed with (audio_limits).
+    // (Billy Hatcher's [sound] latency.)
+    static constexpr unsigned kDefaultLatencyMs = 40, kLeastLatencyMs = 10, kMostLatencyMs = 200;
 
     // Playback outages are reported and retried; the game keeps running. `device`: a playback
     // device by its name (Billy Hatcher's [sound] device); empty, one that isn't connected or
     // one that won't open: the system's default, which SDL follows when the system's changes.
-    explicit AudioOut(std::string device = {});
+    explicit AudioOut(std::string device = {}, unsigned latency_ms = kDefaultLatencyMs);
     // The playback devices' names, for the settings.
     static std::vector<std::string> playback_devices();
     ~AudioOut();
@@ -156,6 +157,10 @@ public:
     void stop_device_for_test();
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
+    // The device's own buffer, played after the queue: a period, the sound it takes at a time (0: not known).
+    double device_period_ms() const { const std::lock_guard lock(device_mutex_); return device_period_ms_; }
+    // Asked for below what the device can be kept fed with: raised to target_ms() (for the log).
+    bool latency_raised() const { const std::lock_guard lock(device_mutex_); return target_ms_ > double(latency_ms_); }
 
     // Since the last call (any thread): how much was queued on average and at
     // most, the playback speed, how often the queue ran dry, and how often and
@@ -176,6 +181,7 @@ private:
     void mark_failed(const char* reason);
     mutable std::mutex device_mutex_;  // pointer/lifecycle, then SDL stream lock
     std::string device_;                // asked for by name (empty: the default)
+    unsigned latency_ms_ = kDefaultLatencyMs;  // asked for (kLeastLatencyMs to kMostLatencyMs)
     bool device_failed_ = false;        // ... and it wouldn't open: the default from then on
     bool audio_initialized_ = false, warned_ = false, paused_ = false;
     std::chrono::steady_clock::time_point retry_at_{};
@@ -189,8 +195,8 @@ private:
 
     SDL_AudioStream* stream_ = nullptr;
     unsigned rate_ = 0;
-    double target_ms_ = kTargetMs, device_period_ms_ = 0;
-    double smoothed_ms_ = kTargetMs, ratio_ = 1.0;  // the pushing thread's own
+    double target_ms_ = kDefaultLatencyMs, cap_ms_ = 2.0 * kDefaultLatencyMs, device_period_ms_ = 0;
+    double smoothed_ms_ = kDefaultLatencyMs, ratio_ = 1.0;  // the pushing thread's own
     // SDL stream lock protects the queue, format and resampler state, including callbacks.
     float gain_ = 1.0f;
     AudioQueue queue_{0, 0};
@@ -200,6 +206,20 @@ private:
     std::atomic<uint64_t> sum_us_{0}, dropped_us_{0};
     std::atomic<uint32_t> max_us_{0}, pushes_{0}, empty_{0}, dropped_{0}, ratio_ppm_{1000000}, callbacks_{0};
 };
+
+// The queue's target and cap for the latency asked for and the device's period
+// (0: not known). The device takes a period at a time, and the game's sound
+// comes 5 ms at a time with the game thread's jitter on top, so the target is
+// at least twice a period and 10 ms: less, and the queue runs dry before each
+// read. The cap leaves room for a burst: twice the target, at least 20 ms over.
+// (Billy Hatcher's.)
+struct AudioLimits {
+    double target_ms, cap_ms;
+};
+inline AudioLimits audio_limits(double latency_ms, double period_ms) {
+    const double target = std::max(latency_ms, 2.0 * period_ms + 10.0);
+    return {target, std::max(2.0 * target, target + 20.0)};
+}
 
 // The playback speed for a queue of `smoothed_ms` against `target_ms`: up to
 // 0.5% faster when over, slower when under; 0.4% per target's worth of error,

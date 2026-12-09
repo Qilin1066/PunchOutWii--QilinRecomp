@@ -1,7 +1,9 @@
 // Actual SDL callbacks run concurrently with producers; ctest bounds hangs.
 #include "qilin/host/audio.hpp"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <thread>
@@ -87,5 +89,57 @@ int main() {
         out.push(nullptr, 0, 0);
     }
     std::puts("outage recovery, subsystem ownership, concurrent callbacks, formats, volume, a device by name and shutdown: passed");
+    // The queue's limits for a latency and a device's period (sound_latency, Billy Hatcher's [sound] latency).
+    {
+        using qilin::host::audio_limits;
+        const auto a = audio_limits(40, 10), b = audio_limits(10, 2.7), c = audio_limits(15, 0), d = audio_limits(40, 21.3);
+        if (a.target_ms != 40 || a.cap_ms != 80 || std::fabs(b.target_ms - 15.4) > 1e-9 || c.target_ms != 15 || c.cap_ms != 35 ||
+            std::fabs(d.target_ms - 52.6) > 1e-9) {
+            std::printf("FAIL audio_limits: %f/%f %f %f/%f %f\n", a.target_ms, a.cap_ms, b.target_ms, c.target_ms, c.cap_ms, d.target_ms);
+            return 1;
+        }
+    }
+    // The latency setting: what is queued at each push, with the game's cadence (5 ms of sound every
+    // 5 ms), over 2 s once settled. (Without the environment's period, set for the tests above: a
+    // latency under the default asks for its own.)
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
+    for (const unsigned latency : {AudioOut::kDefaultLatencyMs, 30u, 20u, 16u, AudioOut::kLeastLatencyMs}) {
+        AudioOut out({}, latency);
+        std::atomic<bool> stop{false};
+        std::thread producer([&] {
+            std::vector<int16_t> samples(160 * 2, 0);
+            uint64_t next = SDL_GetTicksNS();
+            while (!stop.load()) {
+                out.push(samples.data(), 160, 32000);
+                next += 5'000'000;
+                // (SDL_DelayPrecise: to the tenth of a millisecond; a plain sleep on Windows can come 15 ms late.)
+                if (const uint64_t now = SDL_GetTicksNS(); next > now) SDL_DelayPrecise(next - now);
+            }
+        });
+        SDL_Delay(1000);
+        out.take_stats();
+        SDL_Delay(2000);
+        const auto s = out.take_stats();
+        stop.store(true);
+        producer.join();
+        std::printf("latency %u: aiming for %.1f ms, %.1f ms queued on average, %.1f at most, a %.1f ms device period; "
+                    "ran dry %u times, dropped %u times, played at %.4fx\n",
+                    latency, out.target_ms(), s.average_ms, s.max_ms, out.device_period_ms(), s.empty, s.dropped, s.ratio);
+        // (The dummy device sleeps whole milliseconds a period, at 44.1 kHz: a period under 10 ms isn't
+        // a whole number of them, and it plays up to 25% fast, running dry whatever is queued. The
+        // queue is only held to account where the device keeps time.)
+        const bool keeps_time = out.device_period_ms() >= 10.0;
+        if (s.pushes < 300 || s.callbacks == 0 || out.target_ms() < double(latency) ||
+            (keeps_time && std::fabs(s.average_ms - out.target_ms()) > out.target_ms() * 0.5)) {
+            std::printf("FAIL latency %u: %u pushes, %u callbacks, %.1f ms queued against %.1f\n", latency, s.pushes, s.callbacks,
+                        s.average_ms, out.target_ms());
+            return 1;
+        }
+        if (latency < AudioOut::kDefaultLatencyMs && out.device_period_ms() > std::clamp((double(latency) - 10.0) / 2.0, 2.0, 10.0) + 0.5) {
+            std::printf("FAIL latency %u: the device wasn't asked for a shorter period (%.1f ms)\n", latency, out.device_period_ms());
+            return 1;
+        }
+    }
+    std::puts("the latency setting: passed");
     return 0;
 }

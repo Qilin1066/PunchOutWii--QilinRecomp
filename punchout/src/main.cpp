@@ -317,8 +317,11 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
         g_vbl.slack_sum = 0, g_vbl.slack_count = 0, g_vbl.late = 0;
     }
     if (audio && sound_pushes) {
-        rt::log("  sound: %.1f ms queued on average (aiming for %.0f), %.1f at most, played at %.4fx; ran dry %u times, dropped %.0f ms in %u times",
-                sound_sum / double(sound_pushes), audio->target_ms(), sound.max_ms, sound.ratio, sound.empty, sound.dropped_ms, sound.dropped);
+        const double queued = sound_sum / double(sound_pushes), period = audio->device_period_ms();
+        rt::log("  sound: %.1f ms queued on average (aiming for %.0f), %.1f at most, then the device's %.1f ms: about %.0f ms behind the game; "
+                "played at %.4fx; ran dry %u times, dropped %.0f ms in %u times%s",
+                queued, audio->target_ms(), sound.max_ms, period, queued + period, sound.ratio, sound.empty, sound.dropped_ms, sound.dropped,
+                sound.empty ? " (ran dry: a gap heard each time; a larger sound_latency avoids them)" : "");
         sound = {}, sound_sum = 0, sound_pushes = 0;
     }
 }
@@ -639,7 +642,9 @@ int main(int argc, char** argv) {
     if ((!headless && !offscreen) || std::getenv("PUNCHOUT_AUDIO")) {
         // (With no window nothing reads SDL's events, so SDL mustn't turn Ctrl+C or a kill into one.)
         if (headless) SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-        audio = std::make_unique<qilin::host::AudioOut>(settings.sound_device);
+        audio = std::make_unique<qilin::host::AudioOut>(settings.sound_device, settings.sound_latency_ms);
+        rt::log("sound: %.0f ms queued ahead of a %.1f ms device period%s", audio->target_ms(), audio->device_period_ms(),
+                audio->latency_raised() ? " (the latency asked for is less than this device can be kept fed with: raised)" : "");
         punchout::set_audio_sink([](const int16_t* lr, size_t frames, unsigned rate, void* out) {
             static_cast<qilin::host::AudioOut*>(out)->push(lr, frames, rate);
         }, audio.get());
