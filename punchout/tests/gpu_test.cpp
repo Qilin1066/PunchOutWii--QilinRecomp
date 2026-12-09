@@ -10,6 +10,12 @@
 // this way, and in Wii Sports Resort the decoder read a half-built list and lost its place.
 //
 // punchout_gpu_test --call-past-memory: a call whose end lies past 4 GB stops naming it.
+//
+// punchout_gpu_test --bench-dff <file.dff> [times]: punchout --bench-record without the game (the
+// recorder's cost on a captured frame; PUNCHOUT_PROFILE=<file> samples it as in the game).
+// punchout_gpu_test --render-dff <file.dff> <out.ppm> [loops]: punchout --render-dff without the game
+// (main.cpp's steps), for checking that a recorder change leaves the pictures as they were.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -24,8 +30,11 @@
 #include "gx.hpp"
 #include "hw.hpp"
 #include "os.hpp"
+#include "profile.hpp"
 #include "recorder.hpp"
+#include "renderer.hpp"
 #include "video.hpp"
+#include "qilin/host/display.hpp"
 #include "qilin/rt/cpu.hpp"
 #include "qilin/rt/system.hpp"
 
@@ -73,6 +82,47 @@ void write_list(uint32_t at, unsigned count) {
     std::memcpy(rt::guest_ptr(at), list, sizeof list);
 }
 
+// --render-dff: the frame replayed through the recorder, drawn, shown a pixel for a pixel (in the
+// middle of the 1280x720 read back) and written.
+int render_dff(const char* path, const char* out, unsigned loops) {
+    qilin::host::Display::Options o;
+    o.title = "punchout_gpu_test";
+    o.headless = true;
+    o.picture.scaling = qilin::host::Scaling::integer;
+    o.picture.smooth = false;
+    qilin::host::Display display(o);
+    unsigned scale = 1;
+    if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
+    punchout::Renderer renderer(display.gpu(), scale, 1);
+    renderer.set_true_color(std::getenv("PUNCHOUT_TRUE_COLOR") != nullptr);
+    uint32_t shown_w = 0, shown_h = 0;
+    punchout::replay_dff(path, loops, [&](punchout::gx::Frame& f) {
+        f.captured = true;
+        renderer.render(f);
+        for (const auto& copy : f.copies)
+            if (const qilin::host::Image* x = copy.to_xfb ? renderer.xfb(copy.dest) : nullptr) {
+                shown_w = x->width / scale, shown_h = x->height / scale;
+                display.present_image(x->image, x->view, x->width, x->height, float(shown_w) / float(shown_h), shown_h);
+            }
+    });
+    if (!shown_w || shown_w > 1280 || shown_h > 720) {
+        std::printf("FAIL --render-dff: %s has no picture that fits\n", path);
+        return 1;
+    }
+    const std::vector<uint8_t> px = display.read_back();
+    FILE* fp = std::fopen(out, "wb");
+    if (!fp) {
+        std::printf("FAIL --render-dff: %s can't be written\n", out);
+        return 1;
+    }
+    std::fprintf(fp, "P6\n%u %u\n255\n", shown_w, shown_h);
+    const uint32_t x0 = (1280 - shown_w) / 2, y0 = (720 - shown_h) / 2;
+    for (uint32_t y = 0; y < shown_h; ++y)
+        for (uint32_t x = 0; x < shown_w; ++x) std::fwrite(&px[(size_t(y0 + y) * 1280 + x0 + x) * 4], 1, 3, fp);
+    std::fclose(fp);
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -80,6 +130,15 @@ int main(int argc, char** argv) {
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
     punchout::init_hardware();
     punchout::gx::set_rendering(true);  // frames are queued for a renderer, two at most
+    if (argc >= 3 && (std::strcmp(argv[1], "--bench-dff") == 0 || std::strcmp(argv[1], "--render-dff") == 0)) {
+        punchout::start_profiler();  // (PUNCHOUT_PROFILE)
+        const int code = std::strcmp(argv[1], "--bench-dff") == 0
+                             ? punchout::bench_recording(argv[2], argc >= 4 ? unsigned(std::max(1, std::atoi(argv[3]))) : 200)
+                         : argc >= 4 ? render_dff(argv[2], argv[3], argc >= 5 ? unsigned(std::max(1, std::atoi(argv[4]))) : 1)
+                                     : 2;
+        std::fflush(nullptr);
+        std::_Exit(code);  // (the GPU thread is waiting, and exit's destructors would wait for it)
+    }
     rt::Cpu c = rt::new_cpu();
     rt::write16(c, kCpControl, 0x10);  // the command processor reads the CPU's FIFO
 
