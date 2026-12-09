@@ -723,6 +723,28 @@ if(QILIN_HOST AND NOT QILIN_GAME_DOL AND NOT QILIN_PLAYER_KIT)
     endif()
 endif()
 
+# The GPU's front end (gpu.cpp) on its own thread, fed GX's commands and registers: no game, no
+# window. The runtime as a library, so the test's main and stand-in tables take main.cpp's place.
+if(QILIN_HOST AND NOT QILIN_IOS)
+    add_library(punchout_gpu_test_runtime STATIC ${punchout_runtime_sources})
+    target_include_directories(punchout_gpu_test_runtime PUBLIC punchout/src)
+    target_link_libraries(punchout_gpu_test_runtime PUBLIC qilin_rt qilin_dol qilin_host qilin_imgui SDL3::SDL3-static PRIVATE qilin_warnings)
+    target_compile_definitions(punchout_gpu_test_runtime PRIVATE PUNCHOUT_VERSION="${PROJECT_VERSION}")
+    if(WIN32)
+        target_link_libraries(punchout_gpu_test_runtime PUBLIC winmm)
+    endif()
+    if(NOT MSVC)
+        set_source_files_properties(punchout/src/renderer.cpp punchout/src/menu.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+    endif()
+    add_executable(punchout_gpu_test punchout/tests/gpu_test.cpp)
+    target_link_libraries(punchout_gpu_test PRIVATE punchout_gpu_test_runtime qilin_warnings)
+    add_test(NAME punchout_gpu_test COMMAND punchout_gpu_test)
+    add_test(NAME punchout_gpu_test_call_past_memory COMMAND punchout_gpu_test --call-past-memory)
+    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 30)
+    set_tests_properties(punchout_gpu_test_call_past_memory PROPERTIES TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "GX display list at 10000000 \\(1879048192 bytes\\) is outside MEM1 and MEM2")
+endif()
+
 add_executable(punchout_save_history_test punchout/tests/save_history_test.cpp punchout/src/save_history.cpp)
 target_include_directories(punchout_save_history_test PRIVATE punchout/src)
 target_link_libraries(punchout_save_history_test PRIVATE qilin_rt qilin_warnings)

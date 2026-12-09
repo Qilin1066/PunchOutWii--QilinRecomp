@@ -75,6 +75,7 @@ bool g_dff_recording = false;  // PUNCHOUT_DFF is recording a frame
 std::atomic<uint32_t> g_gp_fifo_base{0}, g_gp_fifo_end{0};  // the CPU's FIFO while linked to the GPU (for PUNCHOUT_DFF)
 uint32_t g_primitive_serial = 0;  // every primitive decoded
 uint32_t g_dl_address = 0;        // the display list being decoded (physical), or 0
+uint32_t g_dl_size = 0;           // and its size
 size_t g_dl_call_at = 0;          // PUNCHOUT_DFF: where in the commands the call to it is
 
 std::vector<uint8_t> g_fifo;  // bytes written to the pipe, not yet a whole command
@@ -96,6 +97,8 @@ constexpr size_t kTagRing = 1u << 14;
 MatrixTag g_tag_ring[kTagRing];
 std::atomic<uint64_t> g_tags_written{0}, g_tags_read{0};
 std::atomic<uint64_t> g_forwarded{0};  // bytes sent on to the decoder (the guest's side; whole bursts)
+// Bytes handed to the GPU thread (the guest's side), and decoded by it: equal when it has caught up.
+std::atomic<uint64_t> g_handed_over{0}, g_decoded{0};
 uint64_t g_stream_base = 0;           // the stream offset of g_fifo's first byte (the decoder's side)
 
 // What the guest is drawing under (gx.hpp's kContext...): set by a wrapper on the game's drawing
@@ -274,7 +277,7 @@ void call_display_list(Cpu& c, uint32_t address, uint32_t size) {
         rt::fatal(reported(c), "GX display list at %08X (%u bytes) is outside MEM1 and MEM2", address, size);
     ++g_stats.display_lists;
     size_t used = 0;
-    g_dl_address = va & 0x1FFFFFFFu;
+    g_dl_address = va & 0x1FFFFFFFu, g_dl_size = size;
     decode(c, rt::guest_ptr(va), size, used, true);
     g_dl_address = 0;
 }
@@ -294,7 +297,40 @@ struct CpWrite {
 CpWrite g_cp_writes[8] = {};
 unsigned g_cp_write_count = 0;
 
+// For bad_command: where a display list's commands, as its memory holds them now, take a walk
+// from its start that doesn't stop before `stop` (with the vertex formats the list sets itself).
+// Past `stop` means the decoder read other bytes than these: the list was rewritten after the call.
+size_t walk_display_list(const uint8_t* d, size_t size, size_t stop) {
+    const auto cpmem = g_cpmem;
+    size_t at = 0;
+    while (at < size && at < stop) {
+        const uint8_t op = d[at];
+        if (op == 0x00 || op == 0x44 || op == 0x48) {
+            at += 1;
+        } else if (op == 0x08) {
+            if (at + 6 <= size) g_cpmem[d[at + 1]] = uint32_t{d[at + 2]} << 24 | uint32_t{d[at + 3]} << 16 | uint32_t{d[at + 4]} << 8 | d[at + 5];
+            at += 6;
+        } else if (op == 0x10) {
+            at += at + 3 <= size ? 5 + 4 * ((d[at + 2] & 0xFu) + 1) : 5;
+        } else if (op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38 || op == 0x61) {
+            at += 5;
+        } else if (op >= 0x80 && op <= 0xBF && at + 3 <= size) {
+            at += 3 + size_t{static_cast<uint32_t>(d[at + 1] << 8 | d[at + 2])} * vertex_size(op & 7);
+        } else {
+            break;
+        }
+    }
+    g_cpmem = cpmem;
+    return at;
+}
+
 [[noreturn]] void bad_command(Cpu& c, const uint8_t* base, size_t used, size_t left, bool in_display_list) {
+    char where[256] = {};
+    if (in_display_list) {
+        const size_t walked = walk_display_list(base, g_dl_size, used);
+        std::snprintf(where, sizeof where, "at offset %zu of the display list at %08X (%u bytes; as its memory is now, its commands %s) ",
+                      used, g_dl_address, g_dl_size, walked > used ? "pass this place: it was rewritten after the call to it" : "stop here too");
+    }
     const uint8_t* at = base + used;
     char before[3 * 48 + 1] = {}, bytes[3 * 16 + 1] = {};
     const size_t back = used < 48 ? used : 48;
@@ -309,7 +345,7 @@ unsigned g_cp_write_count = 0;
     rt::fatal(reported(c),
               "GX command stream: unknown command %02X %s(before: %s| from it: %s); the decoder has lost its place. "
               "The last primitive: %02X, %u vertices of %u bytes (VCD %08X %08X, VAT %08X %08X %08X); the last CP writes: %s",
-              at[0], in_display_list ? "in a display list " : "", before, bytes, l.op, l.count, l.size, l.vcd_lo, l.vcd_hi,
+              at[0], where, before, bytes, l.op, l.count, l.size, l.vcd_lo, l.vcd_hi,
               l.vat[0], l.vat[1], l.vat[2], cp);
 }
 
@@ -725,6 +761,7 @@ std::mutex& g_gpu_lock = *new std::mutex;
 std::condition_variable& g_gpu_cv = *new std::condition_variable;
 std::atomic<uint64_t> g_fifo_wait_ns{0};
 std::vector<uint8_t> g_incoming;  // bursts not yet decoded
+std::atomic<uint64_t> g_catch_up_ns{0};  // the guest's time waiting in catch_up_gpu, in all
 // The guest's CPU the bursts come from, which the GPU thread passes on without reading it (reported).
 std::atomic<Cpu*> g_guest_cpu{nullptr};
 std::mutex g_stats_lock;
@@ -810,6 +847,7 @@ void hand_over() {
     }
     const bool was_empty = g_incoming.empty();
     g_incoming.insert(g_incoming.end(), g_outgoing, g_outgoing + g_outgoing_size);
+    g_handed_over.store(g_handed_over.load(std::memory_order_relaxed) + g_outgoing_size, std::memory_order_relaxed);
     g_outgoing_size = 0;
     if (was_empty) g_gpu_cv.notify_all();
 }
@@ -848,8 +886,35 @@ void gpu_thread() {
         }
         g_gpu_cv.notify_all();  // room again
         consume(*c, batch.data(), batch.size());
+        {
+            std::lock_guard l(g_gpu_lock);
+            g_decoded.store(g_decoded.load(std::memory_order_relaxed) + batch.size(), std::memory_order_release);
+        }
+        g_gpu_cv.notify_all();  // for catch_up_gpu
         batch.clear();
     }
+}
+
+// See gpu.hpp. The GPU thread trails the guest by up to kMaxIncoming bytes of commands, and
+// reads a display list when it reaches the call to it. A game may build a display list in
+// memory a list it has just called still occupies, without waiting for the GPU: on the console
+// the GPU has long read the old one by the time the CPU writes the new one, but the GPU thread
+// can be a whole frame's commands behind (waiting for the renderer to take a frame). RFL, which
+// this game links, does it as Miis are made again (each one's shapes built as display lists,
+// into the memory the last one's were in): in Wii Sports Resort the decoder read the new list
+// half written and lost its place. So when the guest starts a list (GXBeginDisplayList unlinks the
+// command processor from the CPU's FIFO), the GPU thread first decodes everything it has.
+void catch_up_gpu_now() {
+    if (!g_gpu_threaded) return;  // decoded as it was sent
+    hand_over();
+    if (g_decoded.load(std::memory_order_acquire) == g_handed_over.load(std::memory_order_relaxed)) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        std::unique_lock l(g_gpu_lock);
+        g_gpu_cv.wait(l, [] { return g_decoded.load(std::memory_order_relaxed) == g_handed_over.load(std::memory_order_relaxed); });
+    }
+    g_catch_up_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                            std::memory_order_relaxed);
 }
 
 uint32_t read_reg(Cpu& c, uint32_t a, unsigned size) {
@@ -878,7 +943,9 @@ void write_reg(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
     if ((a & ~31u) == 0xCC008000u) return pipe_write(c, v, size);  // the gather block: any address in it
     const uint32_t off = a & 0xFFFF;
     if (a >= 0xCC000000u && a < 0xCC000080u && size == 2) {
+        const bool was_linked = linked();
         g_cp[(off & 0x7F) / 2] = static_cast<uint16_t>(v);
+        if (was_linked && !linked()) catch_up_gpu_now();  // a display list is begun
         return;
     }
     if (a >= 0xCC001000u && a < 0xCC001080u && size == 2) {
@@ -939,7 +1006,8 @@ void init_gpu() {
     add_timer_source(poll_pe, pe_deadline);
     if (g_gpu_threaded) std::thread(gpu_thread).detach();  // runs until the process exits
 }
-uint64_t fifo_wait_ns() { return g_fifo_wait_ns.load(std::memory_order_relaxed); }
+uint64_t fifo_wait_ns() { return g_fifo_wait_ns.load(std::memory_order_relaxed) + g_catch_up_ns.load(std::memory_order_relaxed); }
+void catch_up_gpu() { catch_up_gpu_now(); }
 
 void load_position_matrix(Cpu& c, uint32_t matrix, uint32_t xf_address, uint32_t tag, const float view[12], uint32_t id) {
     // Where the command will start in the decoder's stream: the bursts sent on so far and the
