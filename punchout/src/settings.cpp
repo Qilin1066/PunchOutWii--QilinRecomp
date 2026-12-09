@@ -749,7 +749,11 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     if (!text.empty()) {
         std::error_code ec;
         std::filesystem::rename(old, folder / "settings.ini.old", ec);
-        qilin::rt::log("settings: moved %s into %s (the old file is settings.ini.old)", qilin::utf8_path(old).c_str(), qilin::utf8_path(file).c_str());
+        if (ec)
+            qilin::rt::log("settings: carried %s over into %s (the old file stays where it is: %s)", qilin::utf8_path(old).c_str(),
+                           qilin::utf8_path(file).c_str(), ec.message().c_str());
+        else
+            qilin::rt::log("settings: moved %s into %s (the old file is settings.ini.old)", qilin::utf8_path(old).c_str(), qilin::utf8_path(file).c_str());
     } else {
         qilin::rt::log("settings: wrote the defaults to %s", qilin::utf8_path(file).c_str());
     }
