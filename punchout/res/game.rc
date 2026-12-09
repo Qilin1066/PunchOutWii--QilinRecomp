@@ -1,0 +1,7 @@
+// The game's resources where a MinGW linker makes it: the launcher's icon
+// (tools/player-kit/game_icon.rc's) and the application manifest (MSVC's linker
+// embeds punchout.manifest itself). The player kit's kit\lib\icon.o, linked into
+// the game on the player's PC (build-flags.txt's libs).
+// 1: CREATEPROCESS_MANIFEST_RESOURCE_ID; 24: RT_MANIFEST.
+1 ICON "../../tools/player-kit/launcher/launcher.ico"
+1 24 "punchout.manifest"
