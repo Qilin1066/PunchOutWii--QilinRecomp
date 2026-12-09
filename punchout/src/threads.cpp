@@ -336,11 +336,19 @@ void poll_alarms() {
     std::ranges::sort(due, [](const Due& x, const Due& y) { return x.fire != y.fire ? x.fire < y.fire : x.order < y.order; });
     for (Due& d : due) post_interrupt(std::move(d.work));
 }
-uint64_t alarm_deadline() {
+// A periodic alarm that comes more often than the retrace feeds a stream rather than marking a
+// moment (nw4r's remote speakers: a block of their sound every 6.7 ms, into a queue of 7 to
+// 27 ms, speaker.hpp): with every thread blocked it may come as late as the OS's timer slack
+// (os.hpp, add_timer_source), which spares the yielding before each, 150 a second. The others,
+// and the threads sleeping until a time, are met on time; so is one of these due within 2 ms
+// before a retrace or one of those (next_timer_deadline).
+bool streaming(const Alarm& al) { return al.period != 0 && al.period < kTimerHz / 60; }
+uint64_t alarm_deadline(bool stream) {
     uint64_t t = UINT64_MAX;
     for (const auto& [a, al] : g_alarms)
-        if (al.handler && !al.posted) t = std::min(t, al.fire);
-    for (const auto& s : g_sleepers) t = std::min(t, s.at);
+        if (al.handler && !al.posted && streaming(al) == stream) t = std::min(t, al.fire);
+    if (!stream)
+        for (const auto& s : g_sleepers) t = std::min(t, s.at);
     return t;
 }
 
@@ -777,7 +785,8 @@ void init_threads(Cpu& main_cpu) {
     rt::poke32(kActiveTail, t);
     store(th.get());
     g_threads[t] = std::move(th);
-    add_timer_source(poll_alarms, alarm_deadline, true);  // (a thread sleeping until then)
+    add_timer_source(poll_alarms, [] { return alarm_deadline(false); }, true);  // (a thread sleeping until then)
+    add_timer_source([] {}, [] { return alarm_deadline(true); });              // (polled with the others)
 }
 
 void wake_all(Cpu& c, uint32_t queue) {
