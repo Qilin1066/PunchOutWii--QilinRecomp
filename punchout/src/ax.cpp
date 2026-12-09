@@ -122,6 +122,18 @@ std::array<Run, 3> runs(Layout l, size_t& count) {
     }
     return {};
 }
+// Each halfword's two bytes swapped (big-endian memory to the host's words, and back), four at a
+// time: a byte at a time, the blocks' reading and writing were half of the mixer's time.
+void swap_halves(u16* w, size_t n) {
+    size_t k = 0;
+    for (; k + 4 <= n; k += 4) {
+        uint64_t x;
+        std::memcpy(&x, w + k, sizeof x);
+        x = ((x & 0x00FF00FF00FF00FFull) << 8) | ((x >> 8) & 0x00FF00FF00FF00FFull);
+        std::memcpy(w + k, &x, sizeof x);
+    }
+    for (; k < n; ++k) w[k] = u16((w[k] >> 8) | (w[k] << 8));
+}
 void read_pb(Cpu& c, uint32_t a, PB& pb) {
     u16 w[kPbWords] = {};
     size_t n = 0;
@@ -129,23 +141,28 @@ void read_pb(Cpu& c, uint32_t a, PB& pb) {
     size_t guest = 0;
     for (size_t i = 0; i < n; ++i) guest += r[i].end - r[i].begin;
     const uint8_t* p = dsp::physical(&c, a, uint32_t(guest * 2));
-    for (size_t i = 0, g = 0; i < n; ++i)
-        for (size_t k = r[i].begin; k < r[i].end; ++k, ++g) w[k] = u16((p[2 * g] << 8) | p[2 * g + 1]);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t words = r[i].end - r[i].begin;
+        std::memcpy(&w[r[i].begin], p, words * 2);
+        swap_halves(&w[r[i].begin], words);
+        p += words * 2;
+    }
     std::memcpy(&pb, w, sizeof pb);
 }
 void write_pb(Cpu& c, uint32_t a, const PB& pb) {
     u16 w[kPbWords];
     std::memcpy(w, &pb, sizeof pb);
+    swap_halves(w, kPbWords);
     size_t n = 0;
     const auto r = runs(g_version->layout, n);
     size_t guest = 0;
     for (size_t i = 0; i < n; ++i) guest += r[i].end - r[i].begin;
     uint8_t* p = dsp::physical(&c, a, uint32_t(guest * 2));
-    for (size_t i = 0, g = 0; i < n; ++i)
-        for (size_t k = r[i].begin; k < r[i].end; ++k, ++g) {
-            p[2 * g] = uint8_t(w[k] >> 8);
-            p[2 * g + 1] = uint8_t(w[k]);
-        }
+    for (size_t i = 0; i < n; ++i) {
+        const size_t words = r[i].end - r[i].begin;
+        std::memcpy(p, &w[r[i].begin], words * 2);
+        p += words * 2;
+    }
 }
 
 uint32_t hilo(u16 hi, u16 lo) { return (uint32_t(hi) << 16) | lo; }
@@ -445,6 +462,19 @@ void process_voice(Cpu& c, PB& pb, const BusPtrs& out, unsigned count) {
 void process_list(Cpu& c, uint32_t a) {
     PB pb;
     while (a) {
+        // A voice that isn't playing (most of the 96, most of the time) mixes nothing, and its block
+        // would go back as it came: only its link to the next is read. (Not with the older versions'
+        // timed updates, which change a block whether or not it plays.) The words read are the first
+        // run's, the same place in every layout.
+        static_assert(offsetof(PB, running) / 2 < kUpdatesBegin);
+        if (!g_version->old_commands) {
+            const uint8_t* p = dsp::physical(&c, a, uint32_t(offsetof(PB, running) + 2));
+            const auto word = [p](size_t i) { return u16((p[2 * i] << 8) | p[2 * i + 1]); };
+            if (word(offsetof(PB, running) / 2) != 1) {
+                a = hilo(word(offsetof(PB, next_hi) / 2), word(offsetof(PB, next_lo) / 2));
+                continue;
+            }
+        }
         read_pb(c, a, pb);
         BusPtrs out = bus_ptrs();
         if (g_version->old_commands && (pb.updates.count[0] | pb.updates.count[1] | pb.updates.count[2])) {
