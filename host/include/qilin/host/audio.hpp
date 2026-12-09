@@ -155,6 +155,9 @@ public:
     void set_paused(bool paused);
     // Tests: the device stops asking for sound, as an unplugged one does (the object isn't told).
     void stop_device_for_test();
+    // Tests: the queue's limits set for a device that takes `period_ms` at a time, as after SDL moved
+    // the stream to another device (push reads the device's own period again within half a second).
+    void set_device_period_for_test(double period_ms);
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
     // The device's own buffer, played after the queue: a period, the sound it takes at a time (0: not known).
@@ -179,6 +182,7 @@ private:
     void close();     // device_mutex_ held; destroy waits for the callback
     void unavailable(const char* reason);
     void mark_failed(const char* reason);
+    void set_device_period(double period_ms);
     mutable std::mutex device_mutex_;  // pointer/lifecycle, then SDL stream lock
     std::string device_;                // asked for by name (empty: the default)
     unsigned latency_ms_ = kDefaultLatencyMs;  // asked for (kLeastLatencyMs to kMostLatencyMs)
@@ -189,6 +193,7 @@ private:
     std::atomic<uint64_t> feeds_{0};
     uint64_t feeds_seen_ = 0;
     std::chrono::steady_clock::time_point fed_at_{}, pushed_at_{};
+    std::chrono::steady_clock::time_point period_read_at_{};  // push's last look at the device's period
     std::atomic<bool> failed_{false};
     std::atomic<uint32_t> open_failures_{0}, recoveries_{0};
     std::atomic<uint64_t> outage_us_{0};
