@@ -48,6 +48,9 @@ public:
     // Anisotropic filtering for the game's textures: 1 (the console's), 2, 4,
     // 8 or 16, up to what the GPU allows. Waits for the GPU.
     void set_anisotropy(unsigned level);
+    // A LOD bias added to every mipmapped texture's own, -2 to 2 (0: the game's alone): below 0
+    // sharper in the distance, above blurrier. Waits for the GPU when it changes.
+    void set_lod_bias(float bias);
     // True colour: an EFB with alpha (six bits a channel on the console, dithered) keeps all
     // eight bits, with no dither. Off, the console's own colour depth. From the next frame.
     void set_true_color(bool on);

@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <system_error>
 
@@ -175,6 +178,7 @@ host::Picture picture_of(const Settings& s) {
     p.scanlines = float(s.scanlines) / 100.0f;
     p.mask = float(s.mask) / 100.0f;
     p.vsync = s.vsync;
+    p.low_latency = s.low_latency;
     p.match_refresh = s.match_refresh;
     p.variable_refresh = s.variable_refresh;
     return p;
@@ -192,6 +196,12 @@ namespace {
 
 // The HUD's places, in Hud's order.
 constexpr const char* kHuds[] = {"edges", "middle", "stretched"};
+// A LOD bias in quarters as the file writes it: "0", "-0.5", "1.25".
+std::string lod_text(int quarters) {
+    char text[16];
+    std::snprintf(text, sizeof text, "%g", quarters / 4.0);
+    return text;
+}
 // The frame rates, in FrameRate's order.
 constexpr const char* kFrameRates[] = {"original", "display", "unlimited"};
 
@@ -345,10 +355,22 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                     if (!whole || (m & (m - 1))) return fail("msaa is off, 2, 4 or 8");
                 }
                 s.msaa = m;
+            } else if (name == "texture_lod_bias") {
+                // A decimal in quarters, -2 to +2: "-0.5", "1", "0.25" (as Billy Hatcher's).
+                std::istringstream input(v);
+                input.imbue(std::locale::classic());
+                double bias = 0;
+                const bool parsed = static_cast<bool>(input >> bias) && input.peek() == std::char_traits<char>::eof();
+                const double q = bias * 4.0;
+                if (!parsed || !(q >= -8.0 && q <= 8.0) || q != std::floor(q))
+                    return fail("texture_lod_bias is -2 to 2, in quarters (-0.5, 0, 0.25, 1)");
+                s.lod_bias = int(q);
             } else if (name == "true_color") {
                 if (!boolean(s.true_color)) return false;
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
+            } else if (name == "low_latency") {
+                if (!boolean(s.low_latency)) return false;
             } else if (name == "frame_rate") {
                 unsigned pick = 0;
                 while (pick < 3 && v != kFrameRates[pick]) ++pick;
@@ -368,7 +390,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa true_color vsync frame_rate gpu "
+                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa texture_lod_bias true_color vsync low_latency frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -535,11 +557,16 @@ std::string settings_text(const Settings& s) {
         "# Multisample anti-aliasing: off (the console's), 2, 4 or 8 samples a pixel, at most what the GPU has.\n"
         "# It smooths polygons' edges, for GPU time and memory (more at a high internal_scale).\n"
         "msaa = " + (s.msaa > 1 ? std::to_string(s.msaa) : std::string("off")) + "\n"
+        "# Texture LOD bias, added to each mipmapped texture's own: -2 to 2 in quarters (0, the game's; below 0,\n"
+        "# sharper in the distance and maybe shimmering; above, blurrier).\n"
+        "texture_lod_bias = " + lod_text(s.lod_bias) + "\n"
         "# Colour depth: true, 24-bit colour (smooth gradients); false, the console's 18 bits with its dither\n"
         "# pattern, as on a Wii (the game draws fights that way).\n"
         "true_color = " + b(s.true_color) + "\n"
-        "# vsync: true, no tearing; false, the lowest latency.\n"
+        "# vsync: true, no tearing; false, the lowest latency. low_latency: with vsync, at most one frame\n"
+        "# waiting for the display.\n"
         "vsync = " + b(s.vsync) + "\n"
+        "low_latency = " + b(s.low_latency) + "\n"
         "# Pictures a second: original (the game's own 60, each shown as it comes), display (pictures drawn\n"
         "# between the game's frames, one for each refresh of a faster display) or unlimited (as fast as they\n"
         "# draw, without vsync). The last two show the game one frame (17 ms) later, and moving things\n"

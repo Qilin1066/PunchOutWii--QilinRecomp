@@ -755,6 +755,14 @@ void Menu::display_page() {
                                       ? "(pictures between the game's 60 frames as fast as they draw, without vsync; one frame, 17 ms, later)"
                                       : "(each of the game's frames as it comes, as on the console)");
     }
+    // (Billy Hatcher's: with vsync the display keeps at most one frame queued behind the one shown.)
+    ImGui::BeginDisabled(!display_.gpu().present_wait);
+    ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
+    ImGui::EndDisabled();
+    if (!display_.gpu().present_wait) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(this graphics device can't wait for a frame to reach the screen)");
+    }
     ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay);
 #if !defined(QILIN_IOS)  // iPadOS: the display's own refresh, no modes to choose
     ImGui::SeparatorText("Refresh rate");
@@ -815,6 +823,10 @@ void Menu::display_page() {
         if (s_.msaa > 1 && !(counts & s_.msaa)) ImGui::TextDisabled("This GPU hasn't %ux: the most below it is used.", s_.msaa);
         else ImGui::TextDisabled("Smooths polygons' and cut-outs' (leaves, grass) edges; costs GPU time and memory, more at a high resolution.");
     }
+    float lod = float(s_.lod_bias) / 4.0f;
+    if (ImGui::SliderFloat("Texture LOD bias", &lod, -2.0f, 2.0f, s_.lod_bias == 0 ? "0 (the game's)" : "%+.2f", ImGuiSliderFlags_AlwaysClamp))
+        s_.lod_bias = int(std::lround(lod * 4.0f));
+    ImGui::TextDisabled("Below 0: sharper textures in the distance (they may shimmer); above, blurrier.");
     ImGui::Checkbox("True colour", &s_.true_color);
     ImGui::TextDisabled(s_.true_color ? "24-bit colour: smooth gradients." : "The console's 18-bit colour and its dither pattern, as on a Wii.");
 

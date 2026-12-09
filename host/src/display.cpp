@@ -412,12 +412,21 @@ struct Display::Impl {
     void build_swapchain() {
         vkDeviceWaitIdle(gpu.device);
         VkSurfaceCapabilitiesKHR caps;
-        check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        // A surface lost here (the window moved to a display another adapter drives, which asks for
+        // this rebuild) is made again, as one lost at a present is; the swapchain follows next time.
+        const VkResult asked = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.physical, surface, &caps);
+        if (asked == VK_ERROR_SURFACE_LOST_KHR) return recreate_surface();
+        check(asked, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) die("the window's surface can't be drawn into");
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        extent = caps.currentExtent.width != 0xFFFFFFFFu ? caps.currentExtent
-                                                          : VkExtent2D{static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+        // The surface's own size, or where it leaves that to the swapchain (Wayland), the window's
+        // within the sizes the surface takes (none still none: minimised).
+        const auto within = [](int v, uint32_t least, uint32_t most) { return v <= 0 ? 0u : std::clamp(static_cast<uint32_t>(v), least, most); };
+        extent = caps.currentExtent.width != 0xFFFFFFFFu
+                     ? caps.currentExtent
+                     : VkExtent2D{within(w, caps.minImageExtent.width, caps.maxImageExtent.width),
+                                  within(h, caps.minImageExtent.height, caps.maxImageExtent.height)};
         if (extent.width == 0 || extent.height == 0) return;  // minimised
         uint32_t n = 0;
         vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.physical, surface, &n, nullptr);
@@ -450,12 +459,22 @@ struct Display::Impl {
         sci.imageArrayLayers = 1;
         sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         sci.preTransform = caps.currentTransform;
+        // Opaque, where the surface has it (not every one does: some Android ones only inherit).
         sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+            for (VkCompositeAlphaFlagBitsKHR a : {VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+                                                  VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
+                if (caps.supportedCompositeAlpha & a) {
+                    sci.compositeAlpha = a;
+                    break;
+                }
         sci.presentMode = mode;
         sci.clipped = VK_TRUE;
         sci.oldSwapchain = swapchain;
         VkSwapchainKHR next;
-        check(vkCreateSwapchainKHR(gpu.device, &sci, nullptr, &next), "vkCreateSwapchainKHR");
+        const VkResult made = vkCreateSwapchainKHR(gpu.device, &sci, nullptr, &next);
+        if (made == VK_ERROR_SURFACE_LOST_KHR) return recreate_surface();  // (the old swapchain is retired: it goes there)
+        check(made, "vkCreateSwapchainKHR");
         destroy_views();
         if (swapchain) vkDestroySwapchainKHR(gpu.device, swapchain, nullptr);
         swapchain = next;
@@ -493,7 +512,9 @@ struct Display::Impl {
         float w = W, h = W / aspect;  // fit, and whole multiples where even 1x doesn't fit
         if (h > H) h = H, w = H * aspect;
         const int32_t x = int32_t((W - w) / 2), y = int32_t((H - h) / 2);
-        return {{x, y}, {uint32_t(std::lround(w)), uint32_t(std::lround(h))}};
+        // (At least a pixel each way: a sliver of a window, or a wide picture in a narrow one, would
+        // round to nothing, and a viewport with no width or height isn't allowed.)
+        return {{x, y}, {uint32_t(std::max(1L, std::lround(w))), uint32_t(std::max(1L, std::lround(h)))}};
     }
 
     // Before a frame's commands, with nothing in flight: the passes before the
@@ -891,7 +912,7 @@ void Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
             return;
         }
         const auto waited_from = std::chrono::steady_clock::now();
-        if (d.gpu.present_wait && d.vsync_built && d.waitable_id) {
+        if (d.gpu.present_wait && d.vsync_built && d.picture.low_latency && d.waitable_id) {
             // Bounded: a display that stops refreshing (asleep, covered) only costs 50 ms.
             const VkResult w = vkWaitForPresentKHR(d.gpu.device, d.swapchain, d.waitable_id, 50'000'000);
             if (w == VK_ERROR_OUT_OF_DATE_KHR) {
