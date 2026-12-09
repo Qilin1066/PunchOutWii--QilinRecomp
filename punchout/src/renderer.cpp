@@ -23,6 +23,7 @@
 #include "renderer.hpp"
 #include "qilin/host/cache_file.hpp"
 #include "recorder.hpp"
+#include "texture.hpp"
 #include "priority.hpp"
 
 #include <algorithm>
@@ -514,6 +515,7 @@ struct Renderer::Impl {
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(gpu.physical, VK_FORMAT_D32_SFLOAT, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) depth_format = VK_FORMAT_X8_D24_UNORM_PACK32;
+        gx::set_largest_texture(gpu.properties.limits.maxImageDimension2D);  // (texture packs' replacements)
         {  // the samples the EFB's colour and depth can both have
             const VkPhysicalDeviceLimits& l = gpu.properties.limits;
             VkSampleCountFlags counts = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts;
