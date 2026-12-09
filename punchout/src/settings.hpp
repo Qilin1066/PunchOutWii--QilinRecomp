@@ -82,6 +82,7 @@ struct Settings {
     unsigned msaa = 1;                // multisampling, samples a pixel: 1 (off, the console's), 2, 4 or 8
     bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (the "original" preset)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
+    bool low_latency = true;          // with vsync: at most one frame waiting for the display
     FrameRate frame_rate = FrameRate::original;  // above 60: pictures between the game's frames (off by default)
     std::string gpu;                  // the graphics device's name (empty: the best one)
     bool performance_overlay = false; // frame rate, 1% and 0.1% lows and frame times in a corner (F3 switches it)

@@ -175,6 +175,7 @@ host::Picture picture_of(const Settings& s) {
     p.scanlines = float(s.scanlines) / 100.0f;
     p.mask = float(s.mask) / 100.0f;
     p.vsync = s.vsync;
+    p.low_latency = s.low_latency;
     p.match_refresh = s.match_refresh;
     p.variable_refresh = s.variable_refresh;
     return p;
@@ -349,6 +350,8 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.true_color)) return false;
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
+            } else if (name == "low_latency") {
+                if (!boolean(s.low_latency)) return false;
             } else if (name == "frame_rate") {
                 unsigned pick = 0;
                 while (pick < 3 && v != kFrameRates[pick]) ++pick;
@@ -368,7 +371,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa true_color vsync frame_rate gpu "
+                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa true_color vsync low_latency frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -534,8 +537,10 @@ std::string settings_text(const Settings& s) {
         "# Colour depth: true, 24-bit colour (smooth gradients); false, the console's 18 bits with its dither\n"
         "# pattern, as on a Wii (the game draws fights that way).\n"
         "true_color = " + b(s.true_color) + "\n"
-        "# vsync: true, no tearing; false, the lowest latency.\n"
+        "# vsync: true, no tearing; false, the lowest latency. low_latency: with vsync, at most one frame\n"
+        "# waiting for the display.\n"
         "vsync = " + b(s.vsync) + "\n"
+        "low_latency = " + b(s.low_latency) + "\n"
         "# Pictures a second: original (the game's own 60, each shown as it comes), display (pictures drawn\n"
         "# between the game's frames, one for each refresh of a faster display) or unlimited (as fast as they\n"
         "# draw, without vsync). The last two show the game one frame (17 ms) later, and moving things\n"

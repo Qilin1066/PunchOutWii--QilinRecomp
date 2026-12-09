@@ -25,6 +25,9 @@ struct Picture {
     float scanlines = 0.6f;   // CRT: how dark the gaps between raster lines are, 0..1
     float mask = 0.3f;        // CRT: the phosphor stripes' strength, 0..1
     bool vsync = true;        // at the display's refresh, no tearing; off: the lowest latency
+    // With vsync, where the GPU can wait for a frame to reach the screen
+    // (VK_KHR_present_wait): at most one frame waiting behind the one shown.
+    bool low_latency = true;
     // Fullscreen on a display whose refresh isn't a whole multiple of 60 Hz
     // (75, 144, 165 Hz): switch to the highest mode at the same resolution
     // that is (120 Hz on a 144 Hz monitor), so every frame is shown alike.

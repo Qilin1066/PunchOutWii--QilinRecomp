@@ -746,6 +746,14 @@ void Menu::display_page() {
                                       ? "(pictures between the game's 60 frames as fast as they draw, without vsync; one frame, 17 ms, later)"
                                       : "(each of the game's frames as it comes, as on the console)");
     }
+    // (Billy Hatcher's: with vsync the display keeps at most one frame queued behind the one shown.)
+    ImGui::BeginDisabled(!display_.gpu().present_wait);
+    ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
+    ImGui::EndDisabled();
+    if (!display_.gpu().present_wait) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(this graphics device can't wait for a frame to reach the screen)");
+    }
     ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay);
 #if !defined(QILIN_IOS)  // iPadOS: the display's own refresh, no modes to choose
     ImGui::SeparatorText("Refresh rate");
