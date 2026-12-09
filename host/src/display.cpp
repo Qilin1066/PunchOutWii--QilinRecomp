@@ -643,6 +643,16 @@ bool use_controller_db(const char* folder) {
     return true;
 }
 
+void mouse_off_window(float& x, float& y, float w, float h, float pic_w, float pic_h) {
+    const float left = x, right = w - x, top = y, bottom = h - y;
+    const float nearest = std::min({left, right, top, bottom});
+    // (Dragged out with a button held, SDL followed it outside: it stays as far as it went.)
+    if (nearest == left) x = std::min(x, -pic_w / 4);
+    else if (nearest == right) x = std::max(x, w + pic_w / 4);
+    else if (nearest == top) y = std::min(y, -pic_h / 4);
+    else y = std::max(y, h + pic_h / 4);
+}
+
 Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
     Impl& d = *impl_;
     d.options = options;
@@ -803,6 +813,12 @@ bool Display::poll() {
             const float density = SDL_GetWindowPixelDensity(d.window);
             d.mouse_x = e.motion.x * density;
             d.mouse_y = e.motion.y * density;
+            d.moved = true;
+        }
+        if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {  // (its motion stopped at the edge: the pointer would stay on there)
+            int w = 0, h = 0;
+            SDL_GetWindowSizeInPixels(d.window, &w, &h);
+            mouse_off_window(d.mouse_x, d.mouse_y, float(w), float(h), d.pic_w, d.pic_h);
             d.moved = true;
         }
     }

@@ -70,10 +70,38 @@ int controller_db_test() {
     fs::remove_all(dir, ec);
     return failures;
 }
+
+// The mouse leaving the window points off the picture, past the edge it left by, wherever the
+// picture is (filling the window, or pillarboxed in it), as mouse_moved maps it.
+int mouse_off_window_test() {
+    struct Case {
+        float x, y, w, h, pic_x, pic_y, pic_w, pic_h;
+        int edge;  // 0 left, 1 right, 2 top, 3 bottom
+    };
+    const Case cases[] = {
+        {3, 300, 1280, 720, 0, 0, 1280, 720, 0},       {1279, 300, 1280, 720, 0, 0, 1280, 720, 1},
+        {640, 1, 1280, 720, 0, 0, 1280, 720, 2},       {640, 718, 1280, 720, 0, 0, 1280, 720, 3},
+        {1270, 360, 1280, 720, 160, 0, 960, 720, 1},   {5, 100, 1280, 720, 160, 0, 960, 720, 0},
+        {-400, 300, 1280, 720, 0, 0, 1280, 720, 0},  // (dragged out: kept where it went)
+    };
+    int failures = 0;
+    for (const Case& c : cases) {
+        float x = c.x, y = c.y;
+        qilin::host::mouse_off_window(x, y, c.w, c.h, c.pic_w, c.pic_h);
+        const float px = (x - c.pic_x) / c.pic_w * 2 - 1, py = 1 - (y - c.pic_y) / c.pic_h * 2;  // (mouse_moved's)
+        const float before_x = (c.x - c.pic_x) / c.pic_w * 2 - 1, before_y = 1 - (c.y - c.pic_y) / c.pic_h * 2;
+        const bool ok = c.edge == 0   ? px < -1.4f && py == before_y && px <= before_x
+                        : c.edge == 1 ? px > 1.4f && py == before_y
+                        : c.edge == 2 ? py > 1.4f && px == before_x
+                                      : py < -1.4f && px == before_x;
+        if (!ok) std::printf("vktest: the mouse leaving from (%g,%g) points at (%g,%g)\n", double(c.x), double(c.y), double(px), double(py)), ++failures;
+    }
+    return failures;
+}
 }  // namespace
 
 int main() {
-    if (const int failures = controller_db_test()) return failures;
+    if (const int failures = controller_db_test() + mouse_off_window_test()) return failures;
     if (!vulkan_13_device()) {
         std::puts("vktest: no Vulkan 1.3 device here: skipped");
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;

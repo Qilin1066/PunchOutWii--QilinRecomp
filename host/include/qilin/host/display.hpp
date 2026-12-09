@@ -76,6 +76,7 @@ public:
     void right_stick(float& x, float& y) const;
     // If the mouse moved over the window since the last poll: where, over the
     // picture last presented, -1 to 1 each way (y up; beyond 1 off the picture).
+    // One that left the window points past the edge it left by (mouse_off_window).
     bool mouse_moved(float& x, float& y) const;
     // Rumble, on or off: on every controller, or on the one at a place.
     void rumble(bool on);
@@ -150,5 +151,10 @@ private:
 // one, so they can play. SDL_GAMECONTROLLERCONFIG_FILE in the environment, if set, wins. True if
 // there is one.
 bool use_controller_db(const char* folder);
+
+// The mouse left a w x h window (pixels) from (x, y): it's taken to point past the window's edge
+// nearest that, by a quarter of the picture's size (pic_w x pic_h) more, so off the picture
+// however it's placed, as a Wii Remote pointed away from the screen.
+void mouse_off_window(float& x, float& y, float w, float h, float pic_w, float pic_h);
 
 }  // namespace qilin::host
