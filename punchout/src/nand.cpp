@@ -166,7 +166,12 @@ int32_t do_close(Cpu& c, uint32_t info) {
     g_files[fd] = nullptr;
     rt::poke32(info, 0xFFFFFFFFu);
     if (target.empty()) {
-        return std::fclose(f) == 0 && !g_write_failed[fd] ? kOk : kAccess;
+        // Written in place: on the disk before the game is told it's closed, as the console's
+        // flash is (and as a safe write, the card files and the settings are), so a power cut
+        // just after a save doesn't take it.
+        bool ok = !g_write_failed[fd] && (!g_dirty[fd] || rt::sync_file(f));
+        ok = std::fclose(f) == 0 && ok;
+        return ok ? kOk : kAccess;
     }
     // A safe write: on the disk first, then one rename makes it the save.
     const fs::path copy = safe_copy(target, fd);
