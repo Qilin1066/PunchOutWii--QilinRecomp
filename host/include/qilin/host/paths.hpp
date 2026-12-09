@@ -16,4 +16,15 @@ namespace qilin::host {
 // what's there moves here once.
 std::filesystem::path user_folder();
 
+// One copy of the game to a data folder: two would overwrite each other's settings, saves,
+// pipeline cache and log. Takes `punchout.lock` in user_folder() for this process (held until it
+// ends, however it ends: the system drops the lock with the process); false if another process
+// holds it (after waiting up to `wait_ms` for it to let go). If the folder can't be locked at all
+// (a file system without locks), says so on stderr and returns true: the lock guards, it never
+// stops the game on its own account. (From Mario Kart: Double Dash!! and Billy Hatcher.)
+bool lock_user_folder(unsigned wait_ms);
+// Lets go of it, for the program started again in its place (restart.cpp on Windows, where the
+// new process starts before this one ends).
+void unlock_user_folder();
+
 }  // namespace qilin::host
