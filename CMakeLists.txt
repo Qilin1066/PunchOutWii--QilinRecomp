@@ -44,6 +44,15 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 option(QILIN_WERROR "Treat warnings in our own code as errors" OFF)
+# Symbols for PUNCHOUT_PROFILE's report on Windows (tools/analysis/profile_report.py): with MSVC,
+# everything is compiled with /Zi and linked with /DEBUG, beside the executable's PDB. /OPT:REF
+# and /OPT:ICF, which /DEBUG would turn off, are kept, so the code is the release build's. Off:
+# the builds that are shipped have none.
+option(QILIN_PROFILE_SYMBOLS "MSVC: a PDB for the profiler's report (/Zi, /DEBUG; the same code)" OFF)
+if(MSVC AND QILIN_PROFILE_SYMBOLS)
+    add_compile_options(/Zi)
+    add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+endif()
 # iPadOS and iOS: the game's runtime only (the iOS kit), for a device or the
 # Simulator, as Toy Commander's. QILIN_IOS is defined for every compile: the
 # host layer's iOS side (host/src/ios.cpp), the game's data from the app's
