@@ -204,6 +204,13 @@ int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
         std::string error;
         if (!backup_save(g_root, g_paths[fd], error)) { rt::log("saves: %s", error.c_str()); return kAccess; }
     }
+    // A write after a read needs the stream positioned between them (C's rule for a FILE opened for
+    // both: without it the write may land elsewhere or fail); a write is flushed below, so a read
+    // after one needs nothing more.
+    if (!rt::seek_file(f, 0, SEEK_CUR)) {
+        g_write_failed[fd] = true;
+        return kAccess;
+    }
     const size_t n = std::fwrite(rt::guest_ptr(buf), 1, len, f);
     const bool flushed = std::fflush(f) == 0;
     if (len) g_dirty[fd] = true;
