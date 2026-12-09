@@ -58,7 +58,7 @@ uint64_t ms(uint64_t n) { return n * punchout::kTimerHz / 1000; }
 namespace punchout {
 void map_mmio(const MmioRange& range) { ranges.push_back(range); }
 void post_interrupt(std::function<void(rt::Cpu&)> work) { pending.push_back(std::move(work)); }
-void add_timer_source(std::function<void()> poll, std::function<uint64_t()> deadline) {
+void add_timer_source(std::function<void()> poll, std::function<uint64_t()> deadline, bool) {
     sources.emplace_back(std::move(poll), std::move(deadline));
 }
 uint64_t time_base() { return now; }
