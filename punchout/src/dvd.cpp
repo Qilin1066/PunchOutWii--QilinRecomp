@@ -224,6 +224,15 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     return static_cast<int32_t>(length);
 }
 
+constexpr uint32_t kCanceled = 10;  // DVD_STATE_CANCELED
+
+struct PendingRead {
+    uint64_t id;
+    uint32_t callback;
+};
+std::map<uint32_t, PendingRead> g_pending_reads;  // DVDFileInfo address -> completion still due
+uint64_t g_next_read_id = 0;
+
 void finish(uint32_t block, int32_t result) {
     rt::poke32(block + 0x20, result < 0 ? 0 : static_cast<uint32_t>(result));
     rt::poke32(block + 0x0C, result < 0 ? 0xFFFFFFFFu : 0);  // DVD_STATE_END, or FATAL_ERROR
@@ -244,6 +253,7 @@ void DVDFastOpen(Cpu& c) {  // (entrynum, fileInfo) -> TRUE, or FALSE for a dire
         c.r[3] = 0;
         return;
     }
+    g_pending_reads.erase(fi);
     rt::poke32(fi + 0x30, g_fst[n].start);
     rt::poke32(fi + 0x34, g_fst[n].size);
     rt::poke32(fi + 0x38, 0);
@@ -251,10 +261,28 @@ void DVDFastOpen(Cpu& c) {  // (entrynum, fileInfo) -> TRUE, or FALSE for a dire
     c.r[3] = 1;
 }
 
-void DVDClose(Cpu& c) { c.r[3] = 1; }  // nothing is ever left in flight
+// (fileInfo) -> TRUE. The SDK's (801E27E0) is DVDCancel of the file's block (801E7068), which for a
+// read still waiting for its interrupt stops the drive and sleeps until the read has been told
+// DVD_RESULT_CANCELED (-3) and the block set canceled: here that is done at once, interrupts off,
+// and the read's interrupt then does nothing.
+void DVDClose(Cpu& c) {
+    const uint32_t block = c.r[3];
+    if (rt::peek32(block + 0x0C) == 1) {
+        rt::poke32(block + 0x0C, kCanceled);
+        const auto read = g_pending_reads.extract(block);
+        if (read && read.mapped().callback) {
+            const bool enabled = interrupts_enabled();
+            set_interrupts_enabled(false);
+            guest_callback(c, read.mapped().callback, 0xFFFFFFFDu, block);
+            set_interrupts_enabled(enabled);
+        }
+    }
+    c.r[3] = 1;
+}
 
 void DVDReadPrio(Cpu& c) {  // (fileInfo, addr, length, offset, prio) -> bytes read
     const uint32_t fi = c.r[3];
+    g_pending_reads.erase(fi);
     const int32_t n = read_file(c, rt::peek32(fi + 0x30), c.r[4], c.r[5], c.r[6]);
     finish(fi, n);
     c.r[3] = static_cast<uint32_t>(n);
@@ -265,9 +293,16 @@ void DVDReadAsyncPrio(Cpu& c) {  // (fileInfo, addr, length, offset, callback, p
     const int32_t n = read_file(c, rt::peek32(fi + 0x30), c.r[4], c.r[5], c.r[6]);
     rt::poke32(fi + 0x38, callback);
     rt::poke32(fi + 0x0C, 1);  // busy until the "interrupt" says it's done
-    post_interrupt([fi, n, callback](Cpu& cc) {
+    const uint64_t id = ++g_next_read_id;
+    g_pending_reads[fi] = {id, callback};
+    post_interrupt([fi, n, id](Cpu& cc) {
+        // A cancelled read's block may already hold another command.
+        const auto it = g_pending_reads.find(fi);
+        if (it == g_pending_reads.end() || it->second.id != id) return;
+        const uint32_t completed = it->second.callback;
+        g_pending_reads.erase(it);
         finish(fi, n);
-        if (callback) guest_callback(cc, callback, static_cast<uint32_t>(n), fi);
+        if (completed) guest_callback(cc, completed, static_cast<uint32_t>(n), fi);
     });
     c.r[3] = 1;
 }

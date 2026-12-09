@@ -12,9 +12,14 @@ uint8_t* guest_base() { static uint8_t memory[4096]; return memory; }
 }
 namespace punchout {
 const fs::path& game_folder() { return folder; }
-void post_interrupt(std::function<void(rt::Cpu&)>) {}
+std::vector<std::function<void(rt::Cpu&)>> posted;  // the interrupts, run when the test says
+std::vector<std::pair<uint32_t, int32_t>> called;    // guest callbacks: (function, result)
+void post_interrupt(std::function<void(rt::Cpu&)> work) { posted.push_back(std::move(work)); }
 void deliver_interrupts(rt::Cpu&) {}
-void guest_callback(rt::Cpu&, uint32_t, uint32_t, uint32_t) {}
+bool enabled = true, called_enabled = true;  // the interrupts, and as the last callback found them
+bool interrupts_enabled() { return enabled; }
+void set_interrupts_enabled(bool on) { enabled = on; }
+void guest_callback(rt::Cpu&, uint32_t fn, uint32_t a0, uint32_t) { called.emplace_back(fn, static_cast<int32_t>(a0)); called_enabled = enabled; }
 }
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
@@ -79,6 +84,32 @@ int main(int argc, char** argv) {
     const std::string want_bytes = std::string("AAAAA") + std::string(3, '\0') + "BBBBBBBB" + std::string(16, '\0');
     if (cpu.r[3] != 32 || std::memcmp(qilin::rt::guest_ptr(buffer), want_bytes.data(), 32) != 0) {
         std::fprintf(stderr, "FAIL a read past a file's end: not the next file's bytes\n");
+        ++failures;
+    }
+    // DVDClose of a file whose read waits for its interrupt cancels the read, as the SDK's
+    // DVDCancel does: the read hears -3 before it returns, interrupts off, the block reads
+    // canceled, and the read's interrupt then does nothing. A read that has ended is left alone.
+    const auto read_async = [&](uint32_t callback) {
+        cpu.r[3] = fi, cpu.r[4] = buffer, cpu.r[5] = 4, cpu.r[6] = 0, cpu.r[7] = callback, cpu.r[8] = 2;
+        punchout::DVDReadAsyncPrio(cpu);
+    };
+    read_async(0x111);
+    cpu.r[3] = fi; punchout::DVDClose(cpu);
+    const bool told = punchout::called == std::vector<std::pair<uint32_t, int32_t>>{{0x111, -3}} && !punchout::called_enabled &&
+                      punchout::enabled;
+    for (auto& work : punchout::posted) work(cpu);
+    punchout::posted.clear();
+    if (cpu.r[3] != 1 || !told || qilin::rt::peek32(fi + 0x0C) != 10 || punchout::called.size() != 1) {
+        std::fprintf(stderr, "FAIL DVDClose of a file with a read in flight: the read not cancelled (-3) before it returns\n");
+        ++failures;
+    }
+    punchout::called.clear();
+    read_async(0x222);
+    for (auto& work : punchout::posted) work(cpu);
+    punchout::posted.clear();
+    cpu.r[3] = fi; punchout::DVDClose(cpu);
+    if (punchout::called != std::vector<std::pair<uint32_t, int32_t>>{{0x222, 4}} || qilin::rt::peek32(fi + 0x0C) != 0) {
+        std::fprintf(stderr, "FAIL DVDClose of a file whose read has ended: the read not left as it ended\n");
         ++failures;
     }
     return failures ? 1 : 0;
