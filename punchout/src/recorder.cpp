@@ -1022,19 +1022,25 @@ void viewport_and_scissor(const Registers& r, Draw& d) {
     const float vl = std::min(x_orig - wd, x_orig + wd), vr = std::max(x_orig - wd, x_orig + wd);
     const float vt = std::min(y_orig - ht, y_orig + ht), vb = std::max(y_orig - ht, y_orig + ht);
     struct Range { int off, start, end; };
+    struct Ranges {  // (on the stack: this runs for every draw)
+        Range r[9];
+        unsigned n = 0;
+        const Range* begin() const { return r; }
+        const Range* end() const { return r + n; }
+    };
     const auto ranges = [](int start, int end, int offset, int dim) {
-        std::vector<Range> out;
+        Ranges out;
         for (int extra = -4096; extra <= 4096; extra += 1024) {
             const int o = offset + extra, s = std::clamp(start - o, 0, dim), e = std::clamp(end - o + 1, 0, dim);
-            if (s < e) out.push_back({o, s, e});
+            if (s < e) out.r[out.n++] = {o, s, e};
         }
         return out;
     };
     Range bx{x_off, 0, 0}, by{y_off, 0, 0};
     long best = -1, best_area = -1;
     if (left <= right && top <= bottom)
-        for (const Range& x : ranges(left, right, x_off, 640))
-            for (const Range& y : ranges(top, bottom, y_off, 528)) {
+        for (const Ranges xs = ranges(left, right, x_off, 640), ys = ranges(top, bottom, y_off, 528); const Range& x : xs)
+            for (const Range& y : ys) {
                 const float x0 = std::clamp(float(x.start + x.off), vl, vr), x1 = std::clamp(float(x.end + x.off), vl, vr);
                 const float y0 = std::clamp(float(y.start + y.off), vt, vb), y1 = std::clamp(float(y.end + y.off), vt, vb);
                 const long cover = long((x1 - x0) * (y1 - y0)), area = long(x.end - x.start) * (y.end - y.start);
@@ -1498,12 +1504,17 @@ uint64_t now_ns() {
 }
 
 uint32_t shape_id(const uint32_t* bp) {
+    // The draw before's, mostly (a material's draws share one): compared before the table is searched.
+    static ShapeWords last{};
+    static uint32_t last_id = kNoLoad;
     const ShapeWords w = shape_of(bp);
+    if (last_id != kNoLoad && w == last) return last_id;
     const auto [it, added] = g_shape_ids.try_emplace(w, uint32_t(g_shape_ids.size()));
     if (added) {
         std::lock_guard lock(g_shapes_lock);
         g_shapes.push_back(w);
     }
+    last = w, last_id = it->second;
     return it->second;
 }
 uint32_t intern_shape(const ShapeWords& w) {
