@@ -504,6 +504,29 @@ void clear_after_lines(Target& t, Gx& g) {
     }
 }
 
+// XF's viewport left wild (not a number, or millions of pixels across: past what a device's viewport
+// can be): the draw is skipped, as one with an empty viewport, and the draws around it are as ever.
+void wild_viewports(Target& t, Gx& g) {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), mid_x = 342.0f + 320.0f;
+    const auto viewport = [&](float half_w, float z_range, float x) { g.XFf(0x101A, half_w), g.XFf(0x101C, z_range), g.XFf(0x101D, x); };
+    quad(g, 0, 0, 640, 528, -0.5f, 255, 0, 0);
+    viewport(nan, 16777215.0f, mid_x);
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 255, 0);
+    viewport(320.0f, nan, mid_x);  // (the depth range)
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 255, 0);
+    viewport(5.0e6f, 16777215.0f, mid_x);
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 0, 255);
+    viewport(320.0f, 16777215.0f, mid_x - 4.0e6f);
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 0, 255);
+    viewport(320.0f, 16777215.0f, mid_x);
+    quad(g, 100, 100, 200, 200, -0.3f, 255, 255, 0);
+    const auto px = t.finish(g);
+    const bool ok = near(at(px, 50, 50), 255, 0, 0) && near(at(px, 600, 500), 255, 0, 0) && near(at(px, 320, 264), 255, 0, 0) &&
+                    near(at(px, 150, 150), 255, 255, 0);
+    check(ok, "a draw with a viewport that's not a number or past the device's is skipped, the others drawn: " + rgb(at(px, 50, 50)) +
+                  " | " + rgb(at(px, 320, 264)) + " | " + rgb(at(px, 150, 150)));
+}
+
 // Triangle strips and lists are drawn as Vulkan strips and lists, without
 // indices: a strip's alternate triangles must keep GX's winding (with culling
 // on, all of the strip shows, or none), and a list's triangles all show.
@@ -1081,6 +1104,7 @@ int main(int argc, char** argv) {
         if (gpu.logic_op) logic_ops(t, g, false, "the GPU's");
         lines_and_points(t, g, gpu.wide_lines && gpu.large_points, "the GPU's");
         clear_after_lines(t, g);
+        wild_viewports(t, g);
         strips_and_lists(t, g);
         z_textures(t, g);
         lod_bias(t, g);
