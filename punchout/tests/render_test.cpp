@@ -273,6 +273,13 @@ int lit(const std::vector<uint8_t>& px, int x0, int y0, int x1, int y1) {
         for (int x = x0; x < x1; ++x) n += at(px, x, y)[0] > 128;
     return n;
 }
+// The light in a window, in whole pixels' worth of white (the red channel).
+double light(const std::vector<uint8_t>& px, int x0, int y0, int x1, int y1) {
+    double sum = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) sum += at(px, x, y)[0] / 255.0;
+    return sum;
+}
 
 bool vulkan_13_device() {
     if (volkInitialize() != VK_SUCCESS || volkGetInstanceVersion() < VK_API_VERSION_1_3) return false;
@@ -469,6 +476,13 @@ void lines_and_points(Target& t, Gx& g, bool wide, const char* how) {
     if (wide) {
         check(std::abs(line - 6) <= 1, "a line 6 pixels wide is " + std::to_string(line) + " (" + how + ")");
         check(std::abs(point - 100) <= 21, "a point 10 pixels across covers " + std::to_string(point) + " pixels (" + how + ")");
+    } else if (t.renderer.msaa() > 1) {
+        // Multisampled, a pixel-wide line or point on the pixels' boundary is shared out between the
+        // pixels each side (half to each, or a quarter to four): a pixel's worth of light all the same.
+        const double line_light = light(px, 320, 180, 321, 220), point_light = light(px, 300, 380, 340, 420);
+        check(std::abs(line_light - 1.0) <= 0.2 && std::abs(point_light - 1.0) <= 0.2,
+              std::string("without wide lines and large points, multisampled: a pixel's light each (") + how + "), got " +
+                  std::to_string(line_light) + " and " + std::to_string(point_light));
     } else {
         check(line == 1 && point == 1, std::string("without wide lines and large points: 1 pixel each (") + how + "), got " +
                                            std::to_string(line) + " and " + std::to_string(point));
@@ -570,7 +584,10 @@ void lod_bias(Target& t, Gx& g) {
         g.BP(0x84, 16u << 8);                                                // levels 0 to 1
         g.color_from(8, 5);                                                  // the texture's colour
         quad(g, 0, 0, 16, 16, -0.5f, 255, 255, 255, true);
-        got[pass] = at(t.finish(g), 8, 8)[0];
+        // (Off the quad's diagonals: multisampled, the pixels along the edge its two triangles share
+        // take their texture coordinates at a covered sample, not the centre, which upsets the
+        // level of detail there; one texel a pixel is just where a slip picks the next level.)
+        got[pass] = at(t.finish(g), 4, 8)[0];
     }
     t.renderer.set_lod_bias(0.0f);
     g.no_texture();
