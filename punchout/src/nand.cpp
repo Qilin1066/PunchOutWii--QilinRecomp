@@ -332,13 +332,24 @@ void NANDGetType(Cpu& c) {  // (path, u8* type): 1 file, 2 directory
     rt::poke8(c.r[4], fs::is_directory(p, ec) ? 2 : 1);
     reply(c, kOk);
 }
-// (fsBlocks, inodes, u32* answer): whether that much more would fit. Always.
+// (fsBlocks, inodes, u32* answer): whether that much more would fit. The console answers from its
+// flash's free blocks; here from the free space of the disk the folder is on, so that a save the
+// disk can't take is said not to fit before it's begun (NAND_CHECK_SYS_INSSPACE), as on a full
+// console, rather than failing partway through its writing as an ACCESS error. (It answered "fits"
+// whatever the disk had.) Files have no limit here.
+uint32_t check_answer(uint32_t blocks) {
+    constexpr uint64_t kBlockBytes = 16 * 1024;  // NAND_FSBLOCK_SIZE
+    constexpr uint32_t kSystemFull = 0x4;  // NAND_CHECK_SYS_INSSPACE
+    std::error_code ec;
+    const fs::space_info room = fs::space(g_root, ec);
+    return !ec && room.available / kBlockBytes < blocks ? kSystemFull : 0;
+}
 void NANDCheck(Cpu& c) {
-    rt::poke32(c.r[5], 0);
+    rt::poke32(c.r[5], check_answer(c.r[3]));
     reply(c, kOk);
 }
 void NANDCheckAsync(Cpu& c) {
-    rt::poke32(c.r[5], 0);
+    rt::poke32(c.r[5], check_answer(c.r[3]));
     reply_async(c, kOk, c.r[6], c.r[7]);
 }
 
