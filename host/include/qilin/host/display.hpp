@@ -171,5 +171,8 @@ std::string controller_key(const std::string& family, const char* path, const st
 // nearest that, by a quarter of the picture's size (pic_w x pic_h) more, so off the picture
 // however it's placed, as a Wii Remote pointed away from the screen.
 void mouse_off_window(float& x, float& y, float w, float h, float pic_w, float pic_h);
+// Whether a poll reports the mouse as moved (`moved`: it moved or left in this poll). A poll
+// without the focus reports nothing but keeps it (`kept`) for the next poll with the focus.
+bool mouse_report(bool focused, bool moved, bool& kept);
 
 }  // namespace qilin::host

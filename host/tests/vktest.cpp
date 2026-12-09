@@ -99,6 +99,24 @@ int mouse_off_window_test() {
     }
     return failures;
 }
+
+// A leave seen as the window lost its focus (a click on another window) is reported at the first
+// poll with the focus back, once; polls without the focus report nothing.
+int mouse_report_test() {
+    using qilin::host::mouse_report;
+    bool kept = false;
+    int failures = 0;
+    const auto check = [&](bool got, bool want, const char* what) {
+        if (got != want) std::printf("vktest: mouse_report %s: %d\n", what, int(got)), ++failures;
+    };
+    check(mouse_report(true, true, kept), true, "focused, moved");
+    check(mouse_report(true, false, kept), false, "focused, still");
+    check(mouse_report(false, true, kept), false, "unfocused, left");
+    check(mouse_report(false, false, kept), false, "unfocused, still");
+    check(mouse_report(true, false, kept), true, "focus back after a leave");
+    check(mouse_report(true, false, kept), false, "the poll after that");
+    return failures;
+}
 // Two identical controllers without serials (one family), at two USB ports: unplugged and plugged in
 // again in the other order, each takes its own number back. Without a path, or with its number in use,
 // the lowest free one; another family's number at the same path isn't taken.
@@ -154,7 +172,7 @@ int surface_format_test() {
 }  // namespace
 
 int main() {
-    if (const int failures = controller_db_test() + mouse_off_window_test() + controller_key_test() + surface_format_test()) return failures;
+    if (const int failures = controller_db_test() + mouse_off_window_test() + mouse_report_test() + controller_key_test() + surface_format_test()) return failures;
     if (!vulkan_13_device()) {
         std::puts("vktest: no Vulkan 1.3 device here: skipped");
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;
