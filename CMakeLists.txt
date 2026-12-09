@@ -153,7 +153,7 @@ qilin_tool(qilin)
 target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 
 # ---- Runtime (what players run: no std::format) ----
-add_library(qilin_rt STATIC runtime/src/memory.cpp runtime/src/system.cpp runtime/src/report.cpp)
+add_library(qilin_rt STATIC runtime/src/memory.cpp runtime/src/system.cpp runtime/src/report.cpp runtime/src/file.cpp)
 target_include_directories(qilin_rt PUBLIC runtime/include)
 target_link_libraries(qilin_rt PUBLIC qilin_paths PRIVATE qilin_warnings)
 
@@ -384,6 +384,9 @@ if(NOT QILIN_SANITIZE)
     add_test(NAME qilin_crash_report_test_overflow COMMAND qilin_crash_report_test overflow)
     set_tests_properties(qilin_crash_report_test_overflow PROPERTIES TIMEOUT 30
         PASS_REGULAR_EXPRESSION "crashed: (a stack overflow|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread")
+    # The log file stops at 64 MiB, but for a crash report after it.
+    add_test(NAME qilin_crash_report_test_log COMMAND qilin_crash_report_test log)
+    set_tests_properties(qilin_crash_report_test_log PROPERTIES TIMEOUT 120)
 endif()
 # A capture's files, the PNG and tar writers (capture.cpp), read back by an independent reading of
 # each format (from Ridge Racer 7's and Mario Kart: Double Dash!!'s).

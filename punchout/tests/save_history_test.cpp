@@ -57,6 +57,17 @@ int main() {
     const fs::path blocked = nand / "title/game/blocked.dat";
     fs::create_directory(blocked);
     check(!punchout::backup_save(nand, blocked, error), "non-file destination reports failure");
+    {
+        // The clock set back: a new copy is named after the newest kept, so the pruning doesn't take it at once.
+        for (int i = 0; i < 5; ++i)
+            std::ofstream(folder / "save-backups" / "title/game/save.dat.history" /
+                          ("00007258118400000000-00000" + std::to_string(i) + ".bak"), std::ios::binary) << "from 2200";
+        write("after the clock went back");
+        check(punchout::backup_save(nand, save, error), "a backup with the clock set back");
+        bool kept = false;
+        for (const auto& item : punchout::save_backups(folder)) kept |= read(item.file) == "after the clock went back";
+        check(kept, "is kept, not pruned at once as the oldest");
+    }
     fs::remove_all(folder);
     return failures ? 1 : 0;
 }
