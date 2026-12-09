@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -187,10 +189,32 @@ int main() {
         s.sound_device = "Speakers (High Definition Audio Device)", s.sound_latency_ms = 15;
         s.hud_placement = punchout::HudPlacement::custom, s.hud_inset_x = 5, s.hud_inset_y = 25;
         s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
+        s.low_latency = false, s.match_refresh = false, s.variable_refresh = true, s.performance_overlay = true;
+        s.texture_dump = true, s.texture_load = false, s.lod_bias = -3, s.true_color = false;
+        for (unsigned c = 0; c < punchout::kControlCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
         std::string e;
         check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "every setting reads back as written");
+        // ... every one: each key the file has is written otherwise for s than for the defaults (a key
+        // added to the file and not to s above would read back unchecked).
+        const auto keys = [](const std::string& text) {
+            std::map<std::string, std::string> out;
+            std::string section;
+            std::istringstream in(text);
+            for (std::string l; std::getline(in, l);) {
+                if (l.empty() || l[0] == '#') continue;
+                if (l[0] == '[') section = l;
+                else if (const size_t eq = l.find(" ="); eq != std::string::npos) out[section + l.substr(0, eq)] = l.substr(eq);
+            }
+            return out;
+        };
+        const auto written = keys(punchout::settings_text(s)), defaults = keys(punchout::settings_text(d));
+        std::string unchanged;
+        for (const auto& [key, value] : defaults)
+            if (!written.contains(key) || written.at(key) == value) unchanged += " " + key;
+        check(!defaults.empty() && unchanged.empty(), ("every key of the file is in that check (unchanged:" + unchanged + ")").c_str());
+        check(punchout::settings_text(back) == punchout::settings_text(s), "and every one is written back as it was read");
         s.aspect_w = s.aspect_h = 0, s.aspect_auto = true, s.hud = punchout::Hud::stretched;
         check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "aspect auto and a stretched HUD read back");
     }
