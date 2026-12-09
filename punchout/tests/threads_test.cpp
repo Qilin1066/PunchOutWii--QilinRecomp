@@ -568,6 +568,28 @@ void test_periodic_alarm(Cpu& c) {
 }
 
 
+// A periodic alarm started at the current time fires then, not a period later: the OS's
+// InsertAlarm (801FFD3C-801FFD64) moves the first firing on only for a start before the time.
+// The time base is held still (a parked thread freezes it) so the two are equal.
+void test_periodic_now(Cpu& c) {
+    const uint64_t period = punchout::kTimerHz / 100;  // 10 ms
+    punchout::request_pause(true);
+    std::thread parked(punchout::park_if_requested);
+    while (!punchout::game_parked()) std::this_thread::yield();
+    os(c, kCreateAlarm, kAlarm);
+    rt::call(c, kGetTime);
+    const uint64_t start = uint64_t{c.r[3]} << 32 | c.r[4];
+    c.r[3] = kAlarm, c.r[5] = static_cast<uint32_t>(start >> 32), c.r[6] = static_cast<uint32_t>(start);
+    c.r[7] = static_cast<uint32_t>(period >> 32), c.r[8] = static_cast<uint32_t>(period), c.r[9] = kFnPeriodic;
+    rt::call(c, kSetPeriodicAlarm);
+    const uint64_t fire = uint64_t{rt::peek32(kAlarm + 8)} << 32 | rt::peek32(kAlarm + 12);
+    os(c, kCancelAlarm, kAlarm);
+    punchout::request_pause(false);
+    parked.join();
+    note(fire == start ? "at the start" : fire == start + period ? "a period late" : "elsewhere");
+    expect("a periodic alarm started now first fires now", {"at the start"});
+}
+
 // A periodic alarm whose firing waits (interrupts off) while more periods pass fires once when
 // they're back on, its next time after then: the OS's DecrementerExceptionCallback takes it off
 // the queue and reinserts it (InsertAlarm) only when its interrupt is taken.
@@ -762,6 +784,7 @@ int main(int argc, char** argv) {
     test_alarm_order(c);
     test_sleep_resumed(c);
     test_periodic_alarm(c);
+    test_periodic_now(c);
     test_periodic_backlog(c);
     test_interrupts(c);
     test_safe_points(c);
