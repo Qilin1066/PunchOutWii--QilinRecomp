@@ -1297,7 +1297,7 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         c.format = ((command >> 3) & 15) / 2 + (((command >> 3) & 1) * 8) + (((command >> 15) & 1) ? 0x100 : 0);  // + intensity flag
         c.dest_width = uint32_t(c.half_scale ? c.src[2] / 2 : c.src[2]);
         c.dest_height = uint32_t(c.half_scale ? c.src[3] / 2 : c.src[3]);
-        c.texture = texture_from_copy(c.dest, c.dest_width, c.dest_height, f);
+        c.texture = texture_from_copy(c.dest, c.dest_width, c.dest_height, c.format, f);
     }
     f.packets.push_back({Packet::kCopy, uint32_t(f.copies.size())});
     f.copies.push_back(c);
