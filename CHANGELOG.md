@@ -37,6 +37,16 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - **The HUD moved in from the screen's edges** (Simpsons Road Rage's design, on the GameCube/Wii family's HUD placement): `[display] hud_placement = original|custom` with `hud_inset_x` and `hud_inset_y` (0-25 percent), and the Display page's *HUD placement* with its two sliders and *Reset to original*. Parts at the sides of the view move in by the horizontal inset, those also at the top or bottom by the vertical one; the middle stays. It works at the console's own shape as well as on a wider picture.
 - **The sound device** (Billy Hatcher's): `[controls] sound_device`, a playback device by its name, and the Controls page's *Sound device* list, from the next start. One that isn't connected, or won't open, plays on the system's default, as before. `qilin_audio_callback_test` plays through a named device and a missing one.
 
+### Performance
+
+- **Performance**: GX RGB565 and RGB5A3 texture decoding uses vector rows for full tiles on x86-64.
+- **Performance**: GX CMPR decompression blends packed colours and writes pixel rows in blocks.
+- **Performance**: GX C4 and C8 texture decoding expands the palette once per large mip and uses it for each output row.
+- **Performance**: texture-cache cleanup skips frames before its earliest possible expiry, keeping the same release deadlines for decoded textures and EFB copies.
+- **Performance**: full GX RGBA8 texture tiles interleave their colour planes in vector rows on x86-64 and AArch64.
+- **Performance**: the GX recorder reuses a decoded vertex format and plan when the relevant CP registers match. Indexed vertex data is read from guest memory on each draw.
+- **Performance**: verified SDK routines now use native host memory operations in cached guest RAM (`memcpy`, `__fill_mem`, `strlen`, `memcmp`, `strncmp`). Transfers that need the original interrupt or hardware behaviour use the lifted routines.
+
 ## [0.24.2] - 2026-12-08
 
 ### Fixed
