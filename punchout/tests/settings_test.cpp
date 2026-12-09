@@ -126,6 +126,17 @@ int main() {
     check(error_of("[controls]\nplus = key:F1\n").find("kept for the program") != std::string::npos, "F1 can't be bound");
     check(error_of("[controls]\nplus = key:escape\n").find("kept for the program") != std::string::npos, "nor Escape");
     check(error_of("[controls]\nplus = key:F9\n").find("kept for the program") != std::string::npos, "nor F9 (a capture)");
+    {  // the comma key, as the menu binds it (SDL names it ","), is written key:, and read back
+        punchout::Settings s = punchout::default_settings(), back;
+        s.controls[punchout::kCtlA] = {Binding{Binding::kKey, 0, ","}, Binding{Binding::kPad, host::kPadB, {}}};
+        s.controls[punchout::kCtlOne] = {Binding{Binding::kPad, host::kPadA, {}}, Binding{Binding::kKey, 0, ","}};
+        std::string e;
+        check(punchout::parse_settings(punchout::settings_text(s), back, e) && back.controls[punchout::kCtlA] == s.controls[punchout::kCtlA] &&
+                  back.controls[punchout::kCtlOne] == s.controls[punchout::kCtlOne],
+              "the comma key reads back from the file, first or last in a list");
+        check(error_of("[controls]\na = key:, pad:B\n").find("needs a key's name") != std::string::npos,
+              "but key: followed by another input is still a key without a name");
+    }
     {
         punchout::Settings s;
         std::string e;

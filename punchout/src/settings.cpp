@@ -50,6 +50,25 @@ std::string lower(std::string s) {
     return s;
 }
 
+// A list of inputs split at its commas. The comma key is written key:, (the settings menu binds it
+// by its SDL name): a "key:" that a comma ends, with nothing but spaces before the next comma or
+// the end, takes that comma as its name.
+std::vector<std::string> input_items(const std::string& value) {
+    std::vector<std::string> items;
+    for (size_t at = 0;;) {
+        size_t comma = value.find(',', at);
+        std::string item = value.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        if (comma != std::string::npos && lower(trim(item)) == "key:") {
+            const size_t next = value.find(',', comma + 1);
+            if (trim(value.substr(comma + 1, next == std::string::npos ? std::string::npos : next - comma - 1)).empty())
+                item += ',', comma = next;
+        }
+        items.push_back(std::move(item));
+        if (comma == std::string::npos) return items;
+        at = comma + 1;
+    }
+}
+
 bool parse_binding(const std::string& text, Binding& b, std::string& why) {
     const std::string t = trim(text);
     const std::string l = lower(t);
@@ -446,8 +465,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (c == kControlCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home), rumble, speaker or second_player");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
-        std::istringstream items(value);
-        for (std::string item; std::getline(items, item, ',');) {
+        for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
             if (legacy && lower(trim(item)) == "key:escape") item = "key:H";  // Escape opens the menu now
             Binding b;

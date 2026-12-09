@@ -138,6 +138,10 @@ struct Slot {
     VkFence fence = VK_NULL_HANDLE;
     Buffer vertices, indices, states, staging;
     VkDescriptorPool descriptors = VK_NULL_HANDLE;
+    // More descriptor sets for a frame that needs more than `descriptors` holds (made as they're
+    // first needed, kept for the frames after); `more_used`: those this frame has drawn from.
+    std::vector<VkDescriptorPool> more_descriptors;
+    size_t more_used = 0;
     std::vector<Spare> garbage;  // images this frame stopped using: spare once its fence has passed
 };
 
@@ -558,13 +562,7 @@ struct Renderer::Impl {
             VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
             check(vkCreateFence(gpu.device, &fi, nullptr, &s.fence), "vkCreateFence");
-            const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
-                                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8 * 4096 + 256}};
-            VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            dpi.maxSets = 4096 + 260;
-            dpi.poolSizeCount = 2;
-            dpi.pPoolSizes = sizes;
-            check(vkCreateDescriptorPool(gpu.device, &dpi, nullptr, &s.descriptors), "vkCreateDescriptorPool");
+            s.descriptors = descriptor_pool();
         }
         gx_vert = module(gpu.device, kGxVert, sizeof kGxVert);
         gx_frag = module(gpu.device, kGxFrag, sizeof kGxFrag);
@@ -1189,6 +1187,10 @@ struct Renderer::Impl {
                 std::fclose(f);
             }
         }
+        if (!data.empty() && !gpu.pipeline_cache_fits(data.data(), data.size())) {
+            rt::log("render: the saved pipelines are another GPU's or driver's, or damaged: starting without them");
+            data.clear();
+        }
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         ci.initialDataSize = data.size();
         ci.pInitialData = data.empty() ? nullptr : data.data();
@@ -1348,13 +1350,38 @@ struct Renderer::Impl {
         }
     }
 
+    VkDescriptorPool descriptor_pool() const {
+        const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8 * 4096 + 256}};
+        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = 4096 + 260;
+        dpi.poolSizeCount = 2;
+        dpi.pPoolSizes = sizes;
+        VkDescriptorPool pool;
+        check(vkCreateDescriptorPool(gpu.device, &dpi, nullptr, &pool), "vkCreateDescriptorPool");
+        return pool;
+    }
+    void reset_descriptors(Slot& s) {
+        check(vkResetDescriptorPool(gpu.device, s.descriptors, 0), "vkResetDescriptorPool");
+        for (size_t i = 0; i < s.more_used; ++i) check(vkResetDescriptorPool(gpu.device, s.more_descriptors[i], 0), "vkResetDescriptorPool");
+        s.more_used = 0;
+    }
+
     VkDescriptorSet allocate(Slot& s, VkDescriptorSetLayout layout) {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = s.descriptors;
+        ai.descriptorPool = s.more_used ? s.more_descriptors[s.more_used - 1] : s.descriptors;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &layout;
         VkDescriptorSet set;
-        if (vkAllocateDescriptorSets(gpu.device, &ai, &set) != VK_SUCCESS) rt::fatal(nullptr, "render: out of descriptor sets in a frame");
+        // A pool used up (a frame with more than 4096 textures and samplers): the next one.
+        while (vkAllocateDescriptorSets(gpu.device, &ai, &set) != VK_SUCCESS) {
+            if (s.more_used == s.more_descriptors.size()) {
+                if (s.more_descriptors.size() == 15) rt::fatal(nullptr, "render: out of descriptor sets in a frame");
+                s.more_descriptors.push_back(descriptor_pool());
+                rt::log("render: a frame needs more descriptor sets: %zu pools of them", s.more_descriptors.size() + 1);
+            }
+            ai.descriptorPool = s.more_descriptors[s.more_used++];
+        }
         return set;
     }
 
@@ -1528,6 +1555,9 @@ struct Renderer::Impl {
             vkCmdSetDepthTestEnable(cmd, c.clear_depth);
             vkCmdSetDepthWriteEnable(cmd, c.clear_depth);
             vkCmdSetDepthCompareOp(cmd, VK_COMPARE_OP_ALWAYS);
+            // (The topology is dynamic in the clear pipeline too: left alone it was the last draw's,
+            // lines or points, or never set in a frame that starts with a clear: VUID-vkCmdDraw-None-07842.)
+            vkCmdSetPrimitiveTopology(cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
             const VkViewport cv{float(c.src[0] * int(scale)), float(c.src[1] * int(scale)), float(c.src[2] * int(scale)),
                                 float(c.src[3] * int(scale)), 0, 1};
             VkRect2D cs{{c.src[0] * int(scale), c.src[1] * int(scale)}, {uint32_t(c.src[2]) * scale, uint32_t(c.src[3]) * scale}};
@@ -1718,7 +1748,7 @@ struct Renderer::Impl {
             timed[slot] = false;
         }
         recycle(s);
-        check(vkResetDescriptorPool(gpu.device, s.descriptors, 0), "vkResetDescriptorPool");
+        reset_descriptors(s);
         // One buffer: the full vertices, the compact ones, then zeros for the
         // attributes the compact layout lacks.
         const size_t full_bytes = f.vertices.size() * sizeof(gx::Vertex), small_bytes = f.small.size() * sizeof(gx::SmallVertex);
@@ -2127,7 +2157,7 @@ struct Renderer::Impl {
             }
             between_timed[between_slot] = false;
         }
-        check(vkResetDescriptorPool(gpu.device, s.descriptors, 0), "vkResetDescriptorPool");
+        reset_descriptors(s);
         ensure(s.states, std::max<size_t>(1, f.states.size()) * sizeof(gx::State), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         blender.states(f, phase, static_cast<gx::State*>(s.states.mapped));
         if (!efb_between.image) {
@@ -2276,6 +2306,7 @@ struct Renderer::Impl {
             s.states.destroy(gpu);
             s.staging.destroy(gpu);
             vkDestroyDescriptorPool(gpu.device, s.descriptors, nullptr);
+            for (VkDescriptorPool more : s.more_descriptors) vkDestroyDescriptorPool(gpu.device, more, nullptr);
             vkDestroyFence(gpu.device, s.fence, nullptr);
             vkDestroyCommandPool(gpu.device, s.pool, nullptr);
         }
