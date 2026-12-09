@@ -698,11 +698,16 @@ QILIN_RECORDER_INLINE void fused_step(const FusedIn& in, const uint8_t* p, V& v)
         v.uv[slot][1] = float(int16_t(be16(d + 2))) * scale;
     }
 }
+// A vertex's steps, forced inline (as a lambda over the index sequence, MSVC called it for every vertex).
+template <class V, unsigned Index, Code... C, size_t... I>
+QILIN_RECORDER_INLINE void fused_vertex(const FusedIn& in, const uint8_t* p, V& v, std::index_sequence<I...>) {
+    static constexpr auto kAt = code_offsets<Index, C...>();
+    (fused_step<Index, C, kAt[I]>(in, p, v), ...);
+}
 template <class V, unsigned Index, Code... C>
 size_t decode_fused(const Registers& r, const Format& f, const Plan& pl, const uint8_t* data, uint32_t count, V* out) {
     constexpr bool kFull = std::is_same_v<V, Vertex>;
     constexpr unsigned kSize = (code_bytes(C, Index) + ...);
-    static constexpr auto kAt = code_offsets<Index, C...>();
     constexpr bool kNormal = ((C == kCNrmF || C == kCNrmS8 || C == kCNrmS16) || ...), kColor = ((C == kCColRGBA8) || ...);
     uint32_t m0 = 0, m1 = 0;
     for (int k = 0; k < 4; ++k) m0 |= uint32_t(pl.mtx[k]) << (8 * k), m1 |= uint32_t(pl.mtx[4 + k]) << (8 * k);
@@ -716,7 +721,7 @@ size_t decode_fused(const Registers& r, const Format& f, const Plan& pl, const u
         if constexpr (!kColor) std::memset(v.color0, 255, 4), std::memset(v.color1, 255, 4);
         std::memset(v.uv, 0, sizeof v.uv);
         v.matrices[0] = m0, v.matrices[1] = m1, v.matrices[2] = m2;
-        [&]<size_t... I>(std::index_sequence<I...>) { (fused_step<Index, C, kAt[I]>(in, p, v), ...); }(std::make_index_sequence<sizeof...(C)>{});
+        fused_vertex<V, Index, C...>(in, p, v, std::make_index_sequence<sizeof...(C)>{});
     }
     if constexpr (kNormal) std::memcpy(g_last_normal, out[count - 1].normal, 12);
     return size_t(kSize) * count;
