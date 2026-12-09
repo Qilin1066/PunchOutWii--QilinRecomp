@@ -13,6 +13,10 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <system_error>
+#if defined(_WIN32)
+#include <share.h>
+#endif
 
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
@@ -59,6 +63,40 @@ int move_test() {
     }
     check(read(before / "nand" / "save.bin") == "held" && !fs::exists(now, ec), "with the saves there, and nothing in the new place");
     check(qilin::host::move_old_folder(before, now) == now && read(now / "nand" / "save.bin") == "held", "the next start moves it");
+#endif
+    // Another drive (the roaming AppData redirected, as domains do): a rename can't cross
+    // (EXDEV; ERROR_NOT_SAME_DEVICE on Windows), and the move failed at every start. Copied, then
+    // the old folder deleted.
+    const auto other_drive = [](const fs::path&, const fs::path&, std::error_code& e) { e = std::make_error_code(std::errc::cross_device_link); };
+#if defined(_WIN32)
+    check(std::error_code(17, std::system_category()) == std::errc::cross_device_link, "(Windows' ERROR_NOT_SAME_DEVICE is the same error)");
+#endif
+    fs::remove_all(base, ec);
+    put(before / "nand" / "title" / "save.bin", "saved");
+    put(before / "punchout.ini", "[controls]\n");
+    put(before / "punchout.lock", "");
+    put(now.parent_path() / "punchout.copying-1" / "half.bin", "half");  // a copy cut short before
+    check(qilin::host::move_old_folder(before, now, other_drive) == now && read(now / "nand" / "title" / "save.bin") == "saved" &&
+              read(now / "punchout.ini") == "[controls]\n" && !fs::exists(now / "punchout.lock", ec),
+          "on another drive the old folder is copied to the new place");
+    check(!fs::exists(before.parent_path(), ec) && !fs::exists(now.parent_path() / "punchout.copying-1", ec) &&
+              std::distance(fs::directory_iterator(now.parent_path()), {}) == 1,
+          "then deleted, with SDL's folder above it and a copy cut short before");
+#if defined(_WIN32)
+    // A file that can't be read (held open, unshared) stops the copy: the old folder stays whole.
+    fs::remove_all(base, ec);
+    put(before / "nand" / "save.bin", "held");
+    put(before / "nand" / "other.bin", "other");
+    {
+        FILE* held = _wfsopen((before / "nand" / "save.bin").c_str(), L"rb", _SH_DENYRW);
+        check(held && qilin::host::move_old_folder(before, now, other_drive) == before, "a copy refused plays from the old place");
+        if (held) std::fclose(held);
+    }
+    check(read(before / "nand" / "save.bin") == "held" && read(before / "nand" / "other.bin") == "other" && !fs::exists(now, ec) &&
+              std::distance(fs::directory_iterator(now.parent_path()), {}) == 0,
+          "with the old folder whole, and nothing in the new place");
+    check(qilin::host::move_old_folder(before, now, other_drive) == now && read(now / "nand" / "save.bin") == "held" && !fs::exists(before, ec),
+          "the next start copies it");
 #endif
     fs::remove_all(base, ec);
     return failures ? 1 : 0;

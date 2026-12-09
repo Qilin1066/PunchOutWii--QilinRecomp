@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <system_error>
 
 namespace qilin::host {
 
@@ -17,10 +18,13 @@ namespace qilin::host {
 // what's there moves here once.
 std::filesystem::path user_folder();
 // user_folder's move of v0.17.0's folder `before` to `now` (given here for the test): the folder to
-// play from, `now`, or `before` while the move fails (a file in it held open, another drive), and
-// the next start tries again. An empty `before` (SDL makes it when asked) is removed, with its
-// parent if that's empty too; nothing moves onto a `now` that is there already.
-std::filesystem::path move_old_folder(const std::filesystem::path& before, const std::filesystem::path& now);
+// play from, `now`, or `before` while the move fails (a file in it held open), and the next start
+// tries again. On another drive (a redirected roaming AppData) it is copied, every file synced,
+// renamed into place once whole, then `before` deleted. An empty `before` (SDL makes it when asked)
+// is removed, with its parent if that's empty too; nothing moves onto a `now` that is there
+// already. `rename` stands in for std::filesystem::rename (the test's, for another drive).
+std::filesystem::path move_old_folder(const std::filesystem::path& before, const std::filesystem::path& now,
+                                      void (*rename)(const std::filesystem::path&, const std::filesystem::path&, std::error_code&) = nullptr);
 
 // One copy of the game to a data folder: two would overwrite each other's settings, saves,
 // pipeline cache and log. Takes `punchout.lock` in user_folder() for this process (held until it
