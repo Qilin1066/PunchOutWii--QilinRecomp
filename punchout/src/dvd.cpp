@@ -159,7 +159,7 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
             return false;
         }
         std::memset(rt::guest_ptr(addr), 0, length);  // reads past the end of the file, up to the 32-byte unit, give zeros
-        const bool sought = std::fseek(f, static_cast<long>(offset), SEEK_SET) == 0;
+        const bool sought = rt::seek_file(f, offset, SEEK_SET);
         const size_t got = sought ? std::fread(rt::guest_ptr(addr), 1, length, f) : 0;
         std::fclose(f);
         why = "a short read";
