@@ -190,7 +190,7 @@ int32_t do_close(Cpu& c, uint32_t info) {
         std::string error;
         if (!backup_save(g_root, target, error)) { rt::log("saves: %s", error.c_str()); synced = false; }
     }
-    if (synced) fs::rename(copy, target, ec);
+    if (synced) rt::rename_file(copy, target, ec);
     if (!synced || ec) {
         rt::log("saves: %s couldn't be written (%s): the one before it is kept", qilin::utf8_path(target).c_str(),
                 synced ? ec.message().c_str() : "writing, flushing or backing it up failed");
