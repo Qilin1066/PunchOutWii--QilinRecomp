@@ -144,6 +144,7 @@ int main() {
         check(next_vblank(1000, 0, p) == p && next_vblank(p - 1, 0, p) == p && next_vblank(p, 0, p) == 2 * p,
               "the next vblank after now (one at this instant has gone)");
         check(next_vblank(10 * p + 5, 3 * p, p) == 11 * p && next_vblank(100, 3 * p, p) == p, "from any one vblank's time, later or earlier than now");
+        check(next_vblank(12345, 999, 0) == 12345, "no period known: now");
     }
 
     if (failures) return EXIT_FAILURE;
