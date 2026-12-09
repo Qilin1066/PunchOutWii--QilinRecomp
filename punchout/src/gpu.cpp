@@ -140,7 +140,8 @@ unsigned vertex_size(unsigned vat) {
         if (how == 1) size += (nbt ? 9 : 3) * component_size((a >> 10) & 7);
         else if (how) size += index_size(how) * (nbt && index3 ? 3 : 1);
     }
-    static constexpr unsigned kColor[8] = {2, 3, 4, 2, 3, 4, 0, 0};  // 565, 888, 888x, 4444, 6666, 8888
+    // 565, 888, 888x, 4444, 6666, 8888; 6 and 7, undefined, as the recorder reads them (color_size: as 8888).
+    static constexpr unsigned kColor[8] = {2, 3, 4, 2, 3, 4, 4, 4};
     size += part((lo >> 13) & 3, kColor[(a >> 14) & 7]);
     size += part((lo >> 15) & 3, kColor[(a >> 18) & 7]);
     // Texture coordinates: count bit and format for each of the eight.
@@ -268,7 +269,8 @@ void call_display_list(Cpu& c, uint32_t address, uint32_t size) {
     // (GXCallDisplayList passes the caller's pointer) reaches the same memory.
     const uint32_t va = (address & 0x1FFFFFE0u) + 0x80000000u;
     size &= ~31u;
-    if (!((va >= 0x80000000u && va + size <= 0x81800000u) || (va >= 0x90000000u && va + size <= 0x94000000u)))
+    const uint64_t end = uint64_t{va} + size;  // (in 32 bits, a size of 1.75 GB or more wrapped and passed)
+    if (!((va >= 0x80000000u && end <= 0x81800000u) || (va >= 0x90000000u && end <= 0x94000000u)))
         rt::fatal(reported(c), "GX display list at %08X (%u bytes) is outside MEM1 and MEM2", address, size);
     ++g_stats.display_lists;
     size_t used = 0;
