@@ -269,7 +269,8 @@ void call_display_list(Cpu& c, uint32_t address, uint32_t size) {
     // (GXCallDisplayList passes the caller's pointer) reaches the same memory.
     const uint32_t va = (address & 0x1FFFFFE0u) + 0x80000000u;
     size &= ~31u;
-    if (!((va >= 0x80000000u && va + size <= 0x81800000u) || (va >= 0x90000000u && va + size <= 0x94000000u)))
+    const uint64_t end = uint64_t{va} + size;  // (in 32 bits, a size of 1.75 GB or more wrapped and passed)
+    if (!((va >= 0x80000000u && end <= 0x81800000u) || (va >= 0x90000000u && end <= 0x94000000u)))
         rt::fatal(reported(c), "GX display list at %08X (%u bytes) is outside MEM1 and MEM2", address, size);
     ++g_stats.display_lists;
     size_t used = 0;
