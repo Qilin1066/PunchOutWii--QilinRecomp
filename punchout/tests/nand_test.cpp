@@ -69,6 +69,12 @@ int main() {
           "length query reads correct length");
     check(call("NANDSeek", info, 0, 1) == 3, "length query preserves position");
     check(call("NANDSeek", info, 0, 7) == -8, "invalid seek origin rejected");
+    // Outside the file: refused, as the console's file system does, and the position kept.
+    check(call("NANDSeek", info, 9, 0) == -8 && call("NANDSeek", info, 1, 2) == -8 && call("NANDSeek", info, uint32_t(-4), 1) == -8,
+          "a seek past the end or before the start is refused");
+    check(call("NANDSeek", info, 0, 1) == 3, "and the position stays");
+    check(call("NANDSeek", info, 0, 2) == 8 && call("NANDSeek", info, uint32_t(-2), 1) == 6, "the end itself, and back from there");
+    check(call("NANDSeek", info, 3, 0) == 3, "back to where it was");
     // A read, then a write with no seek between: the write goes where the read stopped.
     check(call("NANDSeek", info, 0, 0) == 0 && call("NANDRead", info, buffer + 16, 3) == 3, "read the first three bytes");
     std::memcpy(rt::guest_ptr(buffer + 16), "X", 1);

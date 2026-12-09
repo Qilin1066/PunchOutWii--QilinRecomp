@@ -219,9 +219,20 @@ int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
 }
 int32_t do_seek(Cpu& c, uint32_t info, int32_t offset, uint32_t whence) {  // 0 start, 1 current, 2 end
     FILE* f = file_of(c, info);
-    if (whence > 2 || !rt::seek_file(f, offset, whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END)) return kInvalid;
-    const int64_t at = rt::tell_file(f);
-    return at < 0 || at > std::numeric_limits<int32_t>::max() ? kInvalid : static_cast<int32_t>(at);
+    if (whence > 2) return kInvalid;
+    // The console's file system takes no position outside the file: one past its end, which a host
+    // file allows, is refused (INVALID) and the position stays, as IOS's ISFS_Seek does (Dolphin's
+    // HostFileSystem::SeekFile: "differs from POSIX"). Before, the seek succeeded and a read there
+    // got nothing, or a write made a file with a gap the console never would.
+    const int64_t here = rt::tell_file(f);
+    if (here < 0 || !rt::seek_file(f, 0, SEEK_END)) return kInvalid;
+    const int64_t size = rt::tell_file(f);
+    const int64_t at = (whence == 0 ? 0 : whence == 1 ? here : size) + offset;
+    if (size < 0 || at < 0 || at > size || at > std::numeric_limits<int32_t>::max()) {
+        (void)rt::seek_file(f, here, SEEK_SET);
+        return kInvalid;
+    }
+    return rt::seek_file(f, at, SEEK_SET) ? static_cast<int32_t>(at) : kInvalid;
 }
 int32_t do_length(Cpu& c, uint32_t info, uint32_t out) {
     FILE* f = file_of(c, info);
