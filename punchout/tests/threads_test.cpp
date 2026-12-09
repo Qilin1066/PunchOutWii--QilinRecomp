@@ -86,6 +86,7 @@ constexpr uint32_t kFnHigh = 0x80004000u, kFnLowSender = 0x80004010u, kFnMutexTa
                    kFnCounter = 0x80004030u, kFnExiter = 0x80004040u, kFnAlarm = 0x80004050u,
                    kFnSelf = 0x80004060u, kFnHolder = 0x80004070u, kFnWanter = 0x80004080u, kFnMiddle = 0x80004090u, kFnCancelled = 0x800040A0u, kFnOldSleep = 0x800040B0u, kFnNewSleep = 0x800040C0u, kFnChain = 0x800040D0u, kFnChainWaiter = 0x800040E0u;
 constexpr uint32_t kFnResumeA = 0x800040F0u, kFnLoopingHandler = 0x80004100u;
+constexpr uint32_t kFnJoiner = 0x80004120u, kFnSelfCancel = 0x80004130u;
 constexpr uint32_t kFnPeriodic = 0x80004200u, kFnInterrupt = 0x80004210u;
 
 // A lifted loop as qilin lift emits it: each time round its back edge tests
@@ -199,6 +200,14 @@ void fn_chain_waiter(Cpu& c) { os(c, kLockMutex, kMutex + 0x40); os(c, kUnlockMu
 void fn_resume_a(Cpu& c) {  // an alarm handler that readies thread A
     os(c, kResumeThread, kThreadA);
 }
+void fn_joiner(Cpu& c) {  // joins A
+    const uint32_t joined = os(c, kJoinThread, kThreadA, kOut);
+    note("B join " + std::to_string(joined) + " " + std::to_string(rt::peek32(kOut)));
+}
+void fn_self_cancel(Cpu& c) {
+    os(c, kCancelThread, os(c, kGetCurrentThread));
+    note("FAIL a thread went on after cancelling itself");
+}
 void fn_looping_handler(Cpu& c) {  // one that readies A, then loops: nothing may switch inside it
     os(c, kResumeThread, kThreadA);
     lifted_loop(c, 10);
@@ -227,6 +236,7 @@ const rt::FunctionEntry kFunctions[] = {  // sorted by address
     {kFnCancelled, fn_cancelled}, {kFnOldSleep, fn_old_sleep}, {kFnNewSleep, fn_new_sleep},
     {kFnChain, fn_chain}, {kFnChainWaiter, fn_chain_waiter},
     {kFnResumeA, fn_resume_a}, {kFnLoopingHandler, fn_looping_handler},
+    {kFnJoiner, fn_joiner}, {kFnSelfCancel, fn_self_cancel},
     {kFnPeriodic, fn_periodic}, {kFnInterrupt, fn_interrupt},
     STUB(kCreateAlarm),
     STUB(kSetAlarm),
@@ -374,6 +384,34 @@ void test_exit(Cpu& c) {
     note("join " + std::to_string(os(c, kJoinThread, kThreadA, kOut)));
     expect("OSExitThread ends a thread with its value and releases its mutexes",
            {"exiter", "owner 0", "join 1 99", "high 4", "join 0"});
+}
+
+// OSJoinThread as the OS's (Wii Play's copy, 8004E800): one joiner waits, another finds the
+// queue taken and gets FALSE at once; a joined thread reads as state 0 and can't be joined
+// again; a detached one reads as 0 when it ends; one that cancels itself keeps the value it was
+// created with (-1), as OSCancelThread stores none.
+void test_join(Cpu& c) {
+    create(c, kThreadA, kFnHigh, 7, kStackA, 20);
+    os(c, kResumeThread, kThreadA);
+    create(c, kThreadB, kFnJoiner, 0, kStackB, 8);
+    os(c, kResumeThread, kThreadB);  // runs at once, and waits for A
+    note("main join " + std::to_string(os(c, kJoinThread, kThreadA, kOut)));
+    os(c, kJoinThread, kThreadB, 0);  // main waits: A runs, then B
+    note("A state " + std::to_string(rt::peek16(kThreadA + 0x2C8)));
+    note("again " + std::to_string(os(c, kJoinThread, kThreadA, kOut)));
+    create(c, kThreadA, kFnHigh, 9, kStackA, 8, true);
+    os(c, kResumeThread, kThreadA);
+    char detached[64];
+    std::snprintf(detached, sizeof detached, "detached state %u val %08X", rt::peek16(kThreadA + 0x2C8), rt::peek32(kThreadA + 0x2D8));
+    note(detached);
+    create(c, kThreadA, kFnSelfCancel, 0, kStackA, 8);
+    os(c, kResumeThread, kThreadA);
+    rt::poke32(kOut, 0);
+    const uint32_t joined = os(c, kJoinThread, kThreadA, kOut);
+    note("self-cancel join " + std::to_string(joined) + " " + std::to_string(static_cast<int32_t>(rt::peek32(kOut))));
+    expect("OSJoinThread: one joiner, state 0 once joined or detached and ended; a self-cancel stores no value",
+           {"main join 0", "high 7", "B join 1 42", "A state 0", "again 0", "high 9", "detached state 0 val FFFFFFFF",
+            "self-cancel join 1 -1"});
 }
 
 void test_cancellation(Cpu& c) {
@@ -646,6 +684,7 @@ int main(int argc, char** argv) {
     test_priority_inheritance(c);
     test_yield_and_suspend(c);
     test_exit(c);
+    test_join(c);
     test_cancellation(c);
     test_donation_withdrawal(c);
     test_alarm_and_sleep(c);
