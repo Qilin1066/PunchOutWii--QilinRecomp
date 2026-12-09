@@ -316,8 +316,9 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
                 g_vbl.delta * 100.0);
         g_vbl.slack_sum = 0, g_vbl.slack_count = 0, g_vbl.late = 0;
     }
-    if (audio && sound_pushes) {
-        const double queued = sound_sum / double(sound_pushes), period = audio->device_period_ms();
+    // (Said whenever the device ran dry, pushes or not: a game stalled for the whole 5 s too.)
+    if (audio && (sound_pushes || sound.empty || sound.dropped)) {
+        const double queued = sound_pushes ? sound_sum / double(sound_pushes) : 0.0, period = audio->device_period_ms();
         rt::log("  sound: %.1f ms queued on average (aiming for %.0f), %.1f at most, then the device's %.1f ms: about %.0f ms behind the game; "
                 "played at %.4fx; ran dry %u times, dropped %.0f ms in %u times%s",
                 queued, audio->target_ms(), sound.max_ms, period, queued + period, sound.ratio, sound.empty, sound.dropped_ms, sound.dropped,
