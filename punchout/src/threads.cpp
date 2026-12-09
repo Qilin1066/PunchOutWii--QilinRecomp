@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <memory>
@@ -261,13 +262,15 @@ struct Alarm {
     uint64_t fire = 0, period = 0;
     uint32_t handler = 0;
     uint64_t generation = 0;
+    uint64_t order = 0;  // when it went into the OS's alarm queue (g_order)
 };
 std::map<uint32_t, Alarm> g_alarms;
-uint64_t g_generation = 0;
+uint64_t g_generation = 0, g_order = 0;
 struct Wake {
     uint64_t at;
     uint32_t thread;
     uint64_t generation;
+    uint64_t order;
 };
 uint64_t g_sleep_generation = 0;
 std::vector<Wake> g_sleepers;  // OSSleepTicks
@@ -275,37 +278,49 @@ int resume(Cpu& c, Thread* t);
 
 void poll_alarms() {
     const uint64_t now = time_base();
+    // What is due goes to the interrupts in the order the OS's alarm queue fires it: by time, and
+    // among equal times in the order set (InsertAlarm puts an alarm after those of its time), not
+    // by the alarms' addresses. (Several are due at once after a stretch with no safe point.)
+    struct Due {
+        uint64_t fire, order;
+        std::function<void(Cpu&)> work;
+    };
+    std::vector<Due> due;
     for (auto& [a, al] : g_alarms) {
         if (al.handler == 0 || al.fire > now) continue;
         const uint64_t gen = al.generation;
         const uint32_t handler = al.handler, alarm = a;
+        due.push_back({al.fire, al.order, {}});
         if (al.period) {
             al.fire += al.period * ((now - al.fire) / al.period + 1);
+            al.order = ++g_order;
             rt::poke32(a + 8, static_cast<uint32_t>(al.fire >> 32));
             rt::poke32(a + 12, static_cast<uint32_t>(al.fire));
         } else {
             al.handler = 0;  // one-shot: disarmed before its handler runs
         }
-        post_interrupt([alarm, handler, gen](Cpu& c) {
+        due.back().work = [alarm, handler, gen](Cpu& c) {
             const auto it = g_alarms.find(alarm);
             if (it == g_alarms.end() || it->second.generation != gen) return;  // cancelled or set again since
             if (!it->second.period) rt::poke32(alarm, 0);
             guest_callback(c, handler, alarm, g_current ? g_current->guest : 0);
-        });
+        };
     }
     for (size_t i = 0; i < g_sleepers.size();) {
         if (g_sleepers[i].at <= now) {
             const uint32_t t = g_sleepers[i].thread;
             const uint64_t generation = g_sleepers[i].generation;
-            g_sleepers.erase(g_sleepers.begin() + static_cast<long>(i));
-            post_interrupt([t, generation](Cpu& c) {  // the OS's SleepAlarmHandler: OSResumeThread
+            due.push_back({g_sleepers[i].at, g_sleepers[i].order, [t, generation](Cpu& c) {  // the OS's SleepAlarmHandler: OSResumeThread
                 const auto it = g_threads.find(t);
                 if (it != g_threads.end() && it->second->sleep_generation == generation) resume(c, it->second.get());
-            });
+            }});
+            g_sleepers.erase(g_sleepers.begin() + static_cast<long>(i));
         } else {
             ++i;
         }
     }
+    std::ranges::sort(due, [](const Due& x, const Due& y) { return x.fire != y.fire ? x.fire < y.fire : x.order < y.order; });
+    for (Due& d : due) post_interrupt(std::move(d.work));
 }
 uint64_t alarm_deadline() {
     uint64_t t = UINT64_MAX;
@@ -317,7 +332,7 @@ uint64_t alarm_deadline() {
 
 void arm(uint32_t a, uint64_t fire, uint64_t period, uint32_t handler) {
     Alarm& al = g_alarms[a];
-    al = {fire, period, handler, ++g_generation};
+    al = {fire, period, handler, ++g_generation, ++g_order};
     note_deadline(fire);  // for a lifted loop running when it comes (the poll clock)
     rt::poke32(a, handler);
     rt::poke32(a + 8, static_cast<uint32_t>(fire >> 32));
@@ -503,7 +518,7 @@ void OSSleepTicks(Cpu& c) {
     const uint64_t ticks = arg64(c, 3);
     Thread* me = g_current;
     const uint64_t generation = me->sleep_generation = ++g_sleep_generation;
-    g_sleepers.push_back({time_base() + ticks, me->guest, generation});
+    g_sleepers.push_back({time_base() + ticks, me->guest, generation, ++g_order});
     c.r[3] = me->guest;
     OSSuspendThread(c);
     std::erase_if(g_sleepers, [generation](const Wake& wake) { return wake.generation == generation; });
