@@ -385,7 +385,7 @@ int cmd_lift(const Args& a) {
         }
         if (++n % kChunk == 0) flush();
     }
-    flush();
+    if (!chunk.empty()) flush();  // (empty when the functions divide evenly into the files)
     while (a.files && files < a.files) flush();
     if (a.files && files != a.files) throw Failure{std::format("{} functions don't fit {} files", n, a.files)};
     header += "}  // namespace qilin::gen\n";
