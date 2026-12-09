@@ -13,21 +13,37 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "gpu.hpp"
+#include "boot.hpp"
 #include "gx.hpp"
 #include "hw.hpp"
+#include "os.hpp"
 #include "recorder.hpp"
 #include "qilin/rt/cpu.hpp"
 #include "qilin/rt/system.hpp"
 
 namespace rt = qilin::rt;
 
-namespace qilin::gen {  // no lifted code
-extern const ::qilin::rt::FunctionEntry kFunctions[] = {{0, nullptr}};
-extern const unsigned kFunctionCount = 0;
+// The pixel engine's interrupt handler the test installs, as GX's: it reads the token register and
+// acknowledges its interrupt.
+constexpr uint32_t kPeHandler = 0x80001000u;
+std::vector<uint32_t> g_handled, g_tokens;  // the interrupts the handler ran for; the token it read each time
+void pe_handler(qilin::rt::Cpu& c) {
+    const uint32_t n = c.r[3];
+    g_handled.push_back(n);
+    g_tokens.push_back(qilin::rt::read16(c, 0xCC00100Eu));
+    qilin::rt::write16(c, 0xCC00100Au, 3u | (n == 18 ? 4u : 8u));
+}
+
+namespace qilin::gen {  // no lifted code but the handler
+extern const ::qilin::rt::FunctionEntry kFunctions[] = {{kPeHandler, pe_handler}};
+extern const unsigned kFunctionCount = 1;
 extern const ::qilin::rt::ReplacedEntry kReplaced[] = {{0, nullptr, false}};
 extern const unsigned kReplacedCount = 0;
 }  // namespace qilin::gen
@@ -122,6 +138,33 @@ int main(int argc, char** argv) {
     const punchout::Stats colors = punchout::gpu_stats();
     check(colors.draws - after.draws == 2 && colors.vertices - after.vertices == 6,
           "vertex colours in the undefined formats 6 and 7 take four bytes (two primitives of 3 vertices)");
+
+    // The pixel engine's interrupts are levels until GX acknowledges them, as on the console: two
+    // tokens and two draw-dones that arrive before one poll make one token and one finish interrupt
+    // (the handler reads the later token once), not one each; after the acknowledgement the next
+    // token raises again.
+    const auto native = [](const char* name) {
+        for (const rt::Provided& p : punchout::os_replacements())
+            if (std::strcmp(p.name, name) == 0) return p.fn;
+        std::printf("FAIL no %s\n", name);
+        std::exit(1);
+    };
+    c.r[1] = 0x80200000u;  // a stack for the handler
+    for (uint32_t n : {18u, 19u}) c.r[3] = n, c.r[4] = kPeHandler, native("__OSSetInterruptHandler")(c);
+    c.r[3] = (0x80000000u >> 18) | (0x80000000u >> 19), native("__OSUnmaskInterrupts")(c);
+    rt::write16(c, 0xCC00100Au, 0xF);  // both interrupts on, both acknowledged (as GXInit)
+    const auto pe_round = [&](std::initializer_list<std::pair<uint32_t, uint32_t>> writes) {
+        for (const auto& [reg, value] : writes) bp(c, reg, value);
+        flush(c);
+        punchout::catch_up_gpu();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));  // (past the GPU's latency)
+        punchout::deliver_interrupts_idle(c);
+    };
+    pe_round({{0x48, 0x1111}, {0x48, 0x2222}, {0x45, 2}, {0x45, 2}});
+    check(g_handled == std::vector<uint32_t>{18, 19} && g_tokens[0] == 0x2222,
+          "two tokens and two draw-dones in one poll: one token interrupt (reading the later token) and one finish interrupt");
+    pe_round({{0x48, 0x3333}});
+    check(g_handled.size() == 3 && g_handled[2] == 18 && g_tokens[2] == 0x3333, "after the acknowledgement the next token raises again");
 
     stop.store(true);
     later.join();
