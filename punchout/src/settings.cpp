@@ -647,9 +647,10 @@ std::string settings_text(const Settings& s) {
         "# up/down/left/right are the player's directions (dodge, duck, block). one and two punch left and right;\n"
         "# a is the Star Punch, and the menus' OK. The pointer follows the mouse and the right stick.\n";
     for (unsigned c = 0; c < kControlCount; ++c) {
+        std::string list;
+        for (size_t i = 0; i < s.controls[c].size(); ++i) list += (i ? ", " : "") + binding_text(s.controls[c][i]);
         t += kControlNames[c];
-        t += " =";
-        for (size_t i = 0; i < s.controls[c].size(); ++i) t += (i ? ", " : " ") + binding_text(s.controls[c][i]);
+        t += list.empty() ? " =" : " = " + q(list);  // (a key can be called #: SDL's "Keypad #")
         t += "\n";
     }
     t += "\n"

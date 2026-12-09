@@ -137,6 +137,13 @@ int main() {
         check(error_of("[controls]\na = key:, pad:B\n").find("needs a key's name") != std::string::npos,
               "but key: followed by another input is still a key without a name");
     }
+    {  // a key whose name has a # (SDL's "Keypad #") isn't cut short there, as a comment
+        punchout::Settings s = punchout::default_settings(), back;
+        s.controls[punchout::kCtlA] = {Binding{Binding::kKey, 0, "Keypad #"}, Binding{Binding::kPad, host::kPadB, {}}};
+        std::string e;
+        check(punchout::parse_settings(punchout::settings_text(s), back, e) && back.controls[punchout::kCtlA] == s.controls[punchout::kCtlA],
+              "a key named with a # reads back from the file");
+    }
     {
         punchout::Settings s;
         std::string e;
