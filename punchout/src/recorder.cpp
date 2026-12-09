@@ -308,7 +308,7 @@ struct Plan {
     bool usable = true;
 };
 Plan plan_of(const Registers& r, const Format& f) {
-    Plan pl;
+    Plan pl{};
     const uint32_t ia = r.cp[0x30], ib = r.cp[0x40];
     pl.mtx[0] = uint8_t(ia & 63);
     for (int i = 0; i < 4; ++i) pl.mtx[1 + i] = uint8_t((ia >> (6 + 6 * i)) & 63);
@@ -336,6 +336,38 @@ Plan plan_of(const Registers& r, const Format& f) {
             pl.has |= kHasUv0 << t;
         }
     return pl;
+}
+
+struct VertexDecoder {
+    Format format{};
+    Plan plan{};
+    uint32_t bases[12]{}, strides[12]{};
+    uint32_t matrix_a = 0, matrix_b = 0;
+    bool ready = false;
+};
+
+const VertexDecoder& vertex_decoder(const Registers& r, unsigned vat) {
+    // Repeated primitives can reuse the attribute plan and array bounds. The
+    // vertex data itself is still read from guest memory at each draw.
+    static VertexDecoder decoders[8];
+    VertexDecoder& decoder = decoders[vat];
+    const Format& format = decoder.format;
+    const uint32_t* cp = r.cp;
+    if (decoder.ready && format.vcd_lo == cp[0x50] && format.vcd_hi == cp[0x60] &&
+        format.a == cp[0x70 + vat] && format.b == cp[0x80 + vat] && format.c == cp[0x90 + vat] &&
+        decoder.matrix_a == cp[0x30] && decoder.matrix_b == cp[0x40] &&
+        std::memcmp(decoder.bases, cp + 0xA0, sizeof decoder.bases) == 0 &&
+        std::memcmp(decoder.strides, cp + 0xB0, sizeof decoder.strides) == 0)
+        return decoder;
+
+    decoder.format = format_of(r, vat);
+    decoder.plan = plan_of(r, decoder.format);
+    std::memcpy(decoder.bases, cp + 0xA0, sizeof decoder.bases);
+    std::memcpy(decoder.strides, cp + 0xB0, sizeof decoder.strides);
+    decoder.matrix_a = cp[0x30];
+    decoder.matrix_b = cp[0x40];
+    decoder.ready = true;
+    return decoder;
 }
 
 // One vertex by its plan, straight into the frame's layout (Vertex, or
@@ -999,9 +1031,10 @@ void record_copy(const Registers& r, uint32_t command) {
 static void record_primitive_timed(const Registers& r, uint8_t opcode, const uint8_t* data, uint32_t count) {
     if (count == 0) return;
     Frame& f = *g_frame;
-    const Format fmt = format_of(r, opcode & 7);
+    const VertexDecoder& decoder = vertex_decoder(r, opcode & 7);
+    const Format& fmt = decoder.format;
+    const Plan& plan = decoder.plan;
     uint32_t has = 0;
-    const Plan plan = plan_of(r, fmt);
     if (g_dff_use) [[unlikely]]
         std::fill(std::begin(g_use_lo), std::end(g_use_lo), ~0u), std::fill(std::begin(g_use_hi), std::end(g_use_hi), 0u);
     // The compact layout when nothing needs the rest: no tangents or binormals
