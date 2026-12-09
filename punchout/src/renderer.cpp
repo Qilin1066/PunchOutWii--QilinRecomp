@@ -1242,7 +1242,9 @@ struct Renderer::Impl {
         // taking the maximum; without, level 0 only.
         sci.maxLod = s.mip ? float(s.max_lod) / 16.0f : 0.0f;
         sci.minLod = s.mip ? float(std::min(s.min_lod, s.max_lod)) / 16.0f : 0.0f;
-        sci.mipLodBias = s.mip ? float(s.lod_bias) / 32.0f : 0.0f;
+        // (Within what the device takes: GX's bias reaches -4, past the 2 a device may stop at.)
+        const float most = gpu.properties.limits.maxSamplerLodBias;
+        sci.mipLodBias = s.mip ? std::clamp(float(s.lod_bias) / 32.0f, -most, most) : 0.0f;
         // Anisotropic filtering: the game's own (GX filters up to 4x, a floor
         // at a grazing angle relies on it), or more as an enhancement. Linear
         // filtering throughout while it's on, as Dolphin has it.
