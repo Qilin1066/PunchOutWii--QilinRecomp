@@ -3,11 +3,14 @@
 
 #include <SDL3/SDL.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
+#include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -16,7 +19,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
-#include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -25,6 +27,7 @@
 
 #include "qilin/host/vulkan.hpp"
 #include "qilin/path.hpp"
+#include "qilin/rt/file.hpp"
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
 #endif
@@ -68,31 +71,150 @@ std::filesystem::path old_folder() {
 }
 }  // namespace
 
-std::filesystem::path move_old_folder(const std::filesystem::path& before, const std::filesystem::path& now) {
+namespace {
+namespace fs = std::filesystem;
+
+#if !defined(_WIN32)
+// A folder's entries (files made or renamed in it) on the disk.
+bool sync_folder(const fs::path& folder) {
+    const int fd = open(folder.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = rt::sync_descriptor(fd);
+    close(fd);
+    return ok;
+}
+#endif
+
+std::error_code last_error() { return {errno ? errno : EIO, std::generic_category()}; }
+
+bool copy_file_synced(const fs::path& from, const fs::path& to, std::error_code& ec) {
+    errno = 0;
+    FILE* in = rt::open_file(from, "rb");
+    if (!in) {
+        ec = last_error();
+        return false;
+    }
+    FILE* out = rt::open_file(to, "wb");
+    if (!out) {
+        ec = last_error();
+        std::fclose(in);
+        return false;
+    }
+    std::vector<char> buffer(size_t{1} << 16);
+    bool ok = true;
+    for (size_t n; ok && (n = std::fread(buffer.data(), 1, buffer.size(), in)) > 0;) ok = std::fwrite(buffer.data(), 1, n, out) == n;
+    ok = ok && !std::ferror(in) && rt::sync_file(out);
+    if (!ok) ec = last_error();
+    std::fclose(in);
+    if (std::fclose(out) != 0 && ok) ec = last_error(), ok = false;
+    return ok;
+}
+
+// `from` copied whole into `to` (made here), every file synced and, elsewhere than on Windows (whose
+// file system journals its folders), every folder: the old folder is deleted after it, so the copy
+// is on the disk first. Its lock file is left out. False, with ec, at the first thing that fails.
+bool copy_folder(const fs::path& from, const fs::path& to, std::error_code& ec) {
+    std::vector<fs::path> folders{to};
+    if (!fs::create_directory(to, ec) && !ec) ec = std::make_error_code(std::errc::file_exists);
+    if (ec) return false;
+    for (fs::recursive_directory_iterator it(from, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path target = to / it->path().lexically_relative(from);
+        const fs::file_status status = it->symlink_status(ec);
+        if (ec) return false;
+        if (it.depth() == 0 && it->path().extension() == ".lock" && !fs::is_directory(status)) continue;
+        if (fs::is_directory(status)) {
+            fs::create_directory(target, ec);
+            folders.push_back(target);
+        } else if (fs::is_regular_file(status)) {
+            copy_file_synced(it->path(), target, ec);
+        } else {
+            ec = std::make_error_code(std::errc::not_supported);  // (a link or a device: none is ours)
+        }
+        if (ec) return false;
+    }
+    if (ec) return false;
+#if !defined(_WIN32)
+    for (const fs::path& folder : folders)
+        if (!sync_folder(folder)) {
+            ec = last_error();
+            return false;
+        }
+#endif
+    return true;
+}
+
+int process_id() {
+#if defined(_WIN32)
+    return static_cast<int>(GetCurrentProcessId());
+#else
+    return static_cast<int>(getpid());
+#endif
+}
+
+// A move to another drive (the roaming AppData redirected, as domains do): copied beside `now`,
+// renamed into place once whole (a copy cut short leaves no folder: the next start makes it again),
+// then `before` deleted. A copy that fails leaves `before` as it was.
+void copy_then_delete(const fs::path& before, const fs::path& now, std::error_code& ec) {
+    ec.clear();
+    const std::u8string staging_prefix = now.filename().u8string() + u8".copying-";
+    for (const auto& e : fs::directory_iterator(now.parent_path(), ec))  // a copy cut short before
+        if (e.path().filename().u8string().starts_with(staging_prefix)) {
+            std::error_code ignored;
+            fs::remove_all(e.path(), ignored);
+        }
+    ec.clear();
+    const std::string pid = std::to_string(process_id());
+    const fs::path staging = now.parent_path() / (staging_prefix + std::u8string(pid.begin(), pid.end()));
+    if (copy_folder(before, staging, ec)) fs::rename(staging, now, ec);
+    if (ec) {
+        std::error_code ignored;
+        fs::remove_all(staging, ignored);
+        return;
+    }
+#if !defined(_WIN32)
+    sync_folder(now.parent_path());
+#endif
+    fs::remove_all(before, ec);
+    if (ec)
+        std::fprintf(stderr, "punchout: copied %s to %s, but the old folder can't all be removed (%s)\n", utf8_path(before).c_str(),
+                     utf8_path(now).c_str(), ec.message().c_str());
+    ec.clear();
+}
+}  // namespace
+
+std::filesystem::path move_old_folder(const std::filesystem::path& before, const std::filesystem::path& now,
+                                      void (*rename)(const std::filesystem::path&, const std::filesystem::path&, std::error_code&)) {
     std::error_code ec;
-    if (before.empty() || !std::filesystem::is_directory(before, ec)) return now;
-    if (std::filesystem::is_empty(before, ec)) {
-        std::filesystem::remove(before, ec);  // only SDL's own making, and its parent if that's empty too
-        if (std::filesystem::is_empty(before.parent_path(), ec)) std::filesystem::remove(before.parent_path(), ec);
+    if (before.empty() || !fs::is_directory(before, ec)) return now;
+    if (fs::is_empty(before, ec)) {
+        fs::remove(before, ec);  // only SDL's own making, and its parent if that's empty too
+        if (fs::is_empty(before.parent_path(), ec)) fs::remove(before.parent_path(), ec);
         return now;
     }
-    if (std::filesystem::exists(now, ec)) return now;
-    std::filesystem::path chosen = now;
-    std::filesystem::create_directories(now.parent_path(), ec);
-    std::filesystem::rename(before, now, ec);
-    // A move that fails (a file in it held open by another program, the old folder on another
-    // drive) leaves this run in the old place, and the next start tries again: before, the run
-    // went on in a new, empty folder, whose being there stopped every later move, so the saves
-    // stayed behind for good.
+    if (fs::exists(now, ec)) return now;
+    fs::path chosen = now;
+    fs::create_directories(now.parent_path(), ec);
+    if (rename)
+        rename(before, now, ec);
+    else
+        fs::rename(before, now, ec);
+    // The roaming AppData (SDL's) on another drive than the local (domain setups redirect it): a
+    // rename can't cross, and failed at every start. Copied, then the old folder deleted.
+    const bool across = ec == std::errc::cross_device_link;
+    if (across) copy_then_delete(before, now, ec);
+    // A move that fails (a file in it held open by another program) leaves this run in the old
+    // place, and the next start tries again: before, the run went on in a new, empty folder, whose
+    // being there stopped every later move, so the saves stayed behind for good.
     if (ec) {
         std::fprintf(stderr, "punchout: can't move %s to %s (%s): playing from the old place; the move is tried again at the next start\n",
                      utf8_path(before).c_str(), utf8_path(now).c_str(), ec.message().c_str());
         chosen = before;
     } else {
-        std::fprintf(stderr, "punchout: moved %s to %s\n", utf8_path(before).c_str(), utf8_path(now).c_str());
+        std::fprintf(stderr, "punchout: moved %s to %s%s\n", utf8_path(before).c_str(), utf8_path(now).c_str(),
+                     across ? " (another drive: copied, then deleted)" : "");
     }
     ec.clear();
-    if (std::filesystem::is_empty(before.parent_path(), ec)) std::filesystem::remove(before.parent_path(), ec);
+    if (fs::is_empty(before.parent_path(), ec)) fs::remove(before.parent_path(), ec);
     return chosen;
 }
 
