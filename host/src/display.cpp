@@ -268,6 +268,7 @@ struct Display::Impl {
 
     float stick_x = 0, stick_y = 0;
     bool moved = false;
+    bool moved_unfocused = false;  // (seen while another window had the focus: reported when it's back)
     float mouse_x = 0, mouse_y = 0;  // window pixels
     float pic_x = 0, pic_y = 0, pic_w = 1, pic_h = 1;  // the picture's place, last present
     std::function<bool(const void*)> hook;
@@ -669,6 +670,16 @@ void mouse_off_window(float& x, float& y, float w, float h, float pic_w, float p
     else y = std::max(y, h + pic_h / 4);
 }
 
+bool mouse_report(bool focused, bool moved, bool& kept) {
+    if (!focused) {
+        kept = kept || moved;
+        return false;
+    }
+    const bool report = moved || kept;
+    kept = false;
+    return report;
+}
+
 std::string controller_key(const std::string& family, const char* path, const std::vector<std::string>& open,
                            const std::map<std::string, std::string>& last_paths) {
     const auto unused = [&](const std::string& key) { return std::find(open.begin(), open.end(), key) == open.end(); };
@@ -851,8 +862,11 @@ bool Display::poll() {
             d.moved = true;
         }
     }
+    // (A leave as a click on another window took the focus would otherwise be lost: the pointer
+    // stayed where it was until the mouse moved again.)
+    d.moved = mouse_report(focused(), d.moved, d.moved_unfocused);
     if (!focused()) {
-        d.buttons = 0; d.stick_x = d.stick_y = 0; d.moved = false;
+        d.buttons = 0; d.stick_x = d.stick_y = 0;
         for (Impl::Pad& pad : d.pads) { pad.buttons = pad.analog_held = 0; pad.stick_x = pad.stick_y = 0; }
         rumble(false);
         return true;

@@ -23,6 +23,7 @@
 #include "renderer.hpp"
 #include "qilin/host/cache_file.hpp"
 #include "recorder.hpp"
+#include "texture.hpp"
 #include "priority.hpp"
 
 #include <algorithm>
@@ -43,6 +44,7 @@
 #include <vector>
 
 #include "qilin/host/paths.hpp"
+#include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 #include "qilin/rt/system.hpp"
 #include "shaders.inc"
@@ -420,6 +422,8 @@ struct Renderer::Impl {
     std::condition_variable save_wake;
     bool save_wanted = false, save_quit = false;
     std::atomic<bool> save_retry{false};
+    host::SaveFailures save_failures;    // under spec_lock
+    std::atomic<bool> saves_off{false};  // (save_failures gave up: nothing is written again)
     std::vector<uint8_t> keys_to_write;  // under spec_lock
     std::chrono::steady_clock::time_point last_save{};
     uint64_t stalls = 0;      // pipelines compiled on the drawing thread
@@ -511,6 +515,7 @@ struct Renderer::Impl {
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(gpu.physical, VK_FORMAT_D32_SFLOAT, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) depth_format = VK_FORMAT_X8_D24_UNORM_PACK32;
+        gx::set_largest_texture(gpu.properties.limits.maxImageDimension2D);  // (texture packs' replacements)
         {  // the samples the EFB's colour and depth can both have
             const VkPhysicalDeviceLimits& l = gpu.properties.limits;
             VkSampleCountFlags counts = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts;
@@ -1118,7 +1123,7 @@ struct Renderer::Impl {
         take_done();
         const size_t have = specialized.size() + pipelines.size();
         const auto now = std::chrono::steady_clock::now();
-        if (!cache_path.empty() && (have > cache_saved_at || !keys_new.empty() || save_retry.load(std::memory_order_relaxed)) && now - last_save > std::chrono::seconds(20)) {
+        if (!cache_path.empty() && !saves_off.load(std::memory_order_relaxed) && (have > cache_saved_at || !keys_new.empty() || save_retry.load(std::memory_order_relaxed)) && now - last_save > std::chrono::seconds(20)) {
             last_save = now;
             cache_saved_at = have;
             std::lock_guard lock(spec_lock);
@@ -1151,11 +1156,17 @@ struct Renderer::Impl {
                 save_wanted = false;
                 save_retry.store(false, std::memory_order_relaxed);
             }
-            const auto [keys_written, cache_written] = save_now(keys);
-            if (!keys_written || !cache_written) {
+            if (!saves_off.load(std::memory_order_relaxed)) {
+                const auto [keys_written, cache_written] = save_now(keys);
                 std::lock_guard lock(spec_lock);
-                if (!keys_written) keys_to_write.insert(keys_to_write.begin(), keys.begin(), keys.end());
-                save_retry.store(true, std::memory_order_relaxed);
+                if (save_failures.record(keys_written && cache_written)) {
+                    saves_off.store(true, std::memory_order_relaxed);
+                    rt::log("render: the pipelines can't be saved in %s (a read-only or full folder?): not tried again this session",
+                            qilin::utf8_path(cache_path.parent_path()).c_str());
+                } else if (!keys_written || !cache_written) {
+                    if (!keys_written) keys_to_write.insert(keys_to_write.begin(), keys.begin(), keys.end());
+                    save_retry.store(true, std::memory_order_relaxed);
+                }
             }
             if (quit) return;
         }
@@ -2361,6 +2372,7 @@ void Renderer::set_msaa(unsigned samples) { impl_->wanted_samples = impl_->suppo
 unsigned Renderer::msaa() const { return impl_->wanted_samples; }
 unsigned Renderer::max_msaa() const { return impl_->max_samples; }
 void Renderer::save_now() {
+    if (impl_->saves_off.load(std::memory_order_relaxed)) return;
     std::vector<uint8_t> keys;
     {
         std::lock_guard lock(impl_->spec_lock);
