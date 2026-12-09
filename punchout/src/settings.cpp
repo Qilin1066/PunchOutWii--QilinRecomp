@@ -400,6 +400,10 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (name == "volume") { if (!number(s.volume, 0, 100)) return false; return true; }
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
         if (name == "sound_device") { s.sound_device = value; return true; }
+        if (name == "sound_latency") {
+            if (!number(s.sound_latency_ms, qilin::host::AudioOut::kLeastLatencyMs, qilin::host::AudioOut::kMostLatencyMs)) return false;
+            return true;
+        }
         if (name == "rumble") {
             if (!boolean(s.rumble)) return false;
             return true;
@@ -574,6 +578,10 @@ std::string settings_text(const Settings& s) {
         "# The sound device by its name, from the next start; empty: the system's default (and one that\n"
         "# isn't connected, or won't open, plays on the default).\n"
         "sound_device = " + q(s.sound_device) + "\n"
+        "# The sound queued ahead of the device, in milliseconds, 10 to 200 (from the next start). Less:\n"
+        "# sound closer to the picture; too little for the PC: gaps (the log's 5-second report counts them\n"
+        "# as \"ran dry\"). A device that can't be kept fed with that little gets what it needs.\n"
+        "sound_latency = " + std::to_string(s.sound_latency_ms) + "\n"
         "# The Wii Remote's rumble, on the controller.\n"
         "rumble = " + b(s.rumble) + "\n"
         "# The sounds the game plays on the Wii Remote's own speaker, from the PC's speakers.\n"

@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "qilin/host/audio.hpp"
 #include "qilin/host/picture.hpp"
 
 namespace punchout {
@@ -95,6 +96,7 @@ struct Settings {
     unsigned volume = 100;
     bool mute_unfocused = false;
     std::string sound_device;  // a playback device by name (Billy Hatcher's); empty: the system's default. From the next start.
+    unsigned sound_latency_ms = qilin::host::AudioOut::kDefaultLatencyMs;  // queued ahead of the device, 10-200 (raised to what it can be kept fed with). From the next start.
     bool rumble = true;  // the Wii Remote's rumble on the controller
     // A second player's Wii Remote (Head-to-Head): 0 none, every controller plays the first remote;
     // 1 the second controller to have a button pressed, the first playing the first remote with the

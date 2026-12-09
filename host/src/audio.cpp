@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <string>
 
 namespace qilin::host {
 
@@ -24,7 +25,8 @@ struct StreamLock {
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
 }  // namespace
 
-AudioOut::AudioOut(std::string device) : device_(std::move(device)) {
+AudioOut::AudioOut(std::string device, unsigned latency_ms)
+    : device_(std::move(device)), latency_ms_(std::clamp(latency_ms, kLeastLatencyMs, kMostLatencyMs)) {
     rate_ = 32000;
     (void)try_open();
 }
@@ -88,12 +90,30 @@ bool AudioOut::try_open() {
         }
     }
     const auto feed_it = [](void* self, SDL_AudioStream* stream, int additional, int) { static_cast<AudioOut*>(self)->feed(stream, additional); };
-    stream_ = SDL_OpenAudioDeviceStream(id, &spec, feed_it, this);
+    // A latency under the default needs a device that takes less at a time than the system's usual
+    // 10 ms (the target is at least twice a period and 10 ms: audio_limits): a period that fits the
+    // latency asked for, 2 to 10 ms in whole milliseconds of the device's rate, which WASAPI's shared
+    // mode grants down to its driver's least (IAudioClient3) and the other systems' drivers likewise.
+    // One that refuses it is opened with its own. (SDL_AUDIO_DEVICE_SAMPLE_FRAMES set by hand wins.)
+    // (Billy Hatcher's.)
+    const auto open_stream = [&](SDL_AudioDeviceID on) {
+        SDL_AudioStream* s = nullptr;
+        if (latency_ms_ < kDefaultLatencyMs && !SDL_GetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES)) {
+            SDL_AudioSpec own{};
+            const int freq = SDL_GetAudioDeviceFormat(on, &own, nullptr) && own.freq > 0 ? own.freq : 48000;
+            const int ms = std::clamp((int(latency_ms_) - 10) / 2, 2, 10);
+            SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(freq * ms / 1000).c_str());
+            s = SDL_OpenAudioDeviceStream(on, &spec, feed_it, this);
+            SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+        }
+        return s ? s : SDL_OpenAudioDeviceStream(on, &spec, feed_it, this);
+    };
+    stream_ = open_stream(id);
     if (!stream_ && id != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {  // connected but won't open: the default
         std::fprintf(stderr, "%s: the settings' sound device \"%s\" can't be opened (%s): using the system's default\n", "punchout",
                      device_.c_str(), SDL_GetError());
         device_failed_ = true;
-        stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed_it, this);
+        stream_ = open_stream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
     }
     if (!stream_) { unavailable("no playback device"); close(); return false; }
     SDL_AudioSpec device{};
@@ -101,11 +121,12 @@ bool AudioOut::try_open() {
     device_period_ms_ = 0;
     if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &device, &piece) && device.freq > 0 && piece > 0)
         device_period_ms_ = double(piece) * 1000.0 / double(device.freq);
-    target_ms_ = std::max(kTargetMs, 2.0 * device_period_ms_ + 10.0);
+    const AudioLimits limits = audio_limits(double(latency_ms_), device_period_ms_);
+    target_ms_ = limits.target_ms, cap_ms_ = limits.cap_ms;
     smoothed_ms_ = target_ms_;
     ratio_ = 1;
     ratio_ppm_.store(1000000, std::memory_order_relaxed);
-    queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
+    queue_.set_limits(frames_of(target_ms_, rate_), frames_of(cap_ms_, rate_));
     transitions_.set_rate(rate_);
     discontinuity_ = false;
     failed_.store(false, std::memory_order_release);
@@ -184,7 +205,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
             transitions_.set_rate(rate_);
             discontinuity_ = false;
             queue_.clear();
-            queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
+            queue_.set_limits(frames_of(target_ms_, rate_), frames_of(cap_ms_, rate_));
         }
         before = queue_.size();
         dropped = queue_.push(lr, frames);
