@@ -148,10 +148,17 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
     if (safe) {
         open_path = safe_copy(p, fd);
         fs::copy_file(p, open_path, fs::copy_options::overwrite_existing, ec);
-        if (ec) return kAccess;
+        if (ec) {
+            fs::remove(open_path, ec);  // (a copy cut short isn't left for the next start to report)
+            return kAccess;
+        }
     }
     FILE* f = rt::open_file(open_path, mode == 1 ? "rb" : "r+b");
-    if (!f) return kAccess;
+    if (!f) {
+        // The safe copy made for it goes too: left in tmp, the next start took it for a save cut short.
+        if (safe) fs::remove(open_path, ec);
+        return kAccess;
+    }
     g_files[fd] = f;
     g_paths[fd] = p;
     g_safe_targets[fd] = safe ? p : fs::path{};
