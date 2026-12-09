@@ -536,7 +536,7 @@ void Menu::controls_page() {
     ImGui::TextDisabled("Automatic slots stay reserved while unplugged. Explicit choices are remembered.");
     const auto percent = [](const char* label, unsigned& value, int lo, int hi) {
         int v = int(value);
-        if (ImGui::SliderInt(label, &v, lo, hi, "%d%%")) value = unsigned(v);
+        if (ImGui::SliderInt(label, &v, lo, hi, "%d%%", ImGuiSliderFlags_AlwaysClamp)) value = unsigned(v);
     };
     percent("Stick press threshold", s_.stick_threshold, 5, 95);
     percent("Trigger press threshold", s_.trigger_threshold, 5, 95);

@@ -329,6 +329,9 @@ if(QILIN_HOST)
     # And with every vertex in the full layout (the compact one is the default).
     add_test(NAME punchout_render_test_full_vertices COMMAND punchout_render_test)
     set_tests_properties(punchout_render_test_full_vertices PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_FULL_VERTICES=1")
+    # And with every renderer multisampled 4x (the menu's setting), as players may have it.
+    add_test(NAME punchout_render_test_msaa COMMAND punchout_render_test)
+    set_tests_properties(punchout_render_test_msaa PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_MSAA=4")
     add_test(NAME punchout_pack_test COMMAND punchout_render_test --pack-test)  # (texture packs: names, PNG files, dumps, replacements; no GPU)
     set_tests_properties(punchout_pack_test PROPERTIES TIMEOUT 60)
 
@@ -338,7 +341,7 @@ if(QILIN_HOST)
     set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
     if(QILIN_GRAPHICS_TEST_ENV)
         set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
-                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_scaled_copy APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
     endif()
 
     # The downloads' launcher, `Play Punch-Out` (Windows: .exe; macOS: the

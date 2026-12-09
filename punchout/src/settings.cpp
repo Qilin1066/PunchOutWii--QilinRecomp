@@ -52,13 +52,13 @@ std::string lower(std::string s) {
 
 // A list of inputs split at its commas. The comma key is written key:, (the settings menu binds it
 // by its SDL name): a "key:" that a comma ends, with nothing but spaces before the next comma or
-// the end, takes that comma as its name.
+// the end, takes that comma as its name. So does "key:Keypad" (the keypad's comma is "Keypad ,").
 std::vector<std::string> input_items(const std::string& value) {
     std::vector<std::string> items;
     for (size_t at = 0;;) {
         size_t comma = value.find(',', at);
         std::string item = value.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
-        if (comma != std::string::npos && lower(trim(item)) == "key:") {
+        if (comma != std::string::npos && (lower(trim(item)) == "key:" || lower(trim(item)) == "key:keypad")) {
             const size_t next = value.find(',', comma + 1);
             if (trim(value.substr(comma + 1, next == std::string::npos ? std::string::npos : next - comma - 1)).empty())
                 item += ',', comma = next;
@@ -647,9 +647,10 @@ std::string settings_text(const Settings& s) {
         "# up/down/left/right are the player's directions (dodge, duck, block). one and two punch left and right;\n"
         "# a is the Star Punch, and the menus' OK. The pointer follows the mouse and the right stick.\n";
     for (unsigned c = 0; c < kControlCount; ++c) {
+        std::string list;
+        for (size_t i = 0; i < s.controls[c].size(); ++i) list += (i ? ", " : "") + binding_text(s.controls[c][i]);
         t += kControlNames[c];
-        t += " =";
-        for (size_t i = 0; i < s.controls[c].size(); ++i) t += (i ? ", " : " ") + binding_text(s.controls[c][i]);
+        t += list.empty() ? " =" : " = " + q(list);  // (a key can be called #: SDL's "Keypad #")
         t += "\n";
     }
     t += "\n"

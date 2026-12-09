@@ -273,6 +273,13 @@ int lit(const std::vector<uint8_t>& px, int x0, int y0, int x1, int y1) {
         for (int x = x0; x < x1; ++x) n += at(px, x, y)[0] > 128;
     return n;
 }
+// The light in a window, in whole pixels' worth of white (the red channel).
+double light(const std::vector<uint8_t>& px, int x0, int y0, int x1, int y1) {
+    double sum = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) sum += at(px, x, y)[0] / 255.0;
+    return sum;
+}
 
 bool vulkan_13_device() {
     if (volkInitialize() != VK_SUCCESS || volkGetInstanceVersion() < VK_API_VERSION_1_3) return false;
@@ -469,6 +476,13 @@ void lines_and_points(Target& t, Gx& g, bool wide, const char* how) {
     if (wide) {
         check(std::abs(line - 6) <= 1, "a line 6 pixels wide is " + std::to_string(line) + " (" + how + ")");
         check(std::abs(point - 100) <= 21, "a point 10 pixels across covers " + std::to_string(point) + " pixels (" + how + ")");
+    } else if (t.renderer.msaa() > 1) {
+        // Multisampled, a pixel-wide line or point on the pixels' boundary is shared out between the
+        // pixels each side (half to each, or a quarter to four): a pixel's worth of light all the same.
+        const double line_light = light(px, 320, 180, 321, 220), point_light = light(px, 300, 380, 340, 420);
+        check(std::abs(line_light - 1.0) <= 0.2 && std::abs(point_light - 1.0) <= 0.2,
+              std::string("without wide lines and large points, multisampled: a pixel's light each (") + how + "), got " +
+                  std::to_string(line_light) + " and " + std::to_string(point_light));
     } else {
         check(line == 1 && point == 1, std::string("without wide lines and large points: 1 pixel each (") + how + "), got " +
                                            std::to_string(line) + " and " + std::to_string(point));
@@ -488,6 +502,29 @@ void clear_after_lines(Target& t, Gx& g) {
         check(left == 0, std::string("a clear after ") + (opcode == 0xA8 ? "lines" : "points") + " covers the frame buffer: " +
                              std::to_string(left) + " pixels left lit");
     }
+}
+
+// XF's viewport left wild (not a number, or millions of pixels across: past what a device's viewport
+// can be): the draw is skipped, as one with an empty viewport, and the draws around it are as ever.
+void wild_viewports(Target& t, Gx& g) {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), mid_x = 342.0f + 320.0f;
+    const auto viewport = [&](float half_w, float z_range, float x) { g.XFf(0x101A, half_w), g.XFf(0x101C, z_range), g.XFf(0x101D, x); };
+    quad(g, 0, 0, 640, 528, -0.5f, 255, 0, 0);
+    viewport(nan, 16777215.0f, mid_x);
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 255, 0);
+    viewport(320.0f, nan, mid_x);  // (the depth range)
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 255, 0);
+    viewport(5.0e6f, 16777215.0f, mid_x);
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 0, 255);
+    viewport(320.0f, 16777215.0f, mid_x - 4.0e6f);
+    quad(g, 0, 0, 640, 528, -0.4f, 0, 0, 255);
+    viewport(320.0f, 16777215.0f, mid_x);
+    quad(g, 100, 100, 200, 200, -0.3f, 255, 255, 0);
+    const auto px = t.finish(g);
+    const bool ok = near(at(px, 50, 50), 255, 0, 0) && near(at(px, 600, 500), 255, 0, 0) && near(at(px, 320, 264), 255, 0, 0) &&
+                    near(at(px, 150, 150), 255, 255, 0);
+    check(ok, "a draw with a viewport that's not a number or past the device's is skipped, the others drawn: " + rgb(at(px, 50, 50)) +
+                  " | " + rgb(at(px, 320, 264)) + " | " + rgb(at(px, 150, 150)));
 }
 
 // Triangle strips and lists are drawn as Vulkan strips and lists, without
@@ -570,7 +607,10 @@ void lod_bias(Target& t, Gx& g) {
         g.BP(0x84, 16u << 8);                                                // levels 0 to 1
         g.color_from(8, 5);                                                  // the texture's colour
         quad(g, 0, 0, 16, 16, -0.5f, 255, 255, 255, true);
-        got[pass] = at(t.finish(g), 8, 8)[0];
+        // (Off the quad's diagonals: multisampled, the pixels along the edge its two triangles share
+        // take their texture coordinates at a covered sample, not the centre, which upsets the
+        // level of detail there; one texel a pixel is just where a slip picks the next level.)
+        got[pass] = at(t.finish(g), 4, 8)[0];
     }
     t.renderer.set_lod_bias(0.0f);
     g.no_texture();
@@ -632,6 +672,35 @@ void depth_copy(Target& t, Gx& g) {
         check(near(p, int(z >> 16), int(z >> 16), int(z >> 16), 2),
               "the copy filter leaves a copy of depth alone (0x4C above a step, not 0x65): " + rgb(p));
     }
+}
+
+// An EFB copy is drawn from while the memory under it holds what it did then (the copy itself
+// isn't written there): the CPU writing past its first 4 KB, the texture is drawn from memory.
+void copy_memory_rewritten(Target& t, Gx& g) {
+    uint8_t* const m = rt::guest_ptr(0x80000000u | kCopyTex);
+    std::memset(m, 0x20, 128 * 128);
+    quad(g, 0, 0, 640, 528, -0.3f, 0, 0, 0);
+    g.BP(0x43, 3);                                        // Z24: a Z8 copy, 0x4C, at 128x128 I8 (16 KB)
+    g.BP(0x49, 0), g.BP(0x4A, 127u | (127u << 10));
+    g.BP(0x4B, kCopyTex >> 5), g.BP(0x4D, 128 / 32);
+    g.BP(0x52, 1u << 3);
+    gx::record_copy(g.regs(), 1u << 3);
+    g.BP(0x43, 0);
+    const auto drawn = [&] {
+        g.texture(kCopyTex, 128, 128, 1);
+        g.color_from(8, 4);
+        quad(g, 0, 0, 640, 528, -0.1f, 255, 255, 255, true);
+        g.no_texture();
+        g.color_from(10, 5);
+        return t.finish(g);
+    };
+    const auto copied = drawn();
+    std::memset(m + 8192, 0xFF, 8192);                    // the copy's lower half, by the CPU
+    const auto rewritten = drawn();
+    check(near(at(copied, 320, 400), 0x4C, 0x4C, 0x4C) && near(at(rewritten, 320, 100), 0x20, 0x20, 0x20) &&
+              near(at(rewritten, 320, 400), 255, 255, 255),
+          "a copy's memory rewritten past its first 4 KB is drawn as written: " + rgb(at(copied, 320, 400)) + " then " +
+              rgb(at(rewritten, 320, 100)) + " | " + rgb(at(rewritten, 320, 400)));
 }
 
 void rg8_gb8(Target& t, Gx& g) {
@@ -1064,11 +1133,13 @@ int main(int argc, char** argv) {
         if (gpu.logic_op) logic_ops(t, g, false, "the GPU's");
         lines_and_points(t, g, gpu.wide_lines && gpu.large_points, "the GPU's");
         clear_after_lines(t, g);
+        wild_viewports(t, g);
         strips_and_lists(t, g);
         z_textures(t, g);
         lod_bias(t, g);
         many_textures(t, g);
         depth_copy(t, g);
+        copy_memory_rewritten(t, g);
         rg8_gb8(t, g);
         g.setup();
         between_frames(t, g, true);
