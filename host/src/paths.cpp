@@ -96,11 +96,17 @@ std::filesystem::path user_folder() {
                 } else if (!std::filesystem::exists(p, ec)) {
                     std::filesystem::create_directories(p.parent_path(), ec);
                     std::filesystem::rename(before, p, ec);
-                    if (ec)
-                        std::fprintf(stderr, "punchout: can't move %s to %s (%s): your saves are still in the old place\n",
+                    // A move that fails (a file in it held open by another program, the old folder
+                    // on another drive) leaves this run in the old place, and the next start tries
+                    // again: before, the run went on in a new, empty folder, whose being there
+                    // stopped every later move, so the saves stayed behind for good.
+                    if (ec) {
+                        std::fprintf(stderr, "punchout: can't move %s to %s (%s): playing from the old place; the move is tried again at the next start\n",
                                      utf8_path(before).c_str(), utf8_path(p).c_str(), ec.message().c_str());
-                    else
+                        p = before;
+                    } else {
                         std::fprintf(stderr, "punchout: moved %s to %s\n", utf8_path(before).c_str(), utf8_path(p).c_str());
+                    }
                     ec.clear();
                     if (std::filesystem::is_empty(before.parent_path(), ec)) std::filesystem::remove(before.parent_path(), ec);
                     ec.clear();
