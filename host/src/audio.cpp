@@ -123,6 +123,7 @@ AudioOut::~AudioOut() { const std::lock_guard lock(device_mutex_); close(); }
 
 // The device's thread: SDL needs `bytes` more of the stream's own format.
 void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
+    feeds_.fetch_add(1, std::memory_order_relaxed);  // (alive: push's look)
     if (bytes <= 0) return;
     const size_t frames = (static_cast<size_t>(bytes) + 3) / 4;
     feeding_.resize(frames * 2);
@@ -138,6 +139,24 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     if (!lr || rate == 0 || rate > 192000 || frames > size_t(std::numeric_limits<int>::max()) / 4)
         fail("invalid sound buffer or sample rate");
     const std::lock_guard device_lock(device_mutex_);
+    // A device chosen by name that is unplugged (a USB card pulled, a Bluetooth headset gone) just
+    // goes quiet, with no error: SDL moves only a stream on the default device. Its callback
+    // silent for a second while the game kept pushing, it is given up for the system's default
+    // (Billy Hatcher's keep_playing). A push 250 ms or more after the last (the computer asleep, a
+    // long load) starts the look again: then the device isn't the one that stopped.
+    const auto now = std::chrono::steady_clock::now();
+    if (!stream_ || paused_) {
+        fed_at_ = now;
+    } else if (const uint64_t feeds = feeds_.load(std::memory_order_relaxed);
+               feeds != feeds_seen_ || now - pushed_at_ >= std::chrono::milliseconds(250)) {
+        feeds_seen_ = feeds, fed_at_ = now;
+    } else if (now - fed_at_ > std::chrono::seconds(1)) {
+        std::fprintf(stderr, "%s: sound: the device stopped asking for sound (unplugged?): opening the system's default\n", "punchout");
+        device_failed_ = true;
+        failed_.store(true, std::memory_order_release);
+        fed_at_ = now;
+    }
+    pushed_at_ = now;
     if (failed_.exchange(false, std::memory_order_acq_rel)) { unavailable("the audio stream failed"); close(); }
     if (!stream_) {
         rate_ = rate;
@@ -199,6 +218,11 @@ void AudioOut::set_paused(bool paused) {
     if (!stream_) return;
     if (!(paused ? SDL_PauseAudioStreamDevice(stream_) : SDL_ResumeAudioStreamDevice(stream_)))
         mark_failed(paused ? "cannot pause the device" : "cannot resume the device");
+}
+
+void AudioOut::stop_device_for_test() {
+    const std::lock_guard device_lock(device_mutex_);
+    if (stream_) (void)SDL_PauseAudioStreamDevice(stream_);
 }
 
 AudioOut::Stats AudioOut::take_stats() {

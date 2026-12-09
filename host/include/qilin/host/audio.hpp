@@ -115,6 +115,8 @@ public:
     // The device stopped (true) or playing again (iPadOS: an app sent to the
     // background). A device opened again meanwhile stays as asked.
     void set_paused(bool paused);
+    // Tests: the device stops asking for sound, as an unplugged one does (the object isn't told).
+    void stop_device_for_test();
 
     double target_ms() const { const std::lock_guard lock(device_mutex_); return target_ms_; }
 
@@ -140,6 +142,10 @@ private:
     bool device_failed_ = false;        // ... and it wouldn't open: the default from then on
     bool audio_initialized_ = false, warned_ = false, paused_ = false;
     std::chrono::steady_clock::time_point retry_at_{};
+    // push's look for a device gone quiet: the callbacks seen, when they last moved, the last push.
+    std::atomic<uint64_t> feeds_{0};
+    uint64_t feeds_seen_ = 0;
+    std::chrono::steady_clock::time_point fed_at_{}, pushed_at_{};
     std::atomic<bool> failed_{false};
     std::atomic<uint32_t> open_failures_{0}, recoveries_{0};
     std::atomic<uint64_t> outage_us_{0};

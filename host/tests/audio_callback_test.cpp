@@ -50,6 +50,19 @@ int main() {
             }
         }
         if (SDL_WasInit(SDL_INIT_AUDIO)) { std::puts("FAIL leaked audio subsystem after a named device"); return 1; }
+        // A device by name that stops asking for sound (unplugged): after a second of it, the
+        // system's default, while the game keeps pushing.
+        AudioOut out(devices.front());
+        std::vector<int16_t> silence(160 * 2, 0);
+        for (int i = 0; i < 20; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
+        out.stop_device_for_test();
+        (void)out.take_stats();
+        for (int i = 0; i < 700; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
+        const auto stats = out.take_stats();
+        if (stats.recoveries != 1 || stats.callbacks == 0) {
+            std::printf("FAIL unplugged device: recoveries=%u callbacks=%u\n", stats.recoveries, stats.callbacks);
+            return 1;
+        }
     }
     for (int cycle = 0; cycle < 3; ++cycle) {
         AudioOut out;
