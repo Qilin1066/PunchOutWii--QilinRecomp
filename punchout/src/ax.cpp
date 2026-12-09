@@ -379,7 +379,10 @@ void biquad(s16* s, unsigned count, Biquad& f) {
 void process_voice(Cpu& c, PB& pb, const BusPtrs& out, unsigned count) {
     if (pb.running != 1) return;
     ++dsp::stats().voices;
-    const s16* coefs = g_have_coefs ? &g_coefs[size_t(pb.coef_select) * 0x200] : nullptr;
+    // Four tables of 0x200 in the DSP's coefficient ROM: a voice block naming another (a game's bug,
+    // a block not yet set up) would read past the copy here, on the host; it resamples linearly, as
+    // without the ROM's tables.
+    const s16* coefs = g_have_coefs && pb.coef_select < g_coefs.size() / 0x200 ? &g_coefs[size_t(pb.coef_select) * 0x200] : nullptr;
     s16 s[kSamples];
     Accelerator acc;
     acc.setup(c, pb);

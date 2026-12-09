@@ -148,10 +148,17 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
     if (safe) {
         open_path = safe_copy(p, fd);
         fs::copy_file(p, open_path, fs::copy_options::overwrite_existing, ec);
-        if (ec) return kAccess;
+        if (ec) {
+            fs::remove(open_path, ec);  // (a copy cut short isn't left for the next start to report)
+            return kAccess;
+        }
     }
     FILE* f = rt::open_file(open_path, mode == 1 ? "rb" : "r+b");
-    if (!f) return kAccess;
+    if (!f) {
+        // The safe copy made for it goes too: left in tmp, the next start took it for a save cut short.
+        if (safe) fs::remove(open_path, ec);
+        return kAccess;
+    }
     g_files[fd] = f;
     g_paths[fd] = p;
     g_safe_targets[fd] = safe ? p : fs::path{};
@@ -204,6 +211,13 @@ int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
         std::string error;
         if (!backup_save(g_root, g_paths[fd], error)) { rt::log("saves: %s", error.c_str()); return kAccess; }
     }
+    // A write after a read needs the stream positioned between them (C's rule for a FILE opened for
+    // both: without it the write may land elsewhere or fail); a write is flushed below, so a read
+    // after one needs nothing more.
+    if (!rt::seek_file(f, 0, SEEK_CUR)) {
+        g_write_failed[fd] = true;
+        return kAccess;
+    }
     const size_t n = std::fwrite(rt::guest_ptr(buf), 1, len, f);
     const bool flushed = std::fflush(f) == 0;
     if (len) g_dirty[fd] = true;
@@ -212,9 +226,20 @@ int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
 }
 int32_t do_seek(Cpu& c, uint32_t info, int32_t offset, uint32_t whence) {  // 0 start, 1 current, 2 end
     FILE* f = file_of(c, info);
-    if (whence > 2 || !rt::seek_file(f, offset, whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END)) return kInvalid;
-    const int64_t at = rt::tell_file(f);
-    return at < 0 || at > std::numeric_limits<int32_t>::max() ? kInvalid : static_cast<int32_t>(at);
+    if (whence > 2) return kInvalid;
+    // The console's file system takes no position outside the file: one past its end, which a host
+    // file allows, is refused (INVALID) and the position stays, as IOS's ISFS_Seek does (Dolphin's
+    // HostFileSystem::SeekFile: "differs from POSIX"). Before, the seek succeeded and a read there
+    // got nothing, or a write made a file with a gap the console never would.
+    const int64_t here = rt::tell_file(f);
+    if (here < 0 || !rt::seek_file(f, 0, SEEK_END)) return kInvalid;
+    const int64_t size = rt::tell_file(f);
+    const int64_t at = (whence == 0 ? 0 : whence == 1 ? here : size) + offset;
+    if (size < 0 || at < 0 || at > size || at > std::numeric_limits<int32_t>::max()) {
+        (void)rt::seek_file(f, here, SEEK_SET);
+        return kInvalid;
+    }
+    return rt::seek_file(f, at, SEEK_SET) ? static_cast<int32_t>(at) : kInvalid;
 }
 int32_t do_length(Cpu& c, uint32_t info, uint32_t out) {
     FILE* f = file_of(c, info);
