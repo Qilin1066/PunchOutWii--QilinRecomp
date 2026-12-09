@@ -128,9 +128,11 @@ bool AudioOut::try_open() {
     ratio_ppm_.store(1000000, std::memory_order_relaxed);
     queue_.set_limits(frames_of(target_ms_, rate_), frames_of(cap_ms_, rate_));
     transitions_.set_rate(rate_);
+    gain_ramp_.set_rate(rate_);
+    gain_ramp_.jump(gain_);  // (no callback yet: nothing sounding)
     discontinuity_ = false;
     failed_.store(false, std::memory_order_release);
-    if (!SDL_SetAudioStreamGain(stream_, gain_) || !SDL_ResumeAudioStreamDevice(stream_)) {
+    if (!SDL_ResumeAudioStreamDevice(stream_)) {
         unavailable("the playback device cannot start"); close(); return false;
     }
     if (paused_) (void)SDL_PauseAudioStreamDevice(stream_);  // opened while paused: stays quiet
@@ -159,6 +161,7 @@ void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     // runs on through the gap rather than keeping old sound for when it ends.
     transitions_.process(feeding_.data(), n, frames, discontinuity_);
     discontinuity_ = false;
+    gain_ramp_.process(feeding_.data(), frames);
     if (!SDL_PutAudioStreamData(stream, feeding_.data(), static_cast<int>(frames * 4))) mark_failed("cannot queue samples");
 }
 
@@ -222,6 +225,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
             if (!SDL_SetAudioStreamFormat(stream_, &spec, nullptr)) { mark_failed("cannot change format"); return; }
             rate_ = rate;
             transitions_.set_rate(rate_);
+            gain_ramp_.set_rate(rate_);
             discontinuity_ = false;
             queue_.clear();
             queue_.set_limits(frames_of(target_ms_, rate_), frames_of(cap_ms_, rate_));
@@ -255,10 +259,10 @@ void AudioOut::set_volume(unsigned percent, bool muted) {
     const std::lock_guard device_lock(device_mutex_);
     const float gain = muted ? 0.0f : float(std::min(percent, 100u)) / 100.0f;
     if (gain == gain_) return;
-    gain_ = gain;  // retained while unavailable, and reapplied before resume
+    gain_ = gain;  // retained while unavailable, and taken at open
     if (!stream_) return;
     const StreamLock stream_lock(stream_);
-    if (!SDL_SetAudioStreamGain(stream_, gain)) mark_failed("cannot change volume");
+    gain_ramp_.set(gain);  // (on the samples, over 10 ms: feed)
 }
 
 void AudioOut::set_paused(bool paused) {
