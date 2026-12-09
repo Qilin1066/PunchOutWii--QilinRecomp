@@ -129,6 +129,25 @@ int32_t do_delete(const std::string& path) {
     const fs::path p = host_path(path);
     std::error_code ec;
     if (!fs::exists(p, ec)) return kNoExists;
+    // What is deleted goes to the save history first, as a write's old file does (and a delete on the
+    // GameCube ports' memory cards): a game that deletes its save before making it again would leave
+    // no copy of the one before. Not /tmp's files (a safe write's own copies). A file that can't be
+    // kept isn't deleted.
+    std::vector<fs::path> files;
+    if (fs::is_regular_file(p, ec)) files.push_back(p);
+    else
+        for (fs::recursive_directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_regular_file(ec)) files.push_back(it->path());
+    if (ec) return kAccess;
+    for (const fs::path& file : files) {
+        const fs::path relative = file.lexically_relative(g_root);
+        if (relative.empty() || *relative.begin() == "tmp") continue;
+        std::string error;
+        if (!backup_save(g_root, file, error)) {
+            rt::log("saves: %s: %s isn't deleted", error.c_str(), qilin::utf8_path(p).c_str());
+            return kAccess;
+        }
+    }
     fs::remove_all(p, ec);
     return ec ? kAccess : kOk;
 }
