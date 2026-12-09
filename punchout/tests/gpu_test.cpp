@@ -25,6 +25,7 @@
 #include "hw.hpp"
 #include "os.hpp"
 #include "recorder.hpp"
+#include "video.hpp"
 #include "qilin/rt/cpu.hpp"
 #include "qilin/rt/system.hpp"
 
@@ -165,6 +166,36 @@ int main(int argc, char** argv) {
           "two tokens and two draw-dones in one poll: one token interrupt (reading the later token) and one finish interrupt");
     pe_round({{0x48, 0x3333}});
     check(g_handled.size() == 3 && g_handled[2] == 18 && g_tokens[2] == 0x3333, "after the acknowledgement the next token raises again");
+
+    // The video interface as the SDK's shadow registers: VISetNextFrameBuffer, VISetBlack and
+    // VIConfigure reach the screen at the retrace after VIFlush, not before (VIFlush copies them
+    // and sets its flush flag, the retrace interrupt applies them).
+    const auto vi = [](const char* name) {
+        for (const rt::Provided& p : punchout::vi_replacements())
+            if (std::strcmp(p.name, name) == 0) return p.fn;
+        std::printf("FAIL no %s\n", name);
+        std::exit(1);
+    };
+    uint64_t sequence = 0;
+    uint32_t xfb = 0, width = 0, height = 0;
+    const auto shown = [&] {  // the frame buffer the next retrace shows
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));  // past a retrace's time
+        punchout::deliver_interrupts_idle(c);
+        return punchout::take_xfb(&sequence, 1000, xfb, width, height) ? xfb : 0xFFFFFFFFu;
+    };
+    constexpr uint32_t kMode = 0x80320000u, kFbA = 0x80400000u, kFbB = 0x80500000u;
+    rt::poke16(kMode + 4, 640), rt::poke16(kMode + 8, 480);  // fbWidth, xfbHeight
+    vi("VIInit")(c);
+    c.r[3] = kMode, vi("VIConfigure")(c);
+    c.r[3] = kFbA, vi("VISetNextFrameBuffer")(c);
+    c.r[3] = 0, vi("VISetBlack")(c);
+    check(shown() == 0, "before VIFlush the picture stays black");
+    vi("VIFlush")(c);
+    check(shown() == kFbA && width == 640 && height == 480, "the retrace after VIFlush shows the frame buffer, at the mode's size");
+    c.r[3] = kFbB, vi("VISetNextFrameBuffer")(c);
+    check(shown() == kFbA, "a frame buffer set without VIFlush isn't shown");
+    vi("VIFlush")(c);
+    check(shown() == kFbB, "until it is flushed");
 
     stop.store(true);
     later.join();

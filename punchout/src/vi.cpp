@@ -33,11 +33,17 @@ constexpr uint32_t kRetraceQueue = 0x00000100u;  // threads in VIWaitForRetrace 
 uint32_t g_pre_cb = 0, g_post_cb = 0;
 uint32_t g_retraces = 0;       // VIGetRetraceCount
 uint64_t g_next_retrace = 0;   // time base of the next retrace
-uint32_t g_next_fb = 0, g_current_fb = 0;
+// What the game has set, what VIFlush has passed on for the next retrace, and what is on the
+// screen: as the SDK's shadow registers, which VIFlush copies and the retrace interrupt applies.
+struct Picture {
+    uint32_t fb = 0;                 // the frame buffer (VISetNextFrameBuffer)
+    bool black = true;               // VISetBlack
+    uint32_t width = 0, height = 0;  // the frame buffer's size (VIConfigure)
+};
+Picture g_set, g_flushed, g_shown;
+bool g_flush_pending = false;
 uint32_t g_frames = 0;  // frame buffers handed over
 std::atomic<uint32_t> g_frames_seen{0};  // the same, for other threads
-bool g_black = true;
-uint32_t g_mode = 0;           // the GXRenderModeObj last configured
 
 // How on time the retraces are (the host's timers and the guest's load decide):
 // for the five-second report, and the frame-time overlay.
@@ -160,10 +166,8 @@ void poll_retrace() {
             ++g_retraces;
             if (g_retraces % 300 == 0) report();
             if (g_pre_cb) guest_callback(c, g_pre_cb, g_retraces, 0);
-            g_current_fb = g_next_fb;  // VIFlush'd settings take effect at the retrace
-            // The render mode's frame buffer size: fbWidth at +4, xfbHeight at +8.
-            const uint32_t w = g_mode ? rt::peek16(g_mode + 4) : 0, h = g_mode ? rt::peek16(g_mode + 8) : 0;
-            show_frame(g_black ? 0 : g_current_fb, w, h);
+            if (g_flush_pending) g_shown = g_flushed, g_flush_pending = false;  // VIFlush'd settings take effect at the retrace
+            show_frame(g_shown.black ? 0 : g_shown.fb, g_shown.width, g_shown.height);
             if (g_post_cb) guest_callback(c, g_post_cb, g_retraces, 0);
             wake_all(c, kRetraceQueue);
         });
@@ -194,14 +198,24 @@ void VIWaitForRetrace(Cpu& c) {
     while (g_retraces == start) wait_on(c, kRetraceQueue);
 }
 
-void VIConfigure(Cpu& c) { g_mode = c.r[3]; }
-void VIFlush(Cpu&) {}
+// The render mode's frame buffer size: fbWidth at +4, xfbHeight at +8.
+void VIConfigure(Cpu& c) {
+    g_set.width = rt::peek16(c.r[3] + 4);
+    g_set.height = rt::peek16(c.r[3] + 8);
+}
+// The SDK's VIFlush copies the shadow registers for the next retrace and sets its flush flag;
+// the retrace interrupt applies them, after the pre-retrace callback, and clears it. Until a
+// flush, VISetNextFrameBuffer, VISetBlack and VIConfigure change nothing on the screen.
+void VIFlush(Cpu&) {
+    g_flushed = g_set;
+    g_flush_pending = true;
+}
 void VISetNextFrameBuffer(Cpu& c) {
-    g_next_fb = c.r[3];
+    g_set.fb = c.r[3];
     ++g_frames;
     g_frames_seen.store(g_frames, std::memory_order_relaxed);
 }
-void VISetBlack(Cpu& c) { g_black = c.r[3] != 0; }
+void VISetBlack(Cpu& c) { g_set.black = c.r[3] != 0; }
 void VIGetRetraceCount(Cpu& c) { c.r[3] = g_retraces; }
 void VIGetTvFormat(Cpu& c) { c.r[3] = kVI_EURGB60; }
 void VIGetDTVStatus(Cpu& c) { c.r[3] = 0; }  // no component cable: interlaced or EuRGB60 only
