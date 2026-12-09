@@ -60,6 +60,10 @@ std::filesystem::path old_folder() {
     if (!pref) return {};
     std::filesystem::path p(reinterpret_cast<const char8_t*>(pref));  // SDL paths are UTF-8
     SDL_free(pref);
+    // SDL's path ends in a separator: without it, parent_path() is SDL's "Qilin" folder, which
+    // user_folder removes once empty (with it, parent_path() was this folder again, and an empty
+    // "Qilin" stayed behind).
+    if (!p.has_filename()) p = p.parent_path();
     return p;
 }
 }  // namespace
