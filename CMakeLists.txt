@@ -293,6 +293,8 @@ if(QILIN_HOST)
     add_test(NAME qilin_paths_test COMMAND qilin_paths_test)
     # ... and from QILIN_SAVE_DIR, as the player kit's launcher names it.
     add_test(NAME qilin_paths_launcher_test COMMAND qilin_paths_test launcher)
+    # ... and v0.17.0's folder moved to the new place, or played from while the move fails.
+    add_test(NAME qilin_paths_move_test COMMAND qilin_paths_test move)
 
     # One copy of the game to a data folder (paths.hpp's lock).
     add_executable(qilin_folder_lock_test host/tests/folder_lock_test.cpp)

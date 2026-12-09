@@ -17,10 +17,60 @@
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 
+namespace {
+// "move": v0.17.0's folder moved to the new place once (move_old_folder), on folders of its own.
+int move_test() {
+    namespace fs = std::filesystem;
+    fs::path base = fs::temp_directory_path() / u8"qilin-move-データ-";
+    base += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(std::random_device{}());
+    // (SDL's folder is in the roaming AppData on Windows, the new one in the local.)
+    const fs::path before = base / "Roaming" / "Qilin" / "PunchOut-QilinComp", now = base / "Local" / "qilin" / "punchout";
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what) {
+        std::printf("%s %s\n", ok ? "ok" : "FAIL", what);
+        if (!ok) ++failures;
+    };
+    const auto put = [](const fs::path& file, const char* text) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    const auto read = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    std::error_code ec;
+    put(before / "nand" / "save.bin", "saved");
+    check(qilin::host::move_old_folder(before, now) == now, "the old folder is moved to the new place");
+    check(read(now / "nand" / "save.bin") == "saved" && !fs::exists(before, ec) && !fs::exists(before.parent_path(), ec),
+          "with its saves, and SDL's emptied folder above it goes");
+    put(before / "other.bin", "old");
+    check(qilin::host::move_old_folder(before, now) == now && read(before / "other.bin") == "old" && read(now / "nand" / "save.bin") == "saved",
+          "nothing moves onto a new folder that is there already");
+    fs::remove_all(before.parent_path(), ec);
+    fs::create_directories(before);
+    check(qilin::host::move_old_folder(before, now) == now && !fs::exists(before.parent_path(), ec), "an empty old folder (SDL's making) is removed");
+#if defined(_WIN32)
+    // A file in the old folder held open stops a folder's move on Windows (elsewhere it doesn't).
+    fs::remove_all(now, ec);
+    put(before / "nand" / "save.bin", "held");
+    {
+        std::ifstream held(before / "nand" / "save.bin", std::ios::binary);
+        check(held && qilin::host::move_old_folder(before, now) == before, "a move refused plays from the old place");
+    }
+    check(read(before / "nand" / "save.bin") == "held" && !fs::exists(now, ec), "with the saves there, and nothing in the new place");
+    check(qilin::host::move_old_folder(before, now) == now && read(now / "nand" / "save.bin") == "held", "the next start moves it");
+#endif
+    fs::remove_all(base, ec);
+    return failures ? 1 : 0;
+}
+}  // namespace
+
 // With "launcher": the folder named by QILIN_SAVE_DIR alone, as the player kit's launcher passes
-// it; without, PUNCHOUT_SAVE_DIR's, which wins over QILIN_SAVE_DIR when both are set.
+// it; without, PUNCHOUT_SAVE_DIR's, which wins over QILIN_SAVE_DIR when both are set. With "move",
+// move_test.
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
+    if (argc > 1 && std::string(argv[1]) == "move") return move_test();
     const bool launcher = argc > 1 && std::string(argv[1]) == "launcher";
     fs::path want = fs::temp_directory_path() / u8"qilin-paths-データ-Ærøskøbing-";
     want += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(std::random_device{}());
