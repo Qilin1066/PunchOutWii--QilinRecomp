@@ -132,9 +132,12 @@ int main() {
         punchout::Settings s = punchout::default_settings(), back;
         s.controls[punchout::kCtlA] = {Binding{Binding::kKey, 0, ","}, Binding{Binding::kPad, host::kPadB, {}}};
         s.controls[punchout::kCtlOne] = {Binding{Binding::kPad, host::kPadA, {}}, Binding{Binding::kKey, 0, ","}};
+        s.controls[punchout::kCtlTwo] = {Binding{Binding::kKey, 0, "Keypad ,"}, Binding{Binding::kPad, host::kPadX, {}}};  // the keypad's
+        s.controls[punchout::kCtlPlus] = {Binding{Binding::kPad, host::kPadY, {}}, Binding{Binding::kKey, 0, "Keypad ,"}};
         std::string e;
         check(punchout::parse_settings(punchout::settings_text(s), back, e) && back.controls[punchout::kCtlA] == s.controls[punchout::kCtlA] &&
-                  back.controls[punchout::kCtlOne] == s.controls[punchout::kCtlOne],
+                  back.controls[punchout::kCtlOne] == s.controls[punchout::kCtlOne] && back.controls[punchout::kCtlTwo] == s.controls[punchout::kCtlTwo] &&
+                  back.controls[punchout::kCtlPlus] == s.controls[punchout::kCtlPlus],
               "the comma key reads back from the file, first or last in a list");
         check(error_of("[controls]\na = key:, pad:B\n").find("needs a key's name") != std::string::npos,
               "but key: followed by another input is still a key without a name");
