@@ -869,11 +869,13 @@ int main(int argc, char** argv) {
             for (const Press& p : presses2)
                 if (now >= p.at && now < p.at + 0.2) held2 |= p.button;
             uint32_t controls = 0, controls2 = 0;
+            int key_count = 0;  // (the keyboard looked at once, not once a key: each asks SDL for the focus)
+            const bool* keys = display ? display->keys_down(key_count) : nullptr;
             for (unsigned c = 0; c < punchout::kControlCount; ++c)
                 for (const Input& in : bindings[c]) {
                     const bool on = in.kind == punchout::Binding::kPad     ? (held & in.pad) != 0
                                     : in.kind == punchout::Binding::kMouse ? (held & qilin::host::kPadClick) != 0
-                                                                           : display && display->key_down(in.key);
+                                                                           : keys && in.key >= 0 && in.key < key_count && keys[in.key];
                     if (on) controls |= 1u << c;
                     if (in.kind == punchout::Binding::kPad && (held2 & in.pad)) controls2 |= 1u << c;  // the same pad buttons
                 }

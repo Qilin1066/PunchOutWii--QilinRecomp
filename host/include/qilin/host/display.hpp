@@ -73,6 +73,10 @@ public:
     // (never, headless).
     int key_code(const char* name) const;
     bool key_down(int code) const;
+    // Every key at once, by code: the keyboard as of the last poll, or null without the focus
+    // (or headless), when no key is held. For a caller looking at many keys each pass, as
+    // key_down asks for the window's focus each time.
+    const bool* keys_down(int& count) const;
     // The right stick, -1 to 1 each way (y up), dead zone removed.
     void right_stick(float& x, float& y) const;
     // If the mouse moved over the window since the last poll: where, over the
