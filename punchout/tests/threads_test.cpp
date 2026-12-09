@@ -39,6 +39,7 @@ constexpr uint32_t kCreateThread = 0x802085CCu, kResumeThread = 0x80208C3Cu, kSu
                    kSetAlarm = 0x801FFF44u, kSleepTicks = 0x802092C8u, kGetTime = 0x80209370u,
                    kTicksToCalendarTime = 0x802095BCu, kShutdownSystem = 0x80206B84u, kRestart = 0x80206CA0u,
                    kDisableInterrupts = 0x802052FCu, kRestoreInterrupts = 0x80205324u;
+constexpr uint32_t kSetPeriodicAlarm = 0x801FFFB4u, kCancelAlarm = 0x80200038u;
 
 // Guest memory the tests use (MEM1, clear of the addresses the OS fixes).
 constexpr uint32_t kThreadC = 0x80100800u, kStackC = 0x80128000u;
@@ -84,6 +85,7 @@ constexpr uint32_t kFnHigh = 0x80004000u, kFnLowSender = 0x80004010u, kFnMutexTa
                    kFnCounter = 0x80004030u, kFnExiter = 0x80004040u, kFnAlarm = 0x80004050u,
                    kFnSelf = 0x80004060u, kFnHolder = 0x80004070u, kFnWanter = 0x80004080u, kFnMiddle = 0x80004090u, kFnCancelled = 0x800040A0u, kFnOldSleep = 0x800040B0u, kFnNewSleep = 0x800040C0u, kFnChain = 0x800040D0u, kFnChainWaiter = 0x800040E0u;
 constexpr uint32_t kFnResumeA = 0x800040F0u, kFnLoopingHandler = 0x80004100u;
+constexpr uint32_t kFnPeriodic = 0x80004200u;
 
 // A lifted loop as qilin lift emits it: each time round its back edge tests
 // the poll flag and, when it's set, calls the poll hook (a safe point).
@@ -125,6 +127,8 @@ void fn_exiter(Cpu& c) {  // OSExitThread from deep inside, with a mutex held
     os(c, kExitThread, 99);
     note("not reached");
 }
+int g_periodic = 0;
+void fn_periodic(Cpu&) { ++g_periodic; }  // a periodic alarm's handler: counts
 void fn_alarm(Cpu& c) {  // an alarm handler: (alarm, context)
     note("alarm");
     (void)c;
@@ -219,8 +223,11 @@ const rt::FunctionEntry kFunctions[] = {  // sorted by address
     {kFnCancelled, fn_cancelled}, {kFnOldSleep, fn_old_sleep}, {kFnNewSleep, fn_new_sleep},
     {kFnChain, fn_chain}, {kFnChainWaiter, fn_chain_waiter},
     {kFnResumeA, fn_resume_a}, {kFnLoopingHandler, fn_looping_handler},
+    {kFnPeriodic, fn_periodic},
     STUB(kCreateAlarm),
     STUB(kSetAlarm),
+    STUB(kSetPeriodicAlarm),
+    STUB(kCancelAlarm),
     STUB(kDisableInterrupts),
     STUB(kRestoreInterrupts),
     STUB(kInitMessageQueue),
@@ -447,6 +454,32 @@ void test_alarm_and_sleep(Cpu& c) {
            {"alarm", "slept", "on time", "disarmed"});
 }
 
+// A periodic alarm (OSSetPeriodicAlarm) fires each period and stays armed, its next time a
+// whole number of periods from its start; OSCancelAlarm stops it, a firing already posted too.
+void test_periodic_alarm(Cpu& c) {
+    const uint64_t period = punchout::kTimerHz / 200;  // 5 ms
+    const auto sleep_ticks = [&](uint64_t ticks) {
+        c.r[3] = static_cast<uint32_t>(ticks >> 32), c.r[4] = static_cast<uint32_t>(ticks);
+        rt::call(c, kSleepTicks);
+    };
+    os(c, kCreateAlarm, kAlarm);
+    rt::call(c, kGetTime);
+    const uint64_t start = (uint64_t{c.r[3]} << 32 | c.r[4]) + period;
+    c.r[3] = kAlarm, c.r[5] = static_cast<uint32_t>(start >> 32), c.r[6] = static_cast<uint32_t>(start);
+    c.r[7] = static_cast<uint32_t>(period >> 32), c.r[8] = static_cast<uint32_t>(period), c.r[9] = kFnPeriodic;
+    rt::call(c, kSetPeriodicAlarm);
+    for (int i = 0; i < 400 && g_periodic < 3; ++i) sleep_ticks(period);
+    note(g_periodic >= 3 ? "fired again" : "fired " + std::to_string(g_periodic) + " times");
+    note(rt::peek32(kAlarm) == kFnPeriodic ? "armed" : "disarmed");
+    const uint64_t next = uint64_t{rt::peek32(kAlarm + 8)} << 32 | rt::peek32(kAlarm + 12);
+    note(next > start && (next - start) % period == 0 ? "on the period" : "off the period");
+    os(c, kCancelAlarm, kAlarm);
+    const int fired = g_periodic;
+    sleep_ticks(4 * period);
+    note(g_periodic == fired ? "stopped" : "fired after OSCancelAlarm");
+    expect("a periodic alarm fires each period until OSCancelAlarm", {"fired again", "armed", "on the period", "stopped"});
+}
+
 // Safe points in lifted loops (poll_point, with the poll clock): an alarm
 // that readies a higher thread switches to it inside a loop that calls
 // nothing; not while interrupts are off, nor inside a handler that loops.
@@ -589,6 +622,7 @@ int main(int argc, char** argv) {
     test_cancellation(c);
     test_donation_withdrawal(c);
     test_alarm_and_sleep(c);
+    test_periodic_alarm(c);
     test_safe_points(c);
     test_calendar(c);
     test_memory_map(c);
