@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <string>
 #include <system_error>
@@ -70,10 +71,90 @@ int controller_db_test() {
     fs::remove_all(dir, ec);
     return failures;
 }
+
+// The mouse leaving the window points off the picture, past the edge it left by, wherever the
+// picture is (filling the window, or pillarboxed in it), as mouse_moved maps it.
+int mouse_off_window_test() {
+    struct Case {
+        float x, y, w, h, pic_x, pic_y, pic_w, pic_h;
+        int edge;  // 0 left, 1 right, 2 top, 3 bottom
+    };
+    const Case cases[] = {
+        {3, 300, 1280, 720, 0, 0, 1280, 720, 0},       {1279, 300, 1280, 720, 0, 0, 1280, 720, 1},
+        {640, 1, 1280, 720, 0, 0, 1280, 720, 2},       {640, 718, 1280, 720, 0, 0, 1280, 720, 3},
+        {1270, 360, 1280, 720, 160, 0, 960, 720, 1},   {5, 100, 1280, 720, 160, 0, 960, 720, 0},
+        {-400, 300, 1280, 720, 0, 0, 1280, 720, 0},  // (dragged out: kept where it went)
+    };
+    int failures = 0;
+    for (const Case& c : cases) {
+        float x = c.x, y = c.y;
+        qilin::host::mouse_off_window(x, y, c.w, c.h, c.pic_w, c.pic_h);
+        const float px = (x - c.pic_x) / c.pic_w * 2 - 1, py = 1 - (y - c.pic_y) / c.pic_h * 2;  // (mouse_moved's)
+        const float before_x = (c.x - c.pic_x) / c.pic_w * 2 - 1, before_y = 1 - (c.y - c.pic_y) / c.pic_h * 2;
+        const bool ok = c.edge == 0   ? px < -1.4f && py == before_y && px <= before_x
+                        : c.edge == 1 ? px > 1.4f && py == before_y
+                        : c.edge == 2 ? py > 1.4f && px == before_x
+                                      : py < -1.4f && px == before_x;
+        if (!ok) std::printf("vktest: the mouse leaving from (%g,%g) points at (%g,%g)\n", double(c.x), double(c.y), double(px), double(py)), ++failures;
+    }
+    return failures;
+}
+// Two identical controllers without serials (one family), at two USB ports: unplugged and plugged in
+// again in the other order, each takes its own number back. Without a path, or with its number in use,
+// the lowest free one; another family's number at the same path isn't taken.
+int controller_key_test() {
+    using qilin::host::controller_key;
+    std::map<std::string, std::string> last;
+    std::vector<std::string> open;
+    const auto plug = [&](const std::string& family, const char* path) {
+        std::string key = controller_key(family, path, open, last);
+        if (path && *path) last[key] = path;
+        open.push_back(key);
+        return key;
+    };
+    int failures = 0;
+    const auto expect = [&](const std::string& got, const char* want, const char* what) {
+        if (got != want) std::printf("vktest: controller keys: %s is %s, not %s\n", what, got.c_str(), want), ++failures;
+    };
+    expect(plug("pad", "usb1"), "pad:0", "the first");
+    expect(plug("pad", "usb2"), "pad:1", "the second");
+    open.clear();
+    expect(plug("pad", "usb2"), "pad:1", "the second, back first");
+    expect(plug("pad", "usb1"), "pad:0", "the first, back second");
+    open.clear();
+    expect(plug("pad", nullptr), "pad:0", "one without a path");
+    expect(plug("pad", "usb1"), "pad:1", "the first, its number in use");
+    expect(plug("other", "usb2"), "other:0", "another kind at the second's port");
+    expect(plug("pa", "usb2"), "pa:0", "a kind whose name begins the other's");
+    return failures;
+}
+
+// The window's pixel format: 8-bit UNORM where offered, a 10-bit UNORM one on a display offering only
+// that and _SRGB formats (never an _SRGB one: the picture would be encoded twice, pale), the first otherwise.
+int surface_format_test() {
+    using F = VkSurfaceFormatKHR;
+    constexpr VkColorSpaceKHR srgb = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, hdr = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+    int failures = 0;
+    const auto expect = [&](const std::vector<F>& offered, VkFormat want, const char* what) {
+        const F got = qilin::host::choose_surface_format(offered);
+        if (got.format != want || (want != VK_FORMAT_UNDEFINED && got.colorSpace != srgb))
+            std::printf("vktest: the window's format, %s: %d (colour space %d)\n", what, int(got.format), int(got.colorSpace)), ++failures;
+    };
+    expect({{VK_FORMAT_B8G8R8A8_SRGB, srgb}, {VK_FORMAT_B8G8R8A8_UNORM, srgb}, {VK_FORMAT_A2B10G10R10_UNORM_PACK32, srgb}},
+           VK_FORMAT_B8G8R8A8_UNORM, "8-bit among others");
+    expect({{VK_FORMAT_B8G8R8A8_SRGB, srgb}, {VK_FORMAT_A2B10G10R10_UNORM_PACK32, srgb}}, VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+           "10-bit and sRGB-encoded only");
+    expect({{VK_FORMAT_A2B10G10R10_UNORM_PACK32, hdr}, {VK_FORMAT_R16G16B16A16_SFLOAT, srgb}}, VK_FORMAT_R16G16B16A16_SFLOAT,
+           "HDR10's colour space and a float format");
+    expect({{VK_FORMAT_B8G8R8A8_UNORM, hdr}, {VK_FORMAT_B8G8R8A8_UNORM, srgb}}, VK_FORMAT_B8G8R8A8_UNORM, "8-bit in two colour spaces");
+    expect({{VK_FORMAT_B8G8R8A8_SRGB, srgb}, {VK_FORMAT_R16G16B16A16_SFLOAT, srgb}}, VK_FORMAT_R16G16B16A16_SFLOAT, "sRGB-encoded or float");
+    expect({}, VK_FORMAT_UNDEFINED, "none");
+    return failures;
+}
 }  // namespace
 
 int main() {
-    if (const int failures = controller_db_test()) return failures;
+    if (const int failures = controller_db_test() + mouse_off_window_test() + controller_key_test() + surface_format_test()) return failures;
     if (!vulkan_13_device()) {
         std::puts("vktest: no Vulkan 1.3 device here: skipped");
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;

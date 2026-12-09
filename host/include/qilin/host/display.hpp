@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -76,6 +77,7 @@ public:
     void right_stick(float& x, float& y) const;
     // If the mouse moved over the window since the last poll: where, over the
     // picture last presented, -1 to 1 each way (y up; beyond 1 off the picture).
+    // One that left the window points past the edge it left by (mouse_off_window).
     bool mouse_moved(float& x, float& y) const;
     // Rumble, on or off: on every controller, or on the one at a place.
     void rumble(bool on);
@@ -150,5 +152,24 @@ private:
 // one, so they can play. SDL_GAMECONTROLLERCONFIG_FILE in the environment, if set, wins. True if
 // there is one.
 bool use_controller_db(const char* folder);
+
+// The window's pixel format, of those its surface offers: one that stores the picture's values as they
+// are (UNORM: the picture is gamma-encoded already, and an _SRGB format would encode it again) in
+// sRGB's colour space; 8 bits a channel where offered, else 10 or 16 (a display offering only those);
+// failing those, the first in sRGB's colour space, else the first. UNDEFINED if none is offered.
+VkSurfaceFormatKHR choose_surface_format(const std::vector<VkSurfaceFormatKHR>& formats);
+
+// A controller's key (controllers() and the settings' choice), from `family` (its kind and serial,
+// or its name where it has none) and a number telling identical ones apart: the number it had when
+// last opened at the same SDL path (`path`: its USB port, where SDL gives one) if none of those
+// `open` has it, else the lowest free. So two identical controllers without serials, unplugged and
+// plugged in again in the other order, keep their places. `last_paths`: each key's path when last opened.
+std::string controller_key(const std::string& family, const char* path, const std::vector<std::string>& open,
+                           const std::map<std::string, std::string>& last_paths);
+
+// The mouse left a w x h window (pixels) from (x, y): it's taken to point past the window's edge
+// nearest that, by a quarter of the picture's size (pic_w x pic_h) more, so off the picture
+// however it's placed, as a Wii Remote pointed away from the screen.
+void mouse_off_window(float& x, float& y, float w, float h, float pic_w, float pic_h);
 
 }  // namespace qilin::host
