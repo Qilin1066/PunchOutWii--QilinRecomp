@@ -221,6 +221,7 @@ struct Renderer::Impl {
     };
     std::vector<CopyDump>* copy_dumps = nullptr;
     float anisotropy = 1.0f;  // for filtered textures (set_anisotropy)
+    float lod_bias = 0.0f;    // added to mipmapped textures' own (set_lod_bias)
     bool true_color = false;  // set_true_color: the shaders' flag
     VkFormat depth_format = VK_FORMAT_D32_SFLOAT;
     Image efb, efb_depth, white;
@@ -488,6 +489,15 @@ struct Renderer::Impl {
         for (auto& [k, v] : samplers) vkDestroySampler(gpu.device, v, nullptr);
         samplers.clear();
         anisotropy = a;
+    }
+    void set_lod_bias(float bias) {
+        const float b = std::clamp(bias, -2.0f, 2.0f);
+        if (b == lod_bias) return;
+        discard_held();  // the replay's descriptor sets name the old samplers, as set_anisotropy's
+        vkDeviceWaitIdle(gpu.device);  // the samplers may be in use
+        for (auto& [k, v] : samplers) vkDestroySampler(gpu.device, v, nullptr);
+        samplers.clear();
+        lod_bias = b;
     }
 
     // ---- setup
@@ -1242,9 +1252,10 @@ struct Renderer::Impl {
         // taking the maximum; without, level 0 only.
         sci.maxLod = s.mip ? float(s.max_lod) / 16.0f : 0.0f;
         sci.minLod = s.mip ? float(std::min(s.min_lod, s.max_lod)) / 16.0f : 0.0f;
-        // (Within what the device takes: GX's bias reaches -4, past the 2 a device may stop at.)
+        // The player's bias (set_lod_bias) on top of the game's, within what the device takes (GX's
+        // own reaches -4, past the 2 a device may stop at).
         const float most = gpu.properties.limits.maxSamplerLodBias;
-        sci.mipLodBias = s.mip ? std::clamp(float(s.lod_bias) / 32.0f, -most, most) : 0.0f;
+        sci.mipLodBias = s.mip ? std::clamp(float(s.lod_bias) / 32.0f + lod_bias, -most, most) : 0.0f;
         // Anisotropic filtering: the game's own (GX filters up to 4x, a floor
         // at a grazing angle relies on it), or more as an enhancement. Linear
         // filtering throughout while it's on, as Dolphin has it.
@@ -2301,6 +2312,7 @@ Renderer::Renderer(host::Gpu& gpu, unsigned scale, unsigned anisotropy, unsigned
     impl_->set_anisotropy(anisotropy);
 }
 void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
+void Renderer::set_lod_bias(float bias) { impl_->set_lod_bias(bias); }
 void Renderer::set_true_color(bool on) { impl_->true_color = on; }
 void Renderer::set_msaa(unsigned samples) { impl_->wanted_samples = impl_->supported_samples(samples); }
 unsigned Renderer::msaa() const { return impl_->wanted_samples; }

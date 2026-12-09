@@ -23,7 +23,7 @@ void check(bool ok, const char* what) {
 bool same(const punchout::Settings& a, const punchout::Settings& b) {
     if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
         a.scaling != b.scaling || a.smooth != b.smooth || a.smaa != b.smaa || a.fsr != b.fsr || a.sharpness != b.sharpness || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
-        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
+        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.lod_bias != b.lod_bias || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
@@ -295,6 +295,21 @@ int main() {
         check(s.low_latency && punchout::parse_settings("[display]\nlow_latency = false\n", s, e) && !s.low_latency, "low latency: on by default, off when set");
         check(error_of("[display]\nlow_latency = 1\n").find("low_latency is true or false") != std::string::npos, "low latency is a switch");
         check(!punchout::picture_of(s).low_latency, "and the display is told");
+    }
+    {
+        // The texture LOD bias (Billy Hatcher's): none by default, in quarters, read back as written.
+        punchout::Settings s, back;
+        std::string e;
+        check(punchout::Settings{}.lod_bias == 0 && punchout::settings_text(punchout::Settings{}).find("\ntexture_lod_bias = 0\n") != std::string::npos,
+              "no LOD bias by default");
+        check(punchout::parse_settings("[display]\ntexture_lod_bias = -0.75\n", s, e) && s.lod_bias == -3 &&
+                  punchout::parse_settings(punchout::settings_text(s), back, e) && back.lod_bias == -3 &&
+                  punchout::settings_text(s).find("\ntexture_lod_bias = -0.75\n") != std::string::npos,
+              "texture_lod_bias reads in quarters, and reads back as written");
+        check(punchout::parse_settings("[display]\ntexture_lod_bias = 2\n", s, e) && s.lod_bias == 8, "a whole number of levels");
+        for (const char* bad : {"0.3", "2.25", "-3", "x", "nan", ""})
+            check(error_of(std::string("[display]\ntexture_lod_bias = ") + bad + "\n").find("in quarters") != std::string::npos,
+                  "a LOD bias out of range or between quarters");
     }
     check(error_of("\xEF\xBB\xBF[display]\ninternal_scale = AUTO\n").empty(), "BOM and case-insensitive auto");
     {

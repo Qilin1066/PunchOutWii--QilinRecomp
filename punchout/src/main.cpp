@@ -825,6 +825,7 @@ int main(int argc, char** argv) {
             }
         }
         if (renderer) renderer->set_anisotropy(settings.anisotropy);  // the menu's, once it's closed (unchanged: nothing to do)
+        if (renderer) renderer->set_lod_bias(float(settings.lod_bias) / 4.0f);
         if (renderer) renderer->set_true_color(settings.true_color);
         if (renderer) renderer->set_msaa(settings.msaa);  // (applied at the next frame's start, when changed)
         apply_texture_packs();

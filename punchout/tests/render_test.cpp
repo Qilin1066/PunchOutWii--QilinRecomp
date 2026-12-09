@@ -523,6 +523,29 @@ void z_textures(Target& t, Gx& g) {
     }
 }
 
+// A texture's LOD bias, the game's (in 1/32) and the player's (set_lod_bias, as Billy Hatcher's):
+// drawn one texel a pixel, a bias of +1 takes the second level (black here; the first is white).
+void lod_bias(Target& t, Gx& g) {
+    constexpr uint32_t kMip = 0x00380000u;
+    uint8_t* levels = rt::guest_ptr(0x80000000u | kMip);
+    std::memset(levels, 0xFF, 256), std::memset(levels + 256, 0x00, 64);  // I8 16x16, then 8x8
+    int got[3] = {};
+    for (int pass = 0; pass < 3; ++pass) {  // no bias, the game's, the player's
+        t.renderer.set_lod_bias(pass == 2 ? 1.0f : 0.0f);
+        g.texture(kMip, 16, 16, 1);
+        g.BP(0x80, 1u | (1u << 2) | (1u << 5) | (pass == 1 ? 32u << 9 : 0u));  // repeat; the nearest level, nearest texel
+        g.BP(0x84, 16u << 8);                                                // levels 0 to 1
+        g.color_from(8, 5);                                                  // the texture's colour
+        quad(g, 0, 0, 16, 16, -0.5f, 255, 255, 255, true);
+        got[pass] = at(t.finish(g), 8, 8)[0];
+    }
+    t.renderer.set_lod_bias(0.0f);
+    g.no_texture();
+    check(got[0] == 255 && got[1] == 0 && got[2] == 0, "a LOD bias of +1, the game's or the player's, samples the next mip level: " +
+                                                       std::to_string(got[0]) + " without, " + std::to_string(got[1]) + " the game's, " +
+                                                       std::to_string(got[2]) + " the player's");
+}
+
 void depth_copy(Target& t, Gx& g) {
     // Depth 0.3 of the way: 0x4CCCCC, so Z8 (the high byte) is 0x4C and Z8M (the
     // middle byte) 0xCC. Z8M is what shows the bytes are split: reading the
@@ -732,6 +755,11 @@ void replay_changes(Target& t, Gx& g) {
     t.renderer.set_anisotropy(2);
     check(!t.renderer.held() && t.between(0.5f).empty(), "changing filtering discards descriptors using destroyed samplers");
     t.renderer.set_anisotropy(1);
+    frame(1.4f, true), frame(1.6f, true);
+    check(!t.between(0.5f).empty(), "replay is ready before changing the LOD bias");
+    t.renderer.set_lod_bias(-0.5f);
+    check(!t.renderer.held() && t.between(0.5f).empty(), "a new LOD bias discards descriptors using destroyed samplers");
+    t.renderer.set_lod_bias(0.0f);
 }
 
 // The phase of each picture presented between two frames (interp::phase), as main.cpp's loop
@@ -1004,6 +1032,7 @@ int main(int argc, char** argv) {
         lines_and_points(t, g, gpu.wide_lines && gpu.large_points, "the GPU's");
         strips_and_lists(t, g);
         z_textures(t, g);
+        lod_bias(t, g);
         depth_copy(t, g);
         rg8_gb8(t, g);
         g.setup();
