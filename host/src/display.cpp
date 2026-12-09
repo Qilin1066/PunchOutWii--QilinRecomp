@@ -24,6 +24,7 @@
 #include <cstring>
 
 #include "post.hpp"
+#include "qilin/host/pacing.hpp"
 #include "qilin/host/vulkan.hpp"
 #include "shaders.inc"
 
@@ -1062,12 +1063,9 @@ bool Display::fullscreen() const { return impl_->window && (SDL_GetWindowFlags(i
 static const SDL_DisplayMode* even_mode(SDL_DisplayID id, const Picture& p, std::string& why) {
     const SDL_DisplayMode* desk = SDL_GetDesktopDisplayMode(id);
     if (!desk || p.variable_refresh || !p.match_refresh || !p.vsync) return nullptr;
-    const auto even = [](const SDL_DisplayMode& m) {
-        const double hz = m.refresh_rate_numerator && m.refresh_rate_denominator
-                              ? double(m.refresh_rate_numerator) / double(m.refresh_rate_denominator) : double(m.refresh_rate);
-        for (int k = 1; k <= 8; ++k)
-            if (std::fabs(hz / k - 60.0) <= 0.3 || std::fabs(hz / k - 59.94) <= 0.3) return true;
-        return false;
+    const auto even = [](const SDL_DisplayMode& m) {  // the same test the retraces lock by (pacing.hpp)
+        return even_refresh(m.refresh_rate_numerator && m.refresh_rate_denominator
+                                ? double(m.refresh_rate_numerator) / double(m.refresh_rate_denominator) : double(m.refresh_rate));
     };
     if (even(*desk)) return nullptr;
     int n = 0;

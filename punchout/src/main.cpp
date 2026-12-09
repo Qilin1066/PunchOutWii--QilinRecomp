@@ -58,6 +58,7 @@
 #include "recorder.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/display.hpp"
+#include "qilin/host/pacing.hpp"
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
@@ -173,9 +174,11 @@ void steer_to_vblank() {
 }
 
 // The retrace rate for the display the window is on (video.hpp's
-// set_retrace_rate): its refresh, or a whole fraction of it, when that is
-// within 0.3 Hz of 60; otherwise, and without vsync, a free 60 Hz (a VRR
-// display follows that on its own). Logged when it changes.
+// set_retrace_rate): its refresh, or a whole fraction of it (up to an eighth),
+// when that is within half a percent of 59.94 or 60 Hz, as host/pacing.hpp
+// chooses it (the same test fullscreen picks an even mode by); otherwise, and
+// without vsync, a free 60 Hz (a VRR display follows that on its own). Logged
+// when it changes.
 void match_retrace_to_display(qilin::host::Display& display) {
     namespace rt = qilin::rt;
     static uint64_t chosen = 0;  // num << 32 | den
@@ -189,12 +192,12 @@ void match_retrace_to_display(qilin::host::Display& display) {
             uint32_t n = static_cast<uint32_t>(m->refresh_rate_numerator), d = static_cast<uint32_t>(m->refresh_rate_denominator);
             if (n == 0 || d == 0) n = static_cast<uint32_t>(std::lround(m->refresh_rate * 1000.0)), d = 1000;
             display_hz = d ? double(n) / double(d) : 0;
-            for (uint32_t k = 1; k <= 4 && n && d; ++k)
-                if (std::fabs(display_hz / k - 60.0) <= 0.3) {
-                    num = n, den = d * k;
-                    matched = true;
-                    break;
-                }
+            // (Fullscreen may pick a 300, 360 or 480 Hz mode as even: locking only to
+            // multiples up to 4 left such a mode free-running, with uneven frames.)
+            if (const qilin::host::RetraceRate r = qilin::host::retrace_rate(n, d, true, false); r.locked) {
+                num = r.num, den = r.den;
+                matched = true;
+            }
         }
     }
     g_display_locked = matched;

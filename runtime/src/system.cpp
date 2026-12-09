@@ -272,16 +272,18 @@ void report_crash(const char* what) {
 }
 
 namespace {
-void (*g_show_fatal)(const char*) = nullptr;
+// Set by one thread, read by whichever thread fails: atomic, and read once.
+std::atomic<void (*)(const char*)> g_show_fatal{nullptr};
 }
 
-void on_fatal(void (*show)(const char* message)) { g_show_fatal = show; }
+void on_fatal(void (*show)(const char* message)) { g_show_fatal.store(show, std::memory_order_release); }
 
 void fatal(Cpu* c, const char* format, ...) {
     va_list args;
     va_start(args, format);
     char text[1024] = "";
-    if (g_show_fatal) {
+    void (*const show)(const char*) = g_show_fatal.load(std::memory_order_acquire);
+    if (show) {
         va_list again;
         va_copy(again, args);
         std::vsnprintf(text, sizeof text, format, again);
@@ -292,7 +294,7 @@ void fatal(Cpu* c, const char* format, ...) {
     if (!c && tl_role) emit("  (on %s)\n", tl_role);
     if (!g_log_path.empty()) emit("  this is in the log: %s\n", g_log_path.c_str());
     std::fflush(nullptr);
-    if (g_show_fatal) g_show_fatal(text);
+    if (show) show(text);
     std::_Exit(70);  // EX_SOFTWARE; other guest threads may be parked: no static destructors
 }
 
