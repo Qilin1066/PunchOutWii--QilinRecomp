@@ -96,9 +96,13 @@ int main() {
     std::memcpy(rt::guest_ptr(buffer + 16), "-", 1);
     check(call("NANDSeek", info, 3, 0) == 3 && call("NANDWrite", info, buffer + 16, 1) == 1 && now_reads("old-save"), "and put back");
     check(call("NANDClose", info) == 0 && rt::peek32(info) == 0xFFFFFFFFu, "close invalidates descriptor");
+    const size_t backups = punchout::save_backups(folder).size();
     check(call("NANDOpen", path, info, 1) == 0, "read-only open");
-    check(call("NANDWrite", info, buffer, 8) == -1, "failed host write reports access error");
-    check(call("NANDClose", info) == -1, "failed write remains an error at close");
+    check(call("NANDWrite", info, buffer, 8) == -1, "a write of a file opened for reading is refused (ACCESS)");
+    check(punchout::save_backups(folder).size() == backups, "and takes no history copy");
+    check(call("NANDClose", info) == 0, "the refused write leaves the close OK");
+    check(call("NANDOpen", path, info, 2) == 0 && call("NANDRead", info, buffer + 16, 3) == -1 && call("NANDClose", info) == 0,
+          "a read of a file opened for writing is refused (ACCESS)");
     const auto saved = folder / "nand/title/00010000/52375050/data/save.dat";
     const auto content = [&] { std::ifstream file(saved, std::ios::binary); return std::string(std::istreambuf_iterator<char>(file), {}); };
     check(content() == "old-save", "failed write leaves save intact");

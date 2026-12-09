@@ -43,6 +43,7 @@ std::string g_current = kHomeDir;
 std::vector<bool> g_write_failed, g_dirty;
 std::vector<FILE*> g_files;  // by descriptor
 std::vector<fs::path> g_paths;
+std::vector<uint32_t> g_modes;  // by descriptor: NANDOpen's access, 1 read, 2 write, 3 both
 std::vector<fs::path> g_safe_targets;  // by descriptor: for a safe open's copy, the file it replaces on close
 constexpr const char* kSafeSuffix = ".safe";
 
@@ -160,7 +161,7 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
     size_t fd = 0;
     while (fd < g_files.size() && g_files[fd]) ++fd;
     if (fd >= 15) return kMaxFd;  // the Wii's limit on open files
-    if (fd == g_files.size()) { g_files.push_back(nullptr); g_safe_targets.emplace_back(); g_paths.emplace_back(); g_write_failed.push_back(false); g_dirty.push_back(false); }
+    if (fd == g_files.size()) { g_files.push_back(nullptr); g_safe_targets.emplace_back(); g_paths.emplace_back(); g_modes.push_back(0); g_write_failed.push_back(false); g_dirty.push_back(false); }
     g_write_failed[fd] = g_dirty[fd] = false;
     safe = safe && mode != 1;
     fs::path open_path = p;
@@ -180,6 +181,7 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
     }
     g_files[fd] = f;
     g_paths[fd] = p;
+    g_modes[fd] = mode;
     g_safe_targets[fd] = safe ? p : fs::path{};
     rt::poke32(info, static_cast<uint32_t>(fd));
     return kOk;
@@ -218,14 +220,20 @@ int32_t do_close(Cpu& c, uint32_t info) {
     }
     return kOk;
 }
+// A read of a file opened only for writing, or a write of one opened only for reading, is refused
+// with ACCESS and changes nothing (IOS's file system checks the descriptor's mode first; the
+// SDK's NAND maps its EACCES, -102, to NAND_RESULT_ACCESS): the file isn't touched, no history
+// copy is made, and its close is still OK.
 int32_t do_read(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
     FILE* f = file_of(c, info);
+    if (!(g_modes[rt::peek32(info)] & 1)) return kAccess;
     const size_t n = std::fread(rt::guest_ptr(buf), 1, len, f);
     return std::ferror(f) ? kAccess : static_cast<int32_t>(n);
 }
 int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
     FILE* f = file_of(c, info);
     const uint32_t fd = rt::peek32(info);
+    if (!(g_modes[fd] & 2)) return kAccess;
     if (len && !g_dirty[fd] && g_safe_targets[fd].empty()) {
         std::string error;
         if (!backup_save(g_root, g_paths[fd], error)) { rt::log("saves: %s", error.c_str()); return kAccess; }
