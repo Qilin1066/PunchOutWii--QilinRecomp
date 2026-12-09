@@ -271,6 +271,7 @@ struct Wake {
 };
 uint64_t g_sleep_generation = 0;
 std::vector<Wake> g_sleepers;  // OSSleepTicks
+int resume(Cpu& c, Thread* t);
 
 void poll_alarms() {
     const uint64_t now = time_base();
@@ -297,11 +298,9 @@ void poll_alarms() {
             const uint32_t t = g_sleepers[i].thread;
             const uint64_t generation = g_sleepers[i].generation;
             g_sleepers.erase(g_sleepers.begin() + static_cast<long>(i));
-            post_interrupt([t, generation](Cpu& c) {
+            post_interrupt([t, generation](Cpu& c) {  // the OS's SleepAlarmHandler: OSResumeThread
                 const auto it = g_threads.find(t);
-                if (it != g_threads.end() && it->second->sleep_generation == generation &&
-                    it->second->state == kWaiting && it->second->waiting_on == t + kQueue)
-                    wake_all(c, t + kQueue);
+                if (it != g_threads.end() && it->second->sleep_generation == generation) resume(c, it->second.get());
             });
         } else {
             ++i;
@@ -377,14 +376,17 @@ void OSCreateThread(Cpu& c) {  // (thread, func, param, stack, stackSize, priori
     c.r[3] = 1;
 }
 
-void OSResumeThread(Cpu& c) {  // (thread) -> the suspend count before
-    Thread* t = thread_at(c, c.r[3]);
+int resume(Cpu& c, Thread* t) {  // OSResumeThread's work: the suspend count before
     const int was = t->suspend;
     if (t->suspend > 0 && --t->suspend == 0 && t->state == kReady) make_ready(t);
     store(t);
     recompute_priorities();
-    c.r[3] = static_cast<uint32_t>(was);
     reschedule(c);
+    return was;
+}
+void OSResumeThread(Cpu& c) {  // (thread) -> the suspend count before
+    Thread* t = thread_at(c, c.r[3]);
+    c.r[3] = static_cast<uint32_t>(resume(c, t));
 }
 
 void OSSuspendThread(Cpu& c) {  // (thread) -> the suspend count before
@@ -493,11 +495,19 @@ void OSInitThreadQueue(Cpu& c) {
     rt::poke32(c.r[3] + 4, 0);
 }
 
-void OSSleepTicks(Cpu& c) {  // (OSTime ticks): r3:r4
+// (OSTime ticks): r3:r4. As the OS's (Wii Play 8004F180): an alarm set for the time, whose
+// handler resumes the thread (8004F100), then OSSuspendThread of itself, then the alarm
+// cancelled. So the sleeper reads as ready and suspended, and an OSResumeThread of it from
+// another thread or a handler wakes it early, as on the console.
+void OSSleepTicks(Cpu& c) {
     const uint64_t ticks = arg64(c, 3);
-    g_current->sleep_generation = ++g_sleep_generation;
-    g_sleepers.push_back({time_base() + ticks, g_current->guest, g_current->sleep_generation});
-    sleep_on(c, g_current->guest + kQueue);
+    Thread* me = g_current;
+    const uint64_t generation = me->sleep_generation = ++g_sleep_generation;
+    g_sleepers.push_back({time_base() + ticks, me->guest, generation});
+    c.r[3] = me->guest;
+    OSSuspendThread(c);
+    std::erase_if(g_sleepers, [generation](const Wake& wake) { return wake.generation == generation; });
+    me->sleep_generation = 0;
 }
 
 // ---- mutexes: queue (+0), owner (+8), count (+0xC).

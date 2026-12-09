@@ -86,7 +86,7 @@ constexpr uint32_t kFnHigh = 0x80004000u, kFnLowSender = 0x80004010u, kFnMutexTa
                    kFnCounter = 0x80004030u, kFnExiter = 0x80004040u, kFnAlarm = 0x80004050u,
                    kFnSelf = 0x80004060u, kFnHolder = 0x80004070u, kFnWanter = 0x80004080u, kFnMiddle = 0x80004090u, kFnCancelled = 0x800040A0u, kFnOldSleep = 0x800040B0u, kFnNewSleep = 0x800040C0u, kFnChain = 0x800040D0u, kFnChainWaiter = 0x800040E0u;
 constexpr uint32_t kFnResumeA = 0x800040F0u, kFnLoopingHandler = 0x80004100u;
-constexpr uint32_t kFnJoiner = 0x80004120u, kFnSelfCancel = 0x80004130u;
+constexpr uint32_t kFnJoiner = 0x80004120u, kFnSelfCancel = 0x80004130u, kFnSleeper = 0x80004140u;
 constexpr uint32_t kFnPeriodic = 0x80004200u, kFnInterrupt = 0x80004210u;
 
 // A lifted loop as qilin lift emits it: each time round its back edge tests
@@ -204,6 +204,11 @@ void fn_joiner(Cpu& c) {  // joins A
     const uint32_t joined = os(c, kJoinThread, kThreadA, kOut);
     note("B join " + std::to_string(joined) + " " + std::to_string(rt::peek32(kOut)));
 }
+void fn_sleeper(Cpu& c) {  // sleeps a second
+    note("sleep");
+    os(c, kSleepTicks, 0, static_cast<uint32_t>(punchout::kTimerHz));
+    note("woke");
+}
 void fn_self_cancel(Cpu& c) {
     os(c, kCancelThread, os(c, kGetCurrentThread));
     note("FAIL a thread went on after cancelling itself");
@@ -236,7 +241,7 @@ const rt::FunctionEntry kFunctions[] = {  // sorted by address
     {kFnCancelled, fn_cancelled}, {kFnOldSleep, fn_old_sleep}, {kFnNewSleep, fn_new_sleep},
     {kFnChain, fn_chain}, {kFnChainWaiter, fn_chain_waiter},
     {kFnResumeA, fn_resume_a}, {kFnLoopingHandler, fn_looping_handler},
-    {kFnJoiner, fn_joiner}, {kFnSelfCancel, fn_self_cancel},
+    {kFnJoiner, fn_joiner}, {kFnSelfCancel, fn_self_cancel}, {kFnSleeper, fn_sleeper},
     {kFnPeriodic, fn_periodic}, {kFnInterrupt, fn_interrupt},
     STUB(kCreateAlarm),
     STUB(kSetAlarm),
@@ -499,6 +504,21 @@ void test_alarm_and_sleep(Cpu& c) {
            {"alarm", "slept", "on time", "disarmed"});
 }
 
+// OSSleepTicks as the OS's: the sleeper is suspended (ready, suspend count 1) under an alarm
+// that resumes it, so another thread's OSResumeThread wakes it early; the old alarm then does
+// nothing to it.
+void test_sleep_resumed(Cpu& c) {
+    const auto t0 = std::chrono::steady_clock::now();
+    create(c, kThreadA, kFnSleeper, 0, kStackA, 8);
+    os(c, kResumeThread, kThreadA);  // outranks main: runs, and sleeps
+    note("state " + std::to_string(rt::peek16(kThreadA + 0x2C8)) + " suspend " + std::to_string(rt::peek32(kThreadA + 0x2CC)));
+    note("resume " + std::to_string(os(c, kResumeThread, kThreadA)));  // wakes it: it runs before this returns
+    os(c, kJoinThread, kThreadA, 0);
+    note(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500) ? "early" : "slept the second");
+    expect("OSSleepTicks suspends its thread under an alarm: OSResumeThread wakes it early",
+           {"sleep", "state 1 suspend 1", "woke", "resume 1", "early"});
+}
+
 // A periodic alarm (OSSetPeriodicAlarm) fires each period and stays armed, its next time a
 // whole number of periods from its start; OSCancelAlarm stops it, a firing already posted too.
 void test_periodic_alarm(Cpu& c) {
@@ -688,6 +708,7 @@ int main(int argc, char** argv) {
     test_cancellation(c);
     test_donation_withdrawal(c);
     test_alarm_and_sleep(c);
+    test_sleep_resumed(c);
     test_periodic_alarm(c);
     test_interrupts(c);
     test_safe_points(c);
