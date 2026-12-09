@@ -1,0 +1,131 @@
+// The GPU's front end (punchout/src/gpu.cpp) without the game: commands written to the
+// write-gather pipe and the command processor's registers as GX writes them, decoded
+// on the GPU thread as in a game.
+//
+// A display list begun in the memory of one the GPU thread hasn't reached yet: the
+// GPU thread is held up behind full frames (the renderer hasn't taken them), the
+// guest calls a list, then builds another in the same memory at once. The GPU thread
+// must still decode the list that was called (on the console the GPU has read it
+// long before), not the new one: RFL (linked by this game) rebuilds Miis' shape lists
+// this way, and in Wii Sports Resort the decoder read a half-built list and lost its place.
+//
+// punchout_gpu_test --call-past-memory: a call whose end lies past 4 GB stops naming it.
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+#include "gpu.hpp"
+#include "gx.hpp"
+#include "hw.hpp"
+#include "recorder.hpp"
+#include "qilin/rt/cpu.hpp"
+#include "qilin/rt/system.hpp"
+
+namespace rt = qilin::rt;
+
+namespace qilin::gen {  // no lifted code
+extern const ::qilin::rt::FunctionEntry kFunctions[] = {{0, nullptr}};
+extern const unsigned kFunctionCount = 0;
+extern const ::qilin::rt::ReplacedEntry kReplaced[] = {{0, nullptr, false}};
+extern const unsigned kReplacedCount = 0;
+}  // namespace qilin::gen
+
+namespace {
+
+constexpr uint32_t kPipe = 0xCC008000u, kCpControl = 0xCC000002u;
+constexpr uint32_t kList = 0x80300000u, kPositions = 0x80310000u, kNormals = 0x80311000u;
+
+int g_failures = 0;
+void check(bool ok, const char* what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) ++g_failures;
+}
+
+void byte(rt::Cpu& c, uint32_t v) { rt::write8(c, kPipe, v); }
+void word(rt::Cpu& c, uint32_t v) { rt::write32(c, kPipe, v); }
+void cp(rt::Cpu& c, uint32_t reg, uint32_t value) { byte(c, 0x08), byte(c, reg), word(c, value); }
+void bp(rt::Cpu& c, uint32_t reg, uint32_t value) { byte(c, 0x61), word(c, reg << 24 | (value & 0xFFFFFF)); }
+void flush(rt::Cpu& c) { for (int i = 0; i < 32; ++i) byte(c, 0); }  // as GXFlush: a burst of NOPs
+
+// A display list of one triangle strip of `count` vertices (a position and a normal index each), in 32 bytes.
+void write_list(uint32_t at, unsigned count) {
+    uint8_t list[32] = {0x98, 0, uint8_t(count)};
+    for (unsigned i = 0; i < count; ++i) list[3 + 2 * i] = list[4 + 2 * i] = uint8_t(i);
+    std::memcpy(rt::guest_ptr(at), list, sizeof list);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
+              std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
+    punchout::init_hardware();
+    punchout::gx::set_rendering(true);  // frames are queued for a renderer, two at most
+    rt::Cpu c = rt::new_cpu();
+    rt::write16(c, kCpControl, 0x10);  // the command processor reads the CPU's FIFO
+
+    // punchout_gpu_test --call-past-memory: a display list call whose end lies past 4 GB (a stream the
+    // decoder has lost its place in) stops naming it (CMake expects the message), where the bounds'
+    // sum wrapped to a small number and the decoder read on past MEM2.
+    if (argc >= 2 && std::strcmp(argv[1], "--call-past-memory") == 0) {
+        byte(c, 0x40), word(c, 0x10000000u), word(c, 0x70000000u);  // MEM2's start, 1.75 GB
+        flush(c);
+        punchout::catch_up_gpu();
+        std::printf("FAIL the call was decoded\n");
+        return 1;
+    }
+
+    // Vertices: a position and a normal index (CP 50), floats (VAT 0); their arrays.
+    cp(c, 0x50, 0x1400), cp(c, 0x60, 0), cp(c, 0x70, 0x1009), cp(c, 0x80, 0), cp(c, 0x90, 0);
+    cp(c, 0xA0, kPositions & 0x1FFFFFFFu), cp(c, 0xB0, 12), cp(c, 0xA1, kNormals & 0x1FFFFFFFu), cp(c, 0xB1, 12);
+    bp(c, 0x49, 0), bp(c, 0x4A, (15u << 10) | 15u);  // a 16x16 copy source
+    // Three frames: the renderer takes none for now, so the GPU thread waits at the third.
+    for (int i = 0; i < 3; ++i) bp(c, 0x52, 1u << 14);
+    std::atomic<bool> renderer_on{false}, stop{false};
+    std::thread renderer([&] {
+        while (!renderer_on.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (!stop.load())
+            if (auto f = punchout::gx::next_frame(5)) punchout::gx::recycle_frame(std::move(f));
+    });
+
+    write_list(kList, 3);
+    const punchout::Stats before = punchout::gpu_stats();
+    byte(c, 0x40), word(c, kList & 0x1FFFFFFFu), word(c, 32);  // GXCallDisplayList
+    flush(c);
+    // The renderer takes the frames a while later: until then the GPU thread hasn't reached the call.
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        renderer_on.store(true);
+    });
+    // GXBeginDisplayList at the list's memory: the command processor no longer reads the CPU's
+    // FIFO, and the new list is written over the old one.
+    rt::write16(c, kCpControl, 0x00);
+    write_list(kList, 5);
+    rt::write16(c, kCpControl, 0x10);  // GXEndDisplayList
+    punchout::catch_up_gpu();
+    const punchout::Stats after = punchout::gpu_stats();
+    check(after.display_lists - before.display_lists == 1, "the display list called is decoded once");
+    check(after.vertices - before.vertices == 3, "and as it was when it was called (3 vertices, not the new list's 5)");
+
+    // A vertex colour in format 6 or 7, which GX doesn't define: four bytes, as the recorder reads it
+    // (as RGBA8). The decoder took none, and lost its place in the vertices after the first.
+    cp(c, 0x50, (1u << 9) | (1u << 13));  // position and colour 0, inline
+    for (uint32_t format = 6; format < 8; ++format) {
+        cp(c, 0x71, 1u | (4u << 1) | (format << 14));  // VAT 1: xyz floats, the colour in `format`
+        byte(c, 0x91), byte(c, 0), byte(c, 3);         // triangles in VAT 1, three vertices
+        for (int v = 0; v < 3; ++v) word(c, 0x3F800000u), word(c, 0x3F800000u), word(c, 0xBF000000u), word(c, 0xFF8040FFu);
+    }
+    flush(c);
+    punchout::catch_up_gpu();
+    const punchout::Stats colors = punchout::gpu_stats();
+    check(colors.draws - after.draws == 2 && colors.vertices - after.vertices == 6,
+          "vertex colours in the undefined formats 6 and 7 take four bytes (two primitives of 3 vertices)");
+
+    stop.store(true);
+    later.join();
+    renderer.join();
+    std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+    return g_failures ? 1 : 0;
+}

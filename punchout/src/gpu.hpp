@@ -21,8 +21,11 @@ struct Stats {
 void init_gpu();
 // What the decoder has seen, as of its last batch.
 Stats gpu_stats();
-// How long the guest has waited for room in the GPU thread's queue, in all.
+// How long the guest has waited for the GPU thread (for room in its queue, and in catch_up_gpu), in all.
 uint64_t fifo_wait_ns();
+// The GPU thread decodes everything the guest has sent it before this returns (the guest's
+// thread; the GPU's registers do it as a display list is begun, see gpu.cpp).
+void catch_up_gpu();
 
 // A position matrix load as GXLoadPosMtxImm writes it (mtxtag.cpp, the guest's thread):
 // command 0x10, eleven more words than one, the XF address, and the twelve words at guest
