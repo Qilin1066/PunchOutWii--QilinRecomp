@@ -545,7 +545,7 @@ void test_dol() {
 struct FakeDisc {
     std::filesystem::path dir;
     explicit FakeDisc(std::string_view name, std::u8string_view unicode = {}) {
-        dir = std::filesystem::temp_directory_path() / std::format("qilin-identify-{}-{}", name, std::rand());
+        dir = std::filesystem::temp_directory_path() / std::format("qilin-identify-{}-{}", name, std::random_device{}());
         dir += std::filesystem::path(unicode);  // (a folder name no ANSI code page holds, for the command-line test)
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir / "sys");

@@ -7,6 +7,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <random>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -34,7 +35,7 @@ int main() {
     // A data folder named outside the system's code page (Japanese, accents),
     // as a player's own %LOCALAPPDATA% can be: every save goes through it.
     folder = fs::temp_directory_path() / u8"punchout-nand-セーブ-Ærøskøbing-";
-    folder += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    folder += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(std::random_device{}());
     rt::init({{}, {}});
     auto cpu = rt::new_cpu();
     constexpr uint32_t path = 0x80100000, info = path + 0x100, buffer = path + 0x200, result = path + 0x300, block = path + 0x400;

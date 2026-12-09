@@ -8,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -297,7 +298,8 @@ int main() {
     check(error_of("[audio]\n").rfind("line 1: there's no section [audio]", 0) == 0, "an unknown section");
     {
         // The data folder's file: written with the defaults, from v0.17.0's when that's there.
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "punchout_settings_test";
+        std::filesystem::path dir = std::filesystem::temp_directory_path() / "punchout_settings_test";
+        dir += "-" + std::to_string(std::random_device{}());  // this run's own: runs at once can't share it
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         {
@@ -317,7 +319,8 @@ int main() {
     {
         // A data folder named outside the system's code page, as a Japanese or
         // accented user name makes %LOCALAPPDATA%: the file is written and read there.
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_Ærø";
+        std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_Ærø";
+        dir += "-" + std::to_string(std::random_device{}());  // this run's own: runs at once can't share it
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         punchout::Settings changed = punchout::load_settings(dir);
@@ -420,7 +423,8 @@ int main() {
     }
     {
         // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.
-        const std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_bad";
+        std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_bad";
+        dir += "-" + std::to_string(std::random_device{}());  // this run's own: runs at once can't share it
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         const std::string broken = "[display]\nlook = crt\nvsync = maybe\n[controls]\nvolume = 40\nplus = key:F1\n";

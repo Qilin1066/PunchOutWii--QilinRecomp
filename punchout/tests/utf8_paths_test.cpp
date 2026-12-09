@@ -6,6 +6,7 @@
 // a save in it written, renamed into place and read back, as the game's NAND does.
 // Windows allows that only where long paths are turned on (LongPathsEnabled, set
 // by an administrator or policy): elsewhere this is skipped (77).
+#include <random>
 #include <windows.h>
 
 #include <cstdio>
@@ -92,7 +93,8 @@ int main(int argc, char** argv) {
     check(aware != std::string_view::npos && manifest.substr(aware, manifest.find("</", aware) - aware).find(">true") != std::string_view::npos,
           "the embedded manifest says longPathAware");
     // Cyrillic, CJK and an emoji: outside every legacy code page at once.
-    const fs::path folder = fs::temp_directory_path() / fs::path(u8"punchout-Дмитрий-測試-\U0001F94A");
+    fs::path folder = fs::temp_directory_path() / fs::path(u8"punchout-Дмитрий-測試-\U0001F94A");
+    folder += "-" + std::to_string(std::random_device{}());  // this run's own: runs at once can't share it
     std::error_code ec;
     fs::create_directories(folder, ec);
     check(!ec, "a folder with such a name is made");
