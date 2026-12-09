@@ -11,7 +11,8 @@ namespace qilin::host {
 // qilin/punchout in the platform's per-user application data (Windows:
 // %LOCALAPPDATA%; macOS: ~/Library/Application Support; iPadOS and iOS: the
 // app's Documents, which the Files app shows; elsewhere $XDG_DATA_HOME or
-// ~/.local/share), or PUNCHOUT_SAVE_DIR if set. Created
+// ~/.local/share), or PUNCHOUT_SAVE_DIR if set, else QILIN_SAVE_DIR (the
+// launcher's name for it). Created
 // if missing. Up to v0.17.0 it was SDL's folder for Qilin/PunchOut-QilinComp:
 // what's there moves here once.
 std::filesystem::path user_folder();
