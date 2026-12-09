@@ -106,6 +106,8 @@ bool AudioOut::try_open() {
     ratio_ = 1;
     ratio_ppm_.store(1000000, std::memory_order_relaxed);
     queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
+    transitions_.set_rate(rate_);
+    discontinuity_ = false;
     failed_.store(false, std::memory_order_release);
     if (!SDL_SetAudioStreamGain(stream_, gain_) || !SDL_ResumeAudioStreamDevice(stream_)) {
         unavailable("the playback device cannot start"); close(); return false;
@@ -131,7 +133,12 @@ void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     bool ran_dry;
     const size_t n = queue_.pull(feeding_.data(), frames, ran_dry);
     if (ran_dry) empty_.fetch_add(1, std::memory_order_relaxed);
-    if (n && !SDL_PutAudioStreamData(stream, feeding_.data(), static_cast<int>(n * 4))) mark_failed("cannot queue samples");  // (short of it, the device plays silence)
+    // Everything asked for is given, what the queue lacks as silence: a gap's edges and a trim of
+    // the queue are ramped over 2 ms (AudioTransitions) instead of clicking, and SDL's resampler
+    // runs on through the gap rather than keeping old sound for when it ends.
+    transitions_.process(feeding_.data(), n, frames, discontinuity_);
+    discontinuity_ = false;
+    if (!SDL_PutAudioStreamData(stream, feeding_.data(), static_cast<int>(frames * 4))) mark_failed("cannot queue samples");
 }
 
 void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
@@ -174,6 +181,8 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
             const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, static_cast<int>(rate)};
             if (!SDL_SetAudioStreamFormat(stream_, &spec, nullptr)) { mark_failed("cannot change format"); return; }
             rate_ = rate;
+            transitions_.set_rate(rate_);
+            discontinuity_ = false;
             queue_.clear();
             queue_.set_limits(frames_of(target_ms_, rate_), frames_of(2.0 * target_ms_, rate_));
         }
@@ -181,6 +190,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
         dropped = queue_.push(lr, frames);
     }
     if (dropped) {
+        discontinuity_ = true;  // (under the stream's lock, as feed is)
         dropped_.fetch_add(1, std::memory_order_relaxed);
         dropped_us_.fetch_add(static_cast<uint64_t>(double(dropped) * 1e6 / double(rate)), std::memory_order_relaxed);
         smoothed_ms_ = target_ms_;

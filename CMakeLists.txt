@@ -395,6 +395,11 @@ target_include_directories(qilin_frame_times_test PRIVATE host/include)
 target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)
 qilin_tool(qilin_frame_times_test)
 add_test(NAME qilin_frame_times_test COMMAND qilin_frame_times_test)
+add_executable(qilin_audio_transition_test host/tests/audio_transition_test.cpp)
+target_include_directories(qilin_audio_transition_test PRIVATE host/include)
+target_link_libraries(qilin_audio_transition_test PRIVATE qilin_warnings)
+qilin_tool(qilin_audio_transition_test)
+add_test(NAME qilin_audio_transition_test COMMAND qilin_audio_transition_test)
 
 # The thread model (the game's scheduler and interrupt layer) with guest
 # functions written in C++: no game files needed.
