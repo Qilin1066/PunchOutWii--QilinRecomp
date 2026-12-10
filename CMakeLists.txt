@@ -771,6 +771,9 @@ if(QILIN_HOST AND NOT QILIN_IOS)
     add_test(NAME punchout_gpu_test COMMAND punchout_gpu_test)
     add_test(NAME punchout_gpu_test_call_past_memory COMMAND punchout_gpu_test --call-past-memory)
     set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 30)
+    # The texture cache's page watch, and each writer of guest memory against it (77: protection can't be used here).
+    add_test(NAME punchout_watch_test COMMAND punchout_gpu_test --watch-test)
+    set_tests_properties(punchout_watch_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     set_tests_properties(punchout_gpu_test_call_past_memory PROPERTIES TIMEOUT 30
         PASS_REGULAR_EXPRESSION "GX display list at 10000000 \\(1879048192 bytes\\) is outside MEM1 and MEM2")
 endif()

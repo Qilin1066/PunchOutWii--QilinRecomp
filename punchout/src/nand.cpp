@@ -227,7 +227,7 @@ int32_t do_close(Cpu& c, uint32_t info) {
 int32_t do_read(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
     FILE* f = file_of(c, info);
     if (!(g_modes[rt::peek32(info)] & 1)) return kAccess;
-    const size_t n = std::fread(rt::guest_ptr(buf), 1, len, f);
+    const size_t n = rt::read_file_to_guest(f, rt::guest_ptr(buf), len);  // (through a host buffer: see file.hpp)
     return std::ferror(f) ? kAccess : static_cast<int32_t>(n);
 }
 int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {

@@ -2,9 +2,11 @@
 // cached by what they were decoded from, and the textures EFB copies make.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -36,6 +38,58 @@ inline constexpr size_t kCacheBytes = size_t(512) << 20;
 void textures_end_frame(Frame& frame);
 // BP 0x66: the GPU's texture cache was invalidated (texture data may have changed).
 void textures_invalidated();
+
+// ---- texture memory watched for writes (texture.cpp; Billy Hatcher's)
+//
+// Whether a texture's bytes changed was answered by hashing them again after every cache
+// invalidation and every frame: a fight's frame re-read 5.4 MB of textures, most of them loaded
+// once with the fight. Instead the pages a hash read are write-protected; the first write to such
+// a page afterwards faults, and the fault handler marks the page written and lets the write go on.
+// A texture is hashed again only when a page under it was written since. MEM1 and MEM2 are each a
+// watch. PUNCHOUT_TEXTURE_WATCH=0 (or a platform where protection can't be used: then the log says
+// so once) hashes as before.
+//
+// Nothing may write guest memory through the kernel (a read() or ReadFile into it): a protected
+// page there fails the call instead of faulting. Host code reads into its own buffers and copies
+// (rt::read_file_to_guest).
+class PageWatch {
+public:
+    // Watch [base, base + bytes), host memory whole pages of which are this watch's alone (base and
+    // bytes multiples of page_size()). False, and nothing done, where protection can't be used.
+    bool start(uint8_t* base, size_t bytes);
+    void stop();  // every page writable again, the handler no longer looks here
+    bool on() const { return base_ != nullptr; }
+    // Protect the pages under [p, p + bytes) (inside the region); the mark to give written_since.
+    // Read the bytes after this: what is written once it returns is seen. The pages it protects
+    // are a run: a write to one of them marks every one of them still protected written (and
+    // makes them writable), so one fault covers a texture the CPU rewrites whole.
+    uint64_t protect(const uint8_t* p, size_t bytes);
+    // Whether a page under [p, p + bytes) was written since protect returned `mark`.
+    bool written_since(const uint8_t* p, size_t bytes, uint64_t mark) const;
+    // Whether [p, p + bytes) is inside the region.
+    bool covers(const uint8_t* p, size_t bytes) const { return base_ && p >= base_ && size_t(p - base_) + bytes <= pages_ * page_; }
+    uint64_t faults() const { return faults_.load(std::memory_order_relaxed); }
+    static size_t page_size();
+    // The fault handler's part: the write at `address` is to a page this watch protected (now
+    // marked written and writable again: the write can be retried), or not.
+    bool fault(const void* address);
+
+private:
+    uint8_t* base_ = nullptr;
+    size_t pages_ = 0, page_ = 0;
+    std::unique_ptr<std::atomic<uint64_t>[]> written_;  // each page's last write (a tick of ticks_), 0 none
+    std::unique_ptr<std::atomic<uint8_t>[]> protected_;
+    struct Run {
+        uint32_t first, last;  // the pages the protect() call that protected a page covered (under lock_)
+    };
+    std::unique_ptr<Run[]> run_;
+    std::atomic<uint64_t> ticks_{1}, faults_{0};
+    mutable std::atomic_flag lock_ = ATOMIC_FLAG_INIT;  // (a spin lock: the handler may take it, as signal handlers may)
+};
+// Whether the texture cache watches guest memory (started at its first use; tests).
+bool texture_watch_on();
+// Writes the texture cache's watches have seen (faults taken), for the log.
+uint64_t texture_watch_faults();
 
 // GX's texture formats and their sizes in memory.
 uint32_t texture_bytes(unsigned format, uint32_t width, uint32_t height);

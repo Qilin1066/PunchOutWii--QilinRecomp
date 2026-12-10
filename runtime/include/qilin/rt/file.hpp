@@ -1,8 +1,11 @@
 // Flush a complete write to the backing file before replacing the previous copy.
 #pragma once
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <system_error>
 #if defined(_WIN32)
@@ -40,6 +43,26 @@ inline int64_t tell_file(FILE* file) {
 #else
     return static_cast<int64_t>(ftello(file));
 #endif
+}
+// std::fread of `bytes` into guest memory at `out`, through a buffer of the host's a megabyte at a
+// time: what fread returns (std::ferror tells an error from the end). Guest memory may be
+// write-protected (the texture cache's page watch, texture.hpp), and a read straight into a
+// protected page fails in the kernel (ReadFile's ERROR_NOACCESS, read's EFAULT) instead of
+// faulting where the watch would see the write; a copy from the host's buffer faults as the
+// guest's own stores do.
+inline size_t read_file_to_guest(FILE* file, void* out, size_t bytes) {
+    constexpr size_t kChunk = size_t(1) << 20;
+    thread_local std::unique_ptr<unsigned char[]> buffer;
+    if (!buffer) buffer = std::make_unique<unsigned char[]>(kChunk);
+    size_t done = 0;
+    while (done < bytes) {
+        const size_t want = (std::min)(kChunk, bytes - done);  // (parenthesised: windows.h's min macro)
+        const size_t got = std::fread(buffer.get(), 1, want, file);
+        std::memcpy(static_cast<unsigned char*>(out) + done, buffer.get(), got);
+        done += got;
+        if (got < want) break;
+    }
+    return done;
 }
 // `from` renamed over `to`, the rename itself on the disk before it returns (MoveFileEx's write
 // through on Windows, the folder synced elsewhere): a file synced and swapped in this way is the

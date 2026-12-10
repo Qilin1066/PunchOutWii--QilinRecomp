@@ -143,9 +143,11 @@ int32_t path_to_entry(std::string_view path) {
     return static_cast<int32_t>(dir);
 }
 
-// Disc bytes [at, at + count) after a file's end, into out: the next files' bytes where they lie
-// (the disc packs files 4 bytes apart, so a read rounded up to the drive's 32 bytes reaches into
-// the next one), zeros between them. A file that can't be read leaves its part zero.
+// Disc bytes [at, at + count) after a file's end, into out (guest memory): the next files' bytes
+// where they lie (the disc packs files 4 bytes apart, so a read rounded up to the drive's 32 bytes
+// reaches into the next one), zeros between them. A file that can't be read leaves its part zero.
+// Files are read into guest memory through the host's buffer (rt::read_file_to_guest), never
+// straight in: the texture cache may have write-protected the pages.
 void read_following(uint64_t at, uint8_t* out, uint32_t count) {
     std::memset(out, 0, count);
     auto it = g_by_start.upper_bound(static_cast<uint32_t>(at >> 2));
@@ -156,7 +158,7 @@ void read_following(uint64_t at, uint8_t* out, uint32_t count) {
         if (lo >= hi) continue;
         if (FILE* h = rt::open_file(game_folder() / "files" / f.path, "rb")) {
             if (rt::seek_file(h, static_cast<int64_t>(lo - (uint64_t{f.start} << 2)), SEEK_SET))
-                if (std::fread(out + (lo - at), 1, static_cast<size_t>(hi - lo), h) != hi - lo) std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
+                if (rt::read_file_to_guest(h, out + (lo - at), static_cast<size_t>(hi - lo)) != hi - lo) std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
             std::fclose(h);
         }
     }
@@ -179,7 +181,7 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
         }
         std::memset(rt::guest_ptr(addr), 0, length);
         const bool sought = rt::seek_file(f, offset, SEEK_SET);
-        const size_t got = sought ? std::fread(rt::guest_ptr(addr), 1, length, f) : 0;
+        const size_t got = sought ? rt::read_file_to_guest(f, rt::guest_ptr(addr), length) : 0;
         std::fclose(f);
         why = "a short read";
         if (!sought || (got < length && offset + got < e.size)) return false;
