@@ -1145,13 +1145,19 @@ static std::unique_ptr<Frame> spare_frame() {
     return f;
 }
 
-std::unique_ptr<Frame> next_frame(unsigned timeout_ms) {
+std::unique_ptr<Frame> next_frame(unsigned timeout_ms, bool (*stop)()) {
     std::unique_lock l(g_queue_lock);
-    if (!g_queue_cv.wait_for(l, std::chrono::milliseconds(timeout_ms), [] { return !g_queue.empty(); })) return nullptr;
+    g_queue_cv.wait_for(l, std::chrono::milliseconds(timeout_ms), [stop] { return !g_queue.empty() || (stop && stop()); });
+    if (g_queue.empty()) return nullptr;
     auto f = std::move(g_queue.front());
     g_queue.pop_front();
     g_queue_cv.notify_all();
     return f;
+}
+
+void wake_frame_waiter() {
+    { std::lock_guard l(g_queue_lock); }  // (a waiter is either before its look at `stop` or waiting: not between)
+    g_queue_cv.notify_all();
 }
 
 void state_changed() { g_dirty = true, g_parts = kPartAll; }

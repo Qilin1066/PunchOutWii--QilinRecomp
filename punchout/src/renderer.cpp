@@ -15,9 +15,13 @@
 // (a tiled GPU writes the resolved pixels from its tile memory): colour averaged, depth from
 // sample 0. Every reader reads those as without. (From Billy Hatcher QilinRecomp's renderer.)
 //
-// Two frames are in flight at most: each has its own command buffer, fence,
-// buffers and descriptor pool, and frees what the guest released once its
-// fence says the GPU is done with it.
+// Three frames are in flight at most (PUNCHOUT_GPU_SLOTS=2 for two): each has its own command
+// buffer, fence, buffers and descriptor pool, and frees what the guest released once its fence
+// says the GPU is done with it. With two, a GPU that took longer than usual over one frame (a
+// busy GPU: other programs, a high internal resolution) had the main thread wait for it before
+// it could record the next, the GPU thread wait for the main thread, and the game for the GPU
+// thread; at 60 frames a second with the GPU keeping up the third is never filled, so it adds
+// no latency. (From Grabbed by the Ghoulies QilinRecomp's renderer.)
 //
 // Runtime code: no std::format (macOS 10.15).
 #include "renderer.hpp"
@@ -133,6 +137,14 @@ constexpr VkImageUsageFlags kDepthUsage =
 constexpr VkImageUsageFlags kXfb = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;  // sampled: the window draws it through a look
 constexpr uint64_t kSpareFrames = 120;  // spares unused for two seconds are destroyed
 constexpr size_t kMaxSpares = 64;
+constexpr unsigned kMaxSlots = 3;  // frames in flight at most (slot_count: 3, or PUNCHOUT_GPU_SLOTS's 2)
+unsigned slot_count() {
+    static const unsigned n = [] {
+        const char* e = std::getenv("PUNCHOUT_GPU_SLOTS");
+        return e && std::atoi(e) == 2 ? 2u : kMaxSlots;
+    }();
+    return n;
+}
 
 struct Slot {
     VkCommandPool pool = VK_NULL_HANDLE;
@@ -322,13 +334,13 @@ struct Renderer::Impl {
         efb_resolve = was;
         barrier(cmd);
     }
-    Slot slots[2];
+    Slot slots[kMaxSlots];
     unsigned slot = 0;
     // GPU time per frame: two timestamps a slot, where the queue has them.
     VkQueryPool timestamps = VK_NULL_HANDLE;
     double ns_per_tick = 0;
     uint64_t tick_mask = 0;
-    bool timed[2] = {};
+    bool timed[kMaxSlots] = {};
     uint64_t frames = 0;
     // Pictures between frames (render_held, render_between; Mario Kart's): the two frames
     // held, how the newer one's draws were drawn (to draw them again), an EFB of their own,
@@ -547,13 +559,13 @@ struct Renderer::Impl {
             if (bits && gpu.properties.limits.timestampPeriod > 0) {
                 VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
                 qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-                qi.queryCount = 8;  // two a slot, and two for each of the slots pictures between frames use
+                qi.queryCount = 2 * kMaxSlots + 4;  // two a slot, and two for each of the slots pictures between frames use
                 check(vkCreateQueryPool(gpu.device, &qi, nullptr, &timestamps), "vkCreateQueryPool");
                 ns_per_tick = gpu.properties.limits.timestampPeriod;
                 tick_mask = bits >= 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
             }
         }
-        for (Slot* each : {&slots[0], &slots[1], &between[0], &between[1]}) {
+        for (Slot* each : {&slots[0], &slots[1], &slots[2], &between[0], &between[1]}) {
             Slot& s = *each;
             VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
             pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -1756,9 +1768,9 @@ struct Renderer::Impl {
             check(vkWaitForFences(gpu.device, 2, fences, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         }
         if (keep_replay) replay.assign(f.draws.size(), Replay{});
-        slot = (slot + 1) % 2;
+        slot = (slot + 1) % slot_count();
         Slot& s = slots[slot];
-        const uint64_t w0 = gx::now_ns();  // the GPU finishing the frame before last
+        const uint64_t w0 = gx::now_ns();  // the GPU finishing the frame slot_count() frames back
         check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         gx::recorder_stats().gpu_wait_ns.fetch_add(gx::now_ns() - w0, std::memory_order_relaxed);
         if (timed[slot]) {  // the frame this slot drew last: done (its fence passed)
@@ -2171,7 +2183,7 @@ struct Renderer::Impl {
         Slot& s = between[between_slot];
         check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         recycle(s);  // (a picture made again at a new size left its old image here)
-        const unsigned q = 4 + 2 * between_slot;
+        const unsigned q = 2 * kMaxSlots + 2 * between_slot;
         if (between_timed[between_slot]) {
             uint64_t t[2];
             if (vkGetQueryPoolResults(gpu.device, timestamps, q, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
@@ -2321,7 +2333,7 @@ struct Renderer::Impl {
         if (start_color.image) start_color.destroy(gpu), start_depth.destroy(gpu);
         for (Image& x : between_xfb)
             if (x.image) x.destroy(gpu);
-        for (Slot* each : {&slots[0], &slots[1], &between[0], &between[1]}) {
+        for (Slot* each : {&slots[0], &slots[1], &slots[2], &between[0], &between[1]}) {
             Slot& s = *each;
             for (Spare& g : s.garbage) g.image.destroy(gpu);
             s.vertices.destroy(gpu);
