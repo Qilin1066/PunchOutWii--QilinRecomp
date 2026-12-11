@@ -1,6 +1,6 @@
 # PunchOutWii--QilinRecomp
 
-**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
+**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone. An experimental Android (ARM64) download builds a personal app on your Windows PC; physical-device testing is still needed.
 
 A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 2009) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64, and for the iPad through the Mac download. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
 
@@ -28,7 +28,7 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 - **Two players:** Head-to-Head with a second controller.
 - **Save protection:** up to five earlier copies of each changed save, restored from the menu.
 - **Settings menu:** in the game (F1 or Esc), pausing it, for every option above.
-- **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, and iPad or iPhone through the Mac download.
+- **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, iPad or iPhone through the Mac download, and experimental Android (ARM64) through a personal app built on your PC.
 
 ## Status
 
@@ -60,12 +60,17 @@ Each [release](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/releases) h
 | Linux on ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS, Trixie or later) | `PunchOutWii--QilinRecomp-<version>-linux-arm64.tar.gz` | unpack it, double-click **`Play Punch-Out`** |
 | macOS 14.5 or newer, Apple silicon or Intel | `PunchOutWii--QilinRecomp-<version>-macos.dmg` | drag **`Punch-Out.app`** onto Applications and open it (the first time: System Settings, Privacy & Security, *Open Anyway*) |
 | iPad or iPhone, iOS 16 or newer, with a controller | through the Mac download | build the game on the Mac, then **Play on iPad** there (needs Xcode and your Apple ID; a free one works) |
+| Android 13 or newer, ARM64 (experimental) | `PunchOutWii--QilinRecomp-<version>-android-setup-windows-x64.zip` on Windows; `-android-arm64.zip` for manual builds | see **On Android** below |
 
 First extract the whole disc with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*). In the launcher, choose that folder, the one holding `sys` and `files` (or the `DATA` folder inside it, if Dolphin made one), or drop it onto the window: it says at once whether it is the right game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
 
 The downloads hold everything prebuilt except the game's own code, which is made on your computer from your copy and never distributed. `tools/player-kit/` builds them (`package.sh`, `package-linux.sh`, `package-macos.sh`, with `games.sh`), and `tools/player-kit/launcher/` is the launcher, the same files as in the other QilinRecomp projects (Toy Commander's copy is the master: `ADOPTING.md` there).
 
 **On an iPad.** The Mac app can also build the game for an iPad (or iPhone) and install it there with your extracted disc: **Play on iPad**, once the game is built for the Mac. It needs Xcode (the full one, free from the App Store), your Apple ID added in Xcode (a free one works, but the game then stops opening after 7 days until *Reinstall on iPad* signs it again) and the iPad connected, trusted and in Developer Mode. On the iPad the game needs a controller (Xbox, PlayStation or made-for-iPhone; a keyboard works too): there are no touch controls, and a touch is only the Wii Remote's pointer and its click, and works the settings menu. The controller plays the Wii Remote held sideways, as on a computer, and a second one is the second player; Back and Start together open the settings. Saves, settings and the log are in the Files app (On My iPad, Punch-Out, `qilin`, `punchout`). CI builds the app and runs its start-up in an iPad Simulator. `docs/platforms.md` has the design.
+
+**On Android** (experimental, as Mario Kart: Double Dash!! QilinRecomp's). On a Windows PC, extract `...-android-setup-windows-x64.zip`, open **Set up Punch-Out for Android.exe**, choose your extracted disc's folder (the one holding `sys` and `files`) and click **Create Android app**. The setup downloads Python, Java and the Android build tools it needs from their official sources, checks the disc and builds **PunchOut-Android.apk** from it. Copy the app and the disc's folder to the phone, install the app, choose that folder in it and tap **Play**. `...-android-arm64.zip` builds the same on Windows, Linux or macOS by hand ([Android instructions](tools/player-kit/android/README.txt)). No game code or playable app is in the downloads.
+
+**Android disclaimer:** the phone needs a GPU driver with **Vulkan 1.3**. This ARM64 build is experimental and has not been tested on a physical Android device by the maintainer. The touch controls are the Wii Remote held sideways: the cross pad as a stick on the left, 1 and 2 on the right with A above them, and −, HOME and + along the top; they can be switched off in the app, for a controller. A touch on the picture moves the pointer; the overlay's **Tap** makes it press A too (off at first: A is the Star Punch). **Settings** opens the settings menu, which takes touch. The game's reset and restoring a save close the app; open it again.
 
 ### From the source on Windows
 
@@ -234,7 +239,7 @@ Compares cue-to-attack intervals and dodge windows between matched Dolphin and r
 | `data/R7PP01/` | `plan.tsv`: the lift / replace / drop plan for each library range |
 | `tools/check/` | Decoder, picture and timing checks; the ARM64 cross-build |
 | `tools/analysis/` | Library identification, hardware access, replacement checks, profiling and FIFO-log tools |
-| `tools/player-kit/` | The Windows, Linux and macOS downloads, and the iOS kit the Mac download carries (`ios.cmake`, `ios/`, `docs/platforms.md`): packaging, checks, README templates; `launcher/` is the players' launcher |
+| `tools/player-kit/` | The Windows, Linux and macOS downloads, the iOS kit the Mac download carries (`ios.cmake`, `ios/`, `docs/platforms.md`), and the experimental Android kit (`android.cmake`, `android/`, `android-builder/`): packaging, checks, README templates; `launcher/` is the players' launcher |
 | `tools/pi/`, `tools/tests/` | The Pi 4 cross toolchain file; launcher and timing-tool tests |
 | `third_party/rhf/` | The Rhythm Heaven Fever decomp's symbols and splits (CC0), for the libraries both games share |
 | `docs/` | Roadmap and design targets, prior art, naming, analysis and status notes |

@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Android builder checks without downloads, SDK prompts or game data."""
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+ANDROID = ROOT / "tools/player-kit/android"
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+setup = module("android_setup_tested", ANDROID / "android_setup.py")
+build = module("build_apk_tested", ANDROID / "build-apk.py")
+
+
+def response(data):
+    stream = io.BytesIO(data)
+    stream.headers = {"Content-Length": str(len(data))}
+    return stream
+
+
+class InstallerTests(unittest.TestCase):
+    def test_verified_download_reuses_cache_and_replaces_corruption(self):
+        data = b"official test tool"
+        spec = dict(url="https://example.test/tool.zip", sha256=hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "tool.zip"
+            with patch.object(setup.urllib.request, "urlopen", return_value=response(data)):
+                setup.download(spec, target, lambda *a, **k: None)
+            with patch.object(setup.urllib.request, "urlopen", side_effect=AssertionError("cache should be reused")):
+                setup.download(spec, target)
+            target.write_bytes(b"corrupt")
+            with patch.object(setup.urllib.request, "urlopen", return_value=response(data)):
+                setup.download(spec, target, lambda *a, **k: None)
+            self.assertEqual(target.read_bytes(), data)
+
+    def test_bad_checksum_does_not_install_or_leave_partial(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "tool.zip"
+            with patch.object(setup.urllib.request, "urlopen", return_value=response(b"bad")):
+                with self.assertRaisesRegex(RuntimeError, "could not be verified"):
+                    setup.download(dict(url="https://example.test/tool.zip", sha256="0" * 64), target)
+            self.assertFalse(target.exists())
+            self.assertFalse(target.with_suffix(".zip.part").exists())
+
+    def test_archives_cannot_escape_tools_directory(self):
+        for name in ("../outside", "/outside", "C:/outside", "..\\outside"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with zipfile.ZipFile(root / "bad.zip", "w") as archive:
+                    archive.writestr(name, b"bad")
+                with self.assertRaisesRegex(RuntimeError, "unsafe|escapes"):
+                    setup.extract_zip(root / "bad.zip", root / "tools")
+                self.assertFalse((root / "outside").exists())
+
+    def test_license_prompt_without_newline_requires_explicit_consent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            flag = Path(temporary) / "accepted"
+            script = ("import sys;from pathlib import Path;"
+                      "sys.stdout.write('SDK licence terms\\nAccept? (y/N): ');sys.stdout.flush();"
+                      "answer=sys.stdin.readline().strip();"
+                      "Path(sys.argv[1]).write_text(answer)")
+            seen = []
+            setup.stream_command([sys.executable, "-c", script, flag], os.environ.copy(),
+                                 consent=lambda text: seen.append(text) or True, report=lambda *a, **k: None)
+            self.assertIn("SDK licence terms", seen[0])
+            self.assertEqual(flag.read_text(), "y")
+            flag.unlink()
+            with self.assertRaisesRegex(RuntimeError, "declined"):
+                setup.stream_command([sys.executable, "-c", script, flag], os.environ.copy(),
+                                     consent=lambda text: False, report=lambda *a, **k: None)
+            self.assertFalse(flag.exists())
+
+    def test_long_sdk_archive_paths_need_no_system_setting_change(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            name = "/".join(["long-library-name-" + "x" * 30] * 5) + "/sdk.jar"
+            with zipfile.ZipFile(root / "sdk.zip", "w") as archive:
+                archive.writestr(name, b"SDK library")
+            try:
+                setup.extract_zip(root / "sdk.zip", root / "tools")
+                self.assertEqual((setup.file_path(root / "tools") / name).read_bytes(), b"SDK library")
+            finally:
+                # TemporaryDirectory needs the same extended path for cleanup.
+                import shutil
+                shutil.rmtree(setup.file_path(root / "tools"), ignore_errors=True)
+
+    def test_incomplete_external_sdk_does_not_get_modified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.dict(os.environ, {"ANDROID_HOME": str(root / "existing")}), patch.object(setup, "java17", return_value=False):
+                _, sdk = setup.choose_paths(root / "managed")
+                self.assertEqual(sdk, root / "managed/sdk")
+
+    def test_no_random_phone_is_selected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.CompletedProcess([], 0, "List of devices attached\na\tdevice\nb\tdevice\n", "")
+            with patch.object(setup.subprocess, "run", return_value=result), patch.object(setup, "stream_command") as install:
+                with self.assertRaisesRegex(RuntimeError, "one phone"):
+                    setup.install_apk(Path(temporary), Path(temporary) / "personal.apk")
+                install.assert_not_called()
+
+    def test_phone_authorisation_is_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.CompletedProcess([], 0, "List of devices attached\na\tunauthorized\n", "")
+            with patch.object(setup.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(RuntimeError, "authorisation|debugging prompt"):
+                    setup.install_apk(Path(temporary), Path(temporary) / "personal.apk")
+
+    def test_install_targets_the_single_authorised_phone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.CompletedProcess([], 0, "List of devices attached\nphone-serial\tdevice\n", "")
+            with patch.object(setup.subprocess, "run", return_value=result), patch.object(setup, "stream_command") as install, contextlib.redirect_stdout(io.StringIO()):
+                setup.install_apk(Path(temporary), Path(temporary) / "personal.apk")
+                args = install.call_args.args[0]
+                self.assertEqual(args[1:5], ["-s", "phone-serial", "install", "-r"])
+
+
+class BuildTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.kit, self.tools = self.root / "kit", self.root / "tools"
+        self.kit.mkdir(); self.tools.mkdir()
+        # A synthetic extracted disc (a folder, as Dolphin's Extract Entire Disc makes), with a name players use.
+        self.disc = self.root / "my disc & unicode-\u00e9"
+        for name in ("sys/main.dol", "sys/boot.bin", "sys/fst.bin", "files/readme.txt"):
+            (self.disc / name).parent.mkdir(parents=True, exist_ok=True); (self.disc / name).write_bytes(b"synthetic")
+        self.work = self.root / "personal project & build"
+        for folder in ("app/src", "gradle/wrapper", "lib", "include"):
+            (self.kit / folder).mkdir(parents=True)
+        for name in ("VERSION", "build.gradle", "settings.gradle", "gradle.properties", "plan.tsv",
+                     "gradle/wrapper/gradle-wrapper.jar", "lib/libpunchout_android_kit.a", "include/example.hpp"):
+            (self.kit / name).write_text("fixture")
+        # As games.sh's write_game_txt writes it (the keys build-apk.py reads).
+        (self.kit / "game.txt").write_text("game=punchout\ntitle=Punch-Out\nbuild=Punch-Out!! (Europe, Australia)\n"
+                                           "identify={qilin} identify {input} --json --build {game:build}\n"
+                                           "step.1={qilin} lift {input}/sys/main.dol -o {gen} --plan {kit}/plan.tsv --files 32\n")
+        for name in ("VERSION", "qilin"):
+            (self.tools / (name + (".exe" if os.name == "nt" and name != "VERSION" else ""))).write_text("fixture")
+        java = self.root / "Java 17/bin"; java.mkdir(parents=True)
+        (java / ("java.exe" if os.name == "nt" else "java")).write_text("not executed")
+        self.calls = []
+
+    def tearDown(self):
+        self.assertEqual(self.root.resolve().parent, Path(tempfile.gettempdir()).resolve())
+        shutil.rmtree(build.file_path(self.root))
+        self.temporary.cleanup()
+
+    @staticmethod
+    def identified(args, **kwargs):
+        ok = args[args.index("--build") + 1] == "Punch-Out!! (Europe, Australia)"
+        return subprocess.CompletedProcess(args, 0 if ok else 1, json.dumps(dict(ok=ok, message="Another game.")), "")
+
+    def fake_run(self, args, **kwargs):
+        self.calls.append([str(a) for a in args])
+        exe = Path(args[0]).stem
+        if exe == "qilin":
+            self.assertEqual(args[1], "lift")
+            self.assertEqual(Path(args[2]), self.disc / "sys/main.dol")  # a folder with spaces, one argument
+            self.assertEqual(Path(args[args.index("--plan") + 1]), self.work / "plan.tsv")
+            out = Path(args[args.index("-o") + 1]); (out / "functions.hpp").write_text("fixture"); (out / "lifted.cpp").write_text("fixture")
+        else:
+            self.assertEqual(exe, "java")
+            self.assertIn("org.gradle.wrapper.GradleWrapperMain", args)
+            self.assertIn("assembleRelease", args)
+            self.assertIn("-PqilinGame=punchout", args)
+            self.assertIn("-PqilinTitle=Punch-Out", args)
+            apk = self.work / "app/build/outputs/apk/release/app-release.apk"; apk.parent.mkdir(parents=True, exist_ok=True); apk.write_bytes(b"synthetic APK")
+
+    def invoke(self, resume=False, disc=None):
+        args = ["build-apk.py", str(disc or self.disc), "--tools", str(self.tools), "--work", str(self.work)] + (["--resume"] if resume else [])
+        with patch.object(build, "__file__", str(self.kit / "build-apk.py")), patch.object(sys, "argv", args), \
+                patch.dict(os.environ, {"JAVA_HOME": str(self.root / "Java 17"), "ANDROID_HOME": str(self.root / "sdk")}), \
+                patch.object(build.subprocess, "run", side_effect=self.identified), patch.object(build, "run", side_effect=self.fake_run), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build.main()
+
+    def test_retry_reuses_completed_recompilation_and_safe_arguments(self):
+        self.invoke()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual((self.work / "PunchOut-Android.apk").read_bytes(), b"synthetic APK")
+        self.calls.clear()
+        self.invoke(resume=True)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(Path(self.calls[0][0]).stem, "java")
+        self.assertEqual(Path(self.calls[0][self.calls[0].index("-classpath") + 1]).resolve(),
+                         (self.work / "gradle/wrapper/gradle-wrapper.jar").resolve())
+
+    def test_dolphin_data_folder_is_taken_from_its_parent(self):
+        parent = self.root / "extracted"; parent.mkdir(); self.disc.rename(parent / "DATA"); self.disc = parent / "DATA"
+        self.invoke(disc=parent)
+        self.assertTrue((self.work / "PunchOut-Android.apk").is_file())
+
+    def test_a_folder_without_a_disc_is_refused_before_anything_runs(self):
+        empty = self.root / "empty"; empty.mkdir()
+        with self.assertRaises(SystemExit): self.invoke(disc=empty)
+        self.assertEqual(self.calls, [])
+
+    def test_empty_folder_from_the_folder_picker_is_accepted(self):
+        self.work.mkdir(); self.invoke(resume=True)
+        self.assertTrue((self.work / ".qilin-android-build.json").is_file())
+
+    def test_partial_generation_is_repaired(self):
+        self.invoke(); (self.work / "generated/functions.hpp").unlink(); self.calls.clear()
+        self.invoke(resume=True)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_deeply_extracted_kit_can_be_fingerprinted_and_copied(self):
+        header = self.kit / "include" / ("long-folder-" * 12) / ("nested-" * 20) / "example.hpp"
+        build.file_path(header.parent).mkdir(parents=True)
+        build.file_path(header).write_text("synthetic deep header")
+        self.invoke()
+        self.assertTrue(build.file_path(self.work / header.relative_to(self.kit)).is_file())
+
+    def test_unrelated_folder_is_never_overwritten(self):
+        self.work.mkdir(); sentinel = self.work / "important.txt"; sentinel.write_text("keep")
+        with self.assertRaises(SystemExit): self.invoke(resume=True)
+        self.assertEqual(sentinel.read_text(), "keep")
+        self.assertEqual(self.calls, [])
+
+    def test_another_kit_cannot_reuse_a_build(self):
+        self.invoke(); (self.kit / "include/example.hpp").write_text("a new runtime"); self.calls.clear()
+        with self.assertRaises(SystemExit): self.invoke(resume=True)
+        self.assertEqual(self.calls, [])
+
+    def test_generated_cleanup_never_removes_an_outside_folder(self):
+        outside = self.root / "outside"; outside.mkdir(); sentinel = outside / "keep"; sentinel.write_text("keep")
+        with self.assertRaises(RuntimeError): build.remove_generated(outside, self.work)
+        self.assertTrue(sentinel.is_file())
+
+    def test_automatic_projects_separate_changed_games_and_kits(self):
+        with patch.object(setup, "KIT", self.kit):
+            shutil.copy2(ANDROID / "build-apk.py", self.kit / "build-apk.py")
+            first = setup.managed_work(self.root, self.disc, self.tools)
+            self.assertEqual(first, setup.managed_work(self.root, self.disc, self.tools))
+            (self.disc / "sys/main.dol").write_bytes(b"different game")
+            self.assertNotEqual(first, setup.managed_work(self.root, self.disc, self.tools))
+            changed = setup.managed_work(self.root, self.disc, self.tools)
+            (self.kit / "include/example.hpp").write_text("changed runtime")
+            self.assertNotEqual(changed, setup.managed_work(self.root, self.disc, self.tools))
+
+    def create_app(self, install_error=None, wrong_disc=False, already_ready=False):
+        shutil.copy2(ANDROID / "build-apk.py", self.kit / "build-apk.py")
+        before = dict(ready=False, java=str(self.root / "Java 17"), sdk=str(self.root / "sdk"), missing=["Java 17"])
+        after = dict(before, ready=True, missing=[])
+        identified = (lambda args, **kwargs: subprocess.CompletedProcess(args, 1, json.dumps(dict(ok=False, message="Wrong game")), "")) \
+            if wrong_disc else self.identified
+        def make_app(args, env):
+            work = Path(args[args.index("--work") + 1]); work.mkdir(parents=True)
+            (work / "PunchOut-Android.apk").write_bytes(b"synthetic app")
+        argv = ["android_setup.py", "create", "--root", str(self.root), "--disc", str(self.disc), "--tools", str(self.tools)]
+        with patch.object(setup, "KIT", self.kit), patch.object(sys, "argv", argv), \
+             patch.object(setup.subprocess, "run", side_effect=identified), \
+             patch.object(setup, "check", side_effect=[after] if already_ready else [before, after]), \
+             patch.object(setup, "install", side_effect=install_error) as install, \
+             patch.object(setup, "build_environment", return_value={}), \
+             patch.object(setup, "stream_command", side_effect=make_app) as stream, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            if install_error or wrong_disc:
+                with self.assertRaises(RuntimeError): setup.main()
+                stream.assert_not_called()
+                if wrong_disc: install.assert_not_called()
+            else:
+                setup.main()
+                if already_ready: install.assert_not_called()
+                else: install.assert_called_once()
+                events = [json.loads(line) for line in output.getvalue().splitlines()]
+                self.assertTrue(any(event["type"] == "check" and event["ready"] for event in events))
+                self.assertEqual(events[-1]["type"], "built")
+                self.assertEqual(Path(events[-1]["apk"]).name, "PunchOut-Android.apk")
+
+    def test_create_sets_up_missing_tools_and_continues_without_another_click(self):
+        self.create_app()
+
+    def test_existing_tools_are_reused_and_reported_ready_for_usb_install(self):
+        self.create_app(already_ready=True)
+
+    def test_declining_setup_never_continues_into_a_build(self):
+        self.create_app(install_error=RuntimeError("SDK prompt declined"))
+
+    def test_wrong_game_does_not_download_tools(self):
+        self.create_app(wrong_disc=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

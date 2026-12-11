@@ -820,8 +820,8 @@ bool Display::poll() {
             e.type == SDL_EVENT_WINDOW_RESTORED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
         if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) d.fullscreen_changed = true;
-#if defined(QILIN_IOS)
-        // iPadOS allows no GPU work in the background: from "will enter the
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
+        // iPadOS (and Android) allow no GPU work in the background: from "will enter the
         // background" (the app no longer in front: Control Centre, a call,
         // the home screen) nothing is presented and what was submitted is let
         // finish; the game parks (main.cpp, in_background). In front
@@ -950,7 +950,7 @@ bool Display::mouse_moved(float& x, float& y) const {
 }
 
 int Display::joined_pads() const { return static_cast<int>(std::count_if(impl_->pads.begin(), impl_->pads.end(), [](const Impl::Pad& pad) { return pad.pressed; })); }
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
 // The app's only window has the input whenever the app is in front.
 bool Display::focused() const { return impl_->window && !impl_->background; }
 #else
@@ -1214,7 +1214,7 @@ const std::string& Display::device_name() const { return impl_->gpu.name; }
 void Display::set_picture(const Picture& p) { impl_->picture = p; }
 const Picture& Display::picture() const { return impl_->picture; }
 
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
 bool Display::fullscreen() const { return impl_->window != nullptr; }  // the whole screen, always
 #else
 bool Display::fullscreen() const { return impl_->window && (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_FULLSCREEN) != 0; }
@@ -1257,7 +1257,7 @@ bool Display::take_fullscreen_changed() { return std::exchange(impl_->fullscreen
 
 void Display::set_fullscreen(bool on) {
     if (!impl_->window) return;
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
     (void)on;
     return;  // the whole screen, always: no modes to choose
 #else

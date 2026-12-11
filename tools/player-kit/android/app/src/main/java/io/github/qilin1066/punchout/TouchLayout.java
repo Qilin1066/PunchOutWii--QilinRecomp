@@ -1,0 +1,89 @@
+package io.github.qilin1066.punchout;
+
+import java.util.HashMap;
+import java.util.Map;
+
+// Geometry and multi-pointer input without Android dependencies: the same
+// implementation is exercised by the desktop JVM tests (tools/tests/android).
+// The overlay is the Wii Remote held sideways, as the game plays it and the
+// desktop's keys are: the cross pad as a stick on the left (the player's up,
+// down, left and right), 1 and 2 on the right with A above them, and -,
+// Home and + along the top. A touch anywhere else is the pointer (SDL's
+// mouse), which presses A as well only when Tap is switched to A.
+final class TouchLayout {
+    // The Wii Remote's controls, as punchout/src/touch.hpp numbers them.
+    static final int A = 1, ONE = 1 << 1, TWO = 1 << 2, PLUS = 1 << 3, MINUS = 1 << 4, HOME = 1 << 5;
+    // Areas that aren't one control: the stick, and Tap (the overlay's own setting).
+    static final int STICK = -1, TAP = -4;
+    static final class Button {
+        final String label;
+        final int code;
+        final float x, y, radius;
+        Button(String label, int code, float x, float y, float radius) {
+            this.label = label; this.code = code; this.x = x; this.y = y; this.radius = radius;
+        }
+        boolean contains(float px, float py) { return (px-x)*(px-x)+(py-y)*(py-y) <= radius*radius; }
+    }
+    private static final class Pointer {
+        final Button button;
+        float x, y;
+        Pointer(Button button, float x, float y) { this.button = button; this.x = x; this.y = y; }
+    }
+    final float scale;
+    final Button stick, tap;
+    final Button[] buttons;
+    private final Map<Integer, Pointer> pointers = new HashMap<>();
+    // tapA: off by default, as a tap on the picture pressing A (the star punch) mid-fight would surprise.
+    boolean menu, enabled, tapA;
+    int held, stickX, stickY;
+    TouchLayout(float width, float height, float density, float left, float top, float right, float bottom) {
+        float w = width-left-right, h = height-top-bottom, edge = height-bottom, end = width-right, middle = left+w/2;
+        float s = scale = Math.min(density*1.1f, Math.min(w/800, h/420)), row = top+32*s;
+        stick = new Button("", STICK, left+96*s, edge-104*s, 74*s);
+        tap = new Button("", TAP, left+36*s, row, 26*s);
+        buttons = new Button[] {
+            new Button("2", TWO, end-74*s, edge-84*s, 44*s),
+            new Button("1", ONE, end-184*s, edge-84*s, 44*s),
+            new Button("A", A, end-129*s, edge-196*s, 34*s),
+            new Button("\u2212", MINUS, middle-62*s, row, 24*s),
+            new Button("Home", HOME, middle, row, 24*s),
+            new Button("+", PLUS, middle+62*s, row, 24*s)
+        };
+    }
+    void mode(boolean enabled, boolean menu) {
+        if (this.enabled != enabled || this.menu != menu) clear();
+        this.enabled = enabled; this.menu = menu;
+    }
+    private boolean free(Button area) { return pointers.values().stream().noneMatch(p -> p.button == area); }
+    boolean down(int id, float x, float y) {
+        Button found = null;
+        if (enabled && !menu) {
+            if (stick.contains(x,y) && free(stick)) found = stick;
+            if (tap.contains(x,y)) found = tap;
+            for (Button b : buttons) if (b.contains(x,y)) found = b;
+        }
+        if (found == null) return false;
+        if (found == tap) tapA = !tapA;
+        pointers.put(id,new Pointer(found,x,y)); sample(); return true;
+    }
+    void move(int id, float x, float y) {
+        Pointer p = pointers.get(id);
+        if (p != null) { p.x=x; p.y=y; sample(); }
+    }
+    void up(int id) {
+        pointers.remove(id);
+        sample();
+    }
+    void clear() { pointers.clear(); held=stickX=stickY=0; }
+    private void sample() {
+        held=stickX=stickY=0;
+        for (Pointer p : pointers.values()) {
+            Button b = p.button;
+            if (b == stick) {
+                float x=(p.x-b.x)/b.radius, y=(b.y-p.y)/b.radius;
+                float length=(float)Math.sqrt(x*x+y*y), divisor=Math.max(1,length);
+                stickX=Math.round(x/divisor*100); stickY=Math.round(y/divisor*100);
+            } else if (b.code > 0 && b.contains(p.x,p.y)) held |= b.code;
+        }
+    }
+}

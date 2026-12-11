@@ -25,6 +25,10 @@
 #include "qilin/host/ios.hpp"
 #include "qilin/host/paths.hpp"
 #endif
+#if defined(QILIN_ANDROID)
+#include <SDL3/SDL_messagebox.h>
+#include "qilin/host/paths.hpp"
+#endif
 
 namespace punchout {
 namespace {
@@ -54,6 +58,18 @@ void restart_program() {
                                                     : "The game asked to start again. It closes now: open it again from the Home Screen.");
     std::fflush(nullptr);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
+#elif defined(QILIN_ANDROID)
+    // Android's app can't start itself again either: as iPadOS's, it closes,
+    // and the player opens it again (a save chosen in the menu is restored then).
+    std::error_code ec;
+    const bool restoring = std::filesystem::exists(qilin::host::user_folder() / "restore-save.txt", ec);
+    qilin::rt::log("reset: the app closes; opened again, the game starts afresh");
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Punch-Out!!",
+                             restoring ? "The save you chose is restored when the game starts again. It closes now: open it again."
+                                       : "The game asked to start again. It closes now: open it again.",
+                             nullptr);
+    std::fflush(nullptr);
+    std::_Exit(0);
 #elif defined(_WIN32)
     // The command line exactly as this process got it: arguments with spaces
     // (game folders often have them) stay quoted as the user quoted them.

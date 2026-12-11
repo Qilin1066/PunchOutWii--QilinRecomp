@@ -53,3 +53,11 @@ compile_commands.json
 .DS_Store
 Thumbs.db
 __pycache__/
+
+# ---- Android (tools/player-kit/android): personal apps hold the game's code ----
+*.apk
+*.aab
+*.keystore
+local.properties
+.gradle/
+.cxx/

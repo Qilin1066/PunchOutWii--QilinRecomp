@@ -40,6 +40,9 @@ std::filesystem::path user_data_base() {
     // Wide: a narrow getenv gives it in the ANSI code page, which can't hold
     // every user name (Japanese on an English Windows, say).
     if (const wchar_t* p = _wgetenv(L"LOCALAPPDATA"); p && *p) return p;
+#elif defined(QILIN_ANDROID)
+    // The app's own files (internal storage): its launcher exports the log from there.
+    if (const char* p = SDL_GetAndroidInternalStoragePath(); p && *p) return std::filesystem::path(reinterpret_cast<const char8_t*>(p));
 #elif defined(QILIN_IOS)
     // The app's Documents, which the Files app shows (UIFileSharingEnabled):
     // the player can copy saves in and out, and backups include them.
@@ -53,10 +56,10 @@ std::filesystem::path user_data_base() {
     return {};
 }
 
-// v0.17.0's folder, where it is (without creating it). None on iPadOS,
-// which v0.17.0 never ran on.
+// v0.17.0's folder, where it is (without creating it). None on iPadOS or
+// Android, which v0.17.0 never ran on.
 std::filesystem::path old_folder() {
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
     return {};
 #endif
     char* pref = SDL_GetPrefPath("Qilin", "PunchOut-QilinComp");  // this creates it, if missing: removed below when empty

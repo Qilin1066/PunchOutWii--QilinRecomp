@@ -63,6 +63,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
     set(QILIN_IOS OFF)
 endif()
+# Android (the NDK's toolchain file, arm64-v8a; tools/player-kit/android.cmake):
+# the game's runtime only (the Android kit), as Mario Kart: Double Dash!!'s.
+# QILIN_ANDROID is defined for every compile: the host layer's Android side
+# (the app's files, the background), SDL_main and the touch controls
+# (punchout/src/android_touch.cpp).
+if(ANDROID)
+    if(NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+        message(FATAL_ERROR "the experimental Android kit supports arm64-v8a only")
+    endif()
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    add_compile_definitions(QILIN_ANDROID=1)
+endif()
 
 # Floating point is bit-exact with the guest: the host compiler must not fuse
 # a multiply and an add on its own (Broadway's fmadd family is fused, and is
@@ -206,6 +218,10 @@ if(QILIN_HOST)
         set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
         set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
         set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+    elseif(ANDROID)
+        # Not used on Android: OpenGL ES (the game draws with Vulkan) and the camera.
+        set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+        set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
     endif()
     FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL GIT_TAG release-3.4.20 GIT_SHALLOW ON)
     FetchContent_Declare(VulkanHeaders GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers
@@ -358,7 +374,9 @@ if(QILIN_HOST)
     # The downloads' launcher, `Play Punch-Out` (Windows: .exe; macOS: the
     # app's program), which reads kit/game.txt (tools/player-kit/launcher).
     find_package(Threads REQUIRED)
-    qilin_launcher_program(IMGUI_DIR ${imgui_SOURCE_DIR} LIBRARIES qilin_imgui qilin_volk SDL3::SDL3-static Threads::Threads)
+    if(NOT ANDROID)  # (Android's is the app's own, tools/player-kit/android)
+        qilin_launcher_program(IMGUI_DIR ${imgui_SOURCE_DIR} LIBRARIES qilin_imgui qilin_volk SDL3::SDL3-static Threads::Threads)
+    endif()
     if(WIN32)
         # The launcher's icon for the game too, which the player's PC links
         # (the player kit's icon.o; QILIN_WINDOWS_RESOURCES is launcher.cmake's).
@@ -373,8 +391,11 @@ endif()
 
 # The macOS download's CMake side (the universal kit): tools/player-kit/macos.cmake.
 # The iOS kit (iPadOS and iOS, a device or the Simulator) is the Mac
-# download's too, but built for iOS: tools/player-kit/ios.cmake.
-if(QILIN_IOS)
+# download's too, but built for iOS: tools/player-kit/ios.cmake. Android's
+# kit is its own download: tools/player-kit/android.cmake.
+if(ANDROID)
+    include(tools/player-kit/android.cmake)
+elseif(QILIN_IOS)
     include(tools/player-kit/ios.cmake)
 elseif(APPLE)
     include(tools/player-kit/macos.cmake)
@@ -550,6 +571,9 @@ endif()
 
 # The game's runtime: everything in punchout but the code lifted from main.dol.
 set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp)
+if(ANDROID)
+    list(APPEND punchout_runtime_sources punchout/src/android_touch.cpp)  # the app's touch controls and their JNI natives
+endif()
 
 # Windows: the game's manifest (UTF-8 for every narrow path and string, long paths, so a data
 # folder deeper than 260 characters works): MSVC's linker takes the .manifest, MinGW links the
@@ -666,7 +690,9 @@ if(QILIN_PLAYER_KIT)
     set(kit_libraries punchout_kit_main qilin_rt qilin_dol qilin_host qilin_imgui qilin_volk SDL3-static)
     set(kit_archive "${CMAKE_BINARY_DIR}/kit/libpunchout_kit.a")
     string(JOIN " " lifted_text ${QILIN_LIFTED_OPTIONS})
-    if(QILIN_IOS)
+    if(ANDROID)
+        qilin_player_kit_android()  # tools/player-kit/android.cmake: lib/libpunchout_android_kit.a
+    elseif(QILIN_IOS)
         qilin_player_kit_ios()  # tools/player-kit/ios.cmake: lib/libpunchout_ios_kit.a, MoltenVK in it
     elseif(APPLE)
         qilin_player_kit_macos()  # tools/player-kit/macos.cmake
@@ -755,7 +781,7 @@ endif()
 
 # The GPU's front end (gpu.cpp) on its own thread, fed GX's commands and registers: no game, no
 # window. The runtime as a library, so the test's main and stand-in tables take main.cpp's place.
-if(QILIN_HOST AND NOT QILIN_IOS)
+if(QILIN_HOST AND NOT QILIN_IOS AND NOT ANDROID)
     add_library(punchout_gpu_test_runtime STATIC ${punchout_runtime_sources})
     target_include_directories(punchout_gpu_test_runtime PUBLIC punchout/src)
     target_link_libraries(punchout_gpu_test_runtime PUBLIC qilin_rt qilin_dol qilin_host qilin_imgui SDL3::SDL3-static PRIVATE qilin_warnings)
@@ -797,6 +823,14 @@ target_link_libraries(punchout_audio_dma_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_audio_dma_test)
 add_test(NAME punchout_audio_dma_test COMMAND punchout_audio_dma_test)
 
+# Android's touch controls: the overlay's buttons and stick as the player's controls, and the
+# Settings button, without Android (punchout/src/android_touch.cpp, touch.hpp).
+add_executable(punchout_touch_test punchout/tests/touch_test.cpp punchout/src/android_touch.cpp)
+target_include_directories(punchout_touch_test PRIVATE punchout/src host/include runtime/include)
+target_link_libraries(punchout_touch_test PRIVATE qilin_warnings)
+qilin_tool(punchout_touch_test)
+add_test(NAME punchout_touch_test COMMAND punchout_touch_test)
+
 add_executable(qilin_analog_test host/tests/analog_test.cpp)
 target_include_directories(qilin_analog_test PRIVATE host/include)
 target_link_libraries(qilin_analog_test PRIVATE qilin_warnings)
@@ -812,6 +846,14 @@ endif()
 
 if(Python3_FOUND)
     add_test(NAME punchout_timing_check_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/timing_check_test.py)
+    # The Android setup's scripts (downloads, the SDK Manager's prompts, recovery), without downloading anything.
+    add_test(NAME punchout_android_builder_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_builder_test.py)
+    # The Android overlay's own pointer handling and layout, on a desktop Java where there is one.
+    find_package(Java QUIET COMPONENTS Runtime Development)
+    if(Java_FOUND)
+        add_test(NAME punchout_android_touch_layout_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_touch_test.py
+                 --java ${Java_JAVA_EXECUTABLE} --javac ${Java_JAVAC_EXECUTABLE})
+    endif()
 endif()
 if(Python3_FOUND AND UNIX)
     add_test(NAME punchout_launcher_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/launcher_test.py)

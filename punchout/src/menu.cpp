@@ -40,6 +40,8 @@ constexpr const char* kHint = "Back + Start (a keyboard's Esc): settings";
 // neither a controller nor a keyboard the game can't be played, and says so
 // for as long (tick).
 constexpr const char* kNoControls = "Connect a controller to play (Xbox, PlayStation or made for iPhone), or a keyboard";
+#elif defined(QILIN_ANDROID)
+constexpr const char* kHint = "Settings, at the top right (controller: Back + Start): settings";
 #else
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
 #endif
@@ -57,12 +59,12 @@ void check(VkResult r) {
 uint32_t lowest_bit(uint32_t v) { return v & (~v + 1); }
 
 // Where the menu draws: the window less what the system covers (an iPad's
-// rounded corners, the home indicator's strip: SDL's safe area; the whole
+// rounded corners, the home indicator's strip, a phone's camera cutout: SDL's safe area; the whole
 // window on a desktop), in ImGui's coordinates (the window's).
 void usable_area(SDL_Window* window, ImVec2& pos, ImVec2& size) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     pos = vp->WorkPos, size = vp->WorkSize;
-#if defined(QILIN_IOS)
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
     SDL_Rect safe{};
     if (!window || !SDL_GetWindowSafeArea(window, &safe) || safe.w <= 0 || safe.h <= 0) return;
     const float x0 = std::max(pos.x, vp->Pos.x + float(safe.x)), y0 = std::max(pos.y, vp->Pos.y + float(safe.y));
@@ -682,13 +684,16 @@ void Menu::controls_page() {
     ImGui::TextDisabled("The pointer follows the mouse and the right stick. An input on one button moves there from another.");
 #if defined(QILIN_IOS)
     ImGui::TextDisabled("Back + Start (a keyboard's F1 or Esc): this menu. A touch works the menu like a click.");
+#elif defined(QILIN_ANDROID)
+    ImGui::TextDisabled("The app's Settings button (controller: Back + Start): this menu. A touch works the menu like a click. "
+                        "The touch controls are switched on and off in the app's launcher.");
 #else
     ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
 #endif
 }
 
 void Menu::display_page() {
-#if !defined(QILIN_IOS)  // iPadOS: the whole screen, always
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)  // iPadOS and Android: the whole screen, always
     ImGui::SeparatorText("Window");
     bool full = display_.fullscreen();
     if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) {
@@ -813,7 +818,7 @@ void Menu::display_page() {
         ImGui::TextDisabled("(this graphics device can't wait for a frame to reach the screen)");
     }
     ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay);
-#if !defined(QILIN_IOS)  // iPadOS: the display's own refresh, no modes to choose
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)  // iPadOS and Android: the display's own refresh, no modes to choose
     ImGui::SeparatorText("Refresh rate");
     const bool was_match = s_.match_refresh, was_vrr = s_.variable_refresh;
     ImGui::Checkbox("Fullscreen at a multiple of 60 Hz (120 Hz on a 144 Hz monitor)", &s_.match_refresh);
