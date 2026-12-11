@@ -169,6 +169,8 @@ void poll_retrace() {
         post_interrupt([](Cpu& c) {
             park_if_requested();  // the settings menu's pause: here, between frames
             ++g_retraces;
+            gx::g_retraces_seen.store(g_retraces, std::memory_order_relaxed);
+            if (g_on_retrace) g_on_retrace(g_retraces);
             if (g_retraces % 300 == 0) report();
             if (g_pre_cb) guest_callback(c, g_pre_cb, g_retraces, 0);
             if (g_flush_pending) g_shown = g_flushed, g_flush_pending = false;  // VIFlush'd settings take effect at the retrace

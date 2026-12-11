@@ -9,6 +9,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -273,6 +275,7 @@ struct Frame {
     // the widening asked for when it holds a 3D scene; its cameras and flat parts are placed for it).
     float widening = 1.0f;
     uint64_t serial = 0;  // the recorder's count of frames ended, this one's (1 for the first)
+    uint32_t retrace = 0;  // the retraces counted when it ended (g_retraces_seen)
     // Empty again, keeping the vectors' capacity (recycle_frame). A new
     // member must be reset here too.
     void clear() {
@@ -283,8 +286,11 @@ struct Frame {
         captured = false;
         widening = 1.0f;
         serial = 0;
+        retrace = 0;
     }
 };
+// The retraces counted so far (vi.cpp's VIGetRetraceCount), for the frames' stamps.
+inline std::atomic<uint32_t> g_retraces_seen{0};
 // PUNCHOUT_DFF: the frame the next XFB copy ends is the captured one.
 void mark_captured_frame();
 // The decoder's serial number of the primitive about to be recorded (tags the Draw).

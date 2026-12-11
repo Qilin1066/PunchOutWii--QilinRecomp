@@ -744,10 +744,10 @@ void consume(Cpu& c, const uint8_t* bytes, size_t n);
 // guest learns of them then, as on the hardware. Memory it reads (display
 // lists, vertex arrays, textures) is read when it gets there too, which games
 // allow for: they sync with the GPU before reusing it. PUNCHOUT_GPU_THREAD=0
-// decodes on the guest's thread.
+// decodes on the guest's thread, as PUNCHOUT_REPLAY does (os.hpp).
 const bool g_gpu_threaded = [] {
     const char* e = std::getenv("PUNCHOUT_GPU_THREAD");
-    return !(e && *e == '0');
+    return !(e && *e == '0') && !replay();
 }();
 // Bytes queued before the guest waits. Small, as the hardware's lag is: with
 // 1 MB the decoder fell whole draws behind and read vertex arrays and

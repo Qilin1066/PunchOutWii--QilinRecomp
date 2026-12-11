@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
 
 #include "qilin/rt/system.hpp"
 
@@ -24,5 +25,10 @@ void run_on_host_thread(void (*fn)(void*), void* arg);
 // A guest thread's function returned or it called OSExitThread: hand the guest
 // CPU on. Returns once another thread runs; its host thread then ends.
 void finish_thread(qilin::rt::Cpu& c, uint32_t value);
+
+// For the watchdog's log (main.cpp), from another host thread while the game seems stuck: the
+// running guest thread, its LR and stack pointer as last written back, and the return addresses
+// on its stack's back chain. Read without a lock: a rough picture, not a consistent one.
+std::string describe_running_thread();
 
 }  // namespace punchout

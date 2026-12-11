@@ -65,6 +65,21 @@ void on_wpar_write(void (*reset)());
 // less the time the game spent paused.
 uint64_t time_base();
 
+// PUNCHOUT_REPLAY=1: the same run every time, to compare two builds by
+// (PUNCHOUT_PICTURE_HASHES; docs/testing.md). The time base is the guest's
+// alone: it starts at a fixed date (1 January 2026), moves on a little at each
+// reading (kReplayReadTicks: a loop timing itself by it ends) and jumps to the
+// next timer's deadline whenever every guest thread waits, so the game runs as
+// fast as the host can take it and never waits for the wall clock. The GPU's
+// commands are decoded on the guest's thread (no GPU thread), the shaders are
+// the ubershader alone (none compiled meanwhile), and the scripted input is
+// sampled at each retrace (g_on_retrace, main.cpp) on the guest's thread.
+bool replay();
+uint64_t replay_clock();  // its ticks so far, read without moving it (the watchdog's log)
+inline constexpr uint64_t kReplayReadTicks = 30;  // half a microsecond a reading
+// Called on the guest's thread at each retrace, its count just raised, before the game's callbacks.
+inline std::function<void(uint32_t retrace)> g_on_retrace;
+
 // Pausing the game for the settings menu. The main thread asks; the guest's
 // running thread parks at the next retrace (vi.cpp), and since only one
 // guest thread runs at a time the whole game stands still. The time base

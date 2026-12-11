@@ -1200,6 +1200,8 @@ struct Renderer::Impl {
     // and ignores it otherwise), the workers and the saver.
     void start_specialization() {
         if (const char* u = std::getenv("PUNCHOUT_UBERSHADER"); u && *u && *u != '0') specialize = Specialize::kOff;
+        // PUNCHOUT_REPLAY (os.hpp's replay): nothing compiled meanwhile to change a picture.
+        if (const char* r = std::getenv("PUNCHOUT_REPLAY"); r && *r && *r != '0') specialize = Specialize::kOff;
         if (const char* s = std::getenv("PUNCHOUT_SPECIALIZE_SYNC"); s && *s && *s != '0') specialize = Specialize::kSync;
         std::vector<char> data;
         if (specialize != Specialize::kOff) {

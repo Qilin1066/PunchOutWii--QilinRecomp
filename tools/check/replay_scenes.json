@@ -1,0 +1,9 @@
+{
+  "_comment": "Scenes for replay_check.py run: each from a fresh copy of --save (a user folder with one profile, a default Mii, as picture_scenes.json's needs_save scenes), ended at its retrace. input/pointer as PUNCHOUT_INPUT/PUNCHOUT_POINTER (docs/runtime.md): seconds of game time.",
+  "practice_fight": {
+    "game": "punchout",
+    "retraces": 7200,
+    "input": "Y@11,Y@15,Y@19,Y@27,Y@31,Y@40,Y@68,Y@78,Y@88,Y@92,Y@96,Y@100,Y@104,Y@108",
+    "pointer": "0,-0.55;-0.38,0.28@24;0,-0.2@29;0.9,-0.9@33;0.28,0.05@38;-0.12,0.35@64;0.62,-0.68@74"
+  }
+}

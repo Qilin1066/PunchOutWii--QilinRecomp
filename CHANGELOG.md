@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+### Added
+
+- **Deterministic replays** (Wii Fit QilinRecomp's, first Wii Party QilinRecomp's): `PUNCHOUT_REPLAY=1` runs a scripted game the same way every time on the guest's own clock, the scripted input and pointer sampled at each retrace; `PUNCHOUT_PICTURE_HASHES` hashes every frame and every retrace's sound; `PUNCHOUT_REPLAY_RETRACES` ends the run. `tools/check/replay_check.py` with `replay_scenes.json` (a practice fight from a save with one profile, 7,200 retraces): of three runs two gave the same hashes line for line, and the third differed in one picture of 7,195 (retrace 6497; the sound the same throughout), so something drawn still depends on timing there. The running thread's description in the replay's watchdog lines is `snprintf`, not `std::format` (macOS 10.15).
+
 ## [0.25.0] - 2026-12-10
 
 ### Changed

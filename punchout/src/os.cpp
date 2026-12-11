@@ -354,12 +354,21 @@ void raise_interrupt(uint32_t n) {
 bool interrupts_enabled() { return g_enabled; }
 uint32_t interrupt_mask() { return g_mask; }
 
+bool replay() {
+    static const bool on = [] {
+        const char* e = std::getenv("PUNCHOUT_REPLAY");
+        return e && *e && *e != '0';
+    }();
+    return on;
+}
+
 namespace {
 const auto g_boot = std::chrono::steady_clock::now();
 // On the Wii the time base counts from 1 January 2000, 00:00 local time (the
 // OS sets it from the console's clock at boot), so OSGetTime is the date.
 // Here: the PC's local time at start-up, then a steady clock.
 const uint64_t g_epoch = [] {
+    if (replay()) return static_cast<uint64_t>(days_from_civil(2026, 1, 1) - days_from_civil(2000, 1, 1)) * 86400 * kTimerHz;
     const std::time_t now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);  // before any other thread
     const int64_t days = days_from_civil(local.tm_year + 1900, unsigned(local.tm_mon + 1), unsigned(local.tm_mday)) -
@@ -409,7 +418,21 @@ bool g_parked = false;  // under g_pause_lock
 bool g_menu_pause = false, g_background_pause = false;  // who asks; under g_pause_lock
 }  // namespace
 
+namespace {
+// PUNCHOUT_REPLAY's clock (os.hpp): ticks since boot, moved on by the guest's
+// threads alone (one runs at a time), and the safe points it brings due.
+std::atomic<uint64_t> g_replay_ticks{0};
+void replay_due(uint64_t t);
+}  // namespace
+
+uint64_t replay_clock() { return g_replay_ticks.load(std::memory_order_relaxed); }
+
 uint64_t time_base() {
+    if (replay()) {
+        const uint64_t t = g_replay_ticks.fetch_add(kReplayReadTicks, std::memory_order_relaxed) + kReplayReadTicks;
+        replay_due(t);
+        return g_epoch + t;
+    }
     return g_epoch + static_cast<uint64_t>(g_clock.read(host_ns)) * 243u / 4000u;  // 60.75 MHz
 }
 
@@ -558,6 +581,11 @@ namespace {
 std::atomic<uint64_t> g_idle_ns{0};
 }
 void idle_sleep(uint64_t ns, bool on_time) {
+    if (replay()) {  // no waiting: the clock jumps to the deadline (rounded up to a tick, so it's reached)
+        g_replay_ticks.fetch_add((ns * 243 + 3999) / 4000, std::memory_order_relaxed);
+        rt::g_poll_due.store(true, std::memory_order_relaxed);
+        return;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     idle_sleep_for(ns, on_time);
     g_idle_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
@@ -597,6 +625,15 @@ void wake_clock() {
     g_clock_cv.notify_one();
 }
 #endif
+// PUNCHOUT_REPLAY: what the poll clock's thread does, from the clock's own
+// readings: a safe point when the published deadline has come, and every 4 ms
+// of guest time in case a timer was set without a word (as clock_main's kStale).
+std::atomic<uint64_t> g_replay_stale{0};
+void replay_due(uint64_t t) {
+    if (t < g_due_at.load(std::memory_order_relaxed) && t < g_replay_stale.load(std::memory_order_relaxed)) return;
+    g_replay_stale.store(t + kTimerHz / 250, std::memory_order_relaxed);
+    rt::g_poll_due.store(true, std::memory_order_relaxed);
+}
 void publish_deadline(uint64_t t, uint64_t now) {
     const uint64_t was = g_due_at.exchange(t, std::memory_order_relaxed);
     g_published_at.store(now, std::memory_order_relaxed);
@@ -667,7 +704,11 @@ void poll_loop(Cpu& c) {
     // timer's, exact or not: a loop polling the hardware may be timing it (the SDK's AI
     // initialisation measures the sample counter's steps, and retries for seconds while
     // they come late).
-    const uint64_t now = time_base(), timer = next_timer_deadline(), next = std::min(timer, now + kTimerHz / 1000);
+    // PUNCHOUT_REPLAY: a microsecond at most, the clock stepping on rather than jumping: the AI's
+    // initialisation times one step of the sample counter (31 us at 32 kHz) to within 3 us, and
+    // a millisecond's jump made every measurement fail (it retried for good).
+    const uint64_t now = time_base(), timer = next_timer_deadline(),
+                   next = std::min(timer, now + (replay() ? kTimerHz / 1000000 : kTimerHz / 1000));
     if (next > now) idle_sleep((next - now) * 4000 / 243, next == timer);
 }
 
@@ -748,7 +789,7 @@ void start_poll_clock() {
     // PUNCHOUT_POLL=0: no safe points in loops, as before them; PUNCHOUT_POLL=ms:
     // the flag every millisecond, deadline or not (development: to measure against).
     const char* mode = std::getenv("PUNCHOUT_POLL");
-    if (mode && *mode == '0') return;
+    if ((mode && *mode == '0') || replay()) return;  // (PUNCHOUT_REPLAY: the clock's readings set the flag, replay_due)
     if (mode && std::strcmp(mode, "ms") == 0) {
         std::thread([] {
             rt::set_thread_role("the poll clock");
