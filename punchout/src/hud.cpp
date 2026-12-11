@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <numeric>
 #include <vector>
@@ -57,7 +58,11 @@ std::atomic<float> g_inset_x{0.0f}, g_inset_y{0.0f};  // set_insets: fractions o
 std::atomic<float (*)()> g_widening{nullptr};
 std::atomic<bool (*)(const gx::Frame&, const gx::Draw&)> g_follows{nullptr};
 // Drawn flat: an orthographic projection.
-bool flat(const gx::State& s) { return s.projection[3][3] == 1.0f; }
+bool flat(const gx::Frame& f, uint32_t state) {  // (the one float: the frame keeps its states as blocks)
+    float w;
+    f.states.read(state, offsetof(gx::State, projection) + sizeof(float) * 15, &w, sizeof w);
+    return w == 1.0f;
+}
 
 constexpr float kFills = 0.9f;     // of the view's width: not a part of the HUD
 constexpr float kLineGap = 0.03f;  // of the view's width: pieces of one line
@@ -198,7 +203,7 @@ bool scene_view(const gx::Draw& d, float width, float height) {
 // may test depth to mask nearer geometry, as Wii Sports Resort's Skydiving does.
 bool screen_effect(const gx::Frame& f, const gx::Draw& d) {
     if (d.depth_write || d.index_count < 3 || d.index_count > 6) return false;
-    const gx::State& s = f.states[d.state];
+    const gx::State s = f.states[d.state];  // (a copy: the frame keeps its states as blocks)
     float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f}, depth[2] = {1e30f, -1e30f};
     if (d.pipeline.small_vertices) extent(f, d, s, f.small.data(), lo, hi, depth);
     else extent(f, d, s, f.vertices.data(), lo, hi, depth);
@@ -217,7 +222,7 @@ bool has_scene(const gx::Frame& f) {
         const float vw = std::fabs(d.viewport[2]);
         const float x0 = std::min(d.viewport[0], d.viewport[0] + d.viewport[2]);
         if (x0 >= lo && x0 + vw <= hi) continue;  // (inside what's found: no need to look at its state)
-        if (flat(f.states[d.state]) || screen_effect(f, d)) continue;
+        if (flat(f, d.state) || screen_effect(f, d)) continue;
         lo = std::min(lo, x0), hi = std::max(hi, x0 + vw);
         if (hi - lo >= 0.9f * width) return true;
     }
@@ -237,7 +242,7 @@ void widen(gx::Frame& f, float w) {
     const float k = 1.0f / w;
     for (gx::Draw& d : f.draws) {
         // (Asked first: a screen effect can share its state with a camera's draws.)
-        if (!scene_view(d, width, height) || flat(f.states[d.state]) || screen_effect(f, d)) continue;
+        if (!scene_view(d, width, height) || flat(f, d.state) || screen_effect(f, d)) continue;
         const auto same = std::find_if(made.begin(), made.end(), [&](const Made& m) { return m.from == d.state; });
         if (same != made.end()) {
             d.state = same->to;
@@ -273,11 +278,13 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
     thread_local std::vector<Flat> flats;
     flats.clear();
     const auto follows = g_follows.load(std::memory_order_relaxed);
+    thread_local gx::State s;  // the draw's state (the frame keeps them as blocks), resolved once for a run of draws
+    uint32_t s_at = ~0u;
     for (uint32_t pi = 0; pi < f.packets.size(); ++pi) {
         if (f.packets[pi].kind != gx::Packet::kDraw) continue;
         const gx::Draw& d = f.draws[f.packets[pi].index];
-        const gx::State& s = f.states[d.state];
-        if (!flat(s) || d.index_count == 0) continue;  // perspective: the cameras' business
+        if (d.index_count == 0 || !flat(f, d.state)) continue;  // perspective: the cameras' business
+        if (d.state != s_at) f.states.resolve(d.state, s), s_at = d.state;
         float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
         if (d.pipeline.small_vertices) extent(f, d, s, f.small.data(), lo, hi);
         else extent(f, d, s, f.vertices.data(), lo, hi);
@@ -375,7 +382,7 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
         // In clip space, before the flips: the anchor, and the move (x as the shader places it:
         // vx + (sign c + 1) vw / 2; y: vy + (1 - flip c) vh / 2).
         const float anchor = squeezed ? fl.sign * ((at - d.viewport[0]) / d.viewport[2] * 2 - 1) : 0.0f;
-        const gx::State& from = f.states[d.state];
+        const gx::State from = f.states[d.state];  // (a copy: the frame keeps its states as blocks)
         const float flip = from.pixel_center[1] < 0 ? 1.0f : -1.0f;
         const float tx = fl.sign * 2 * dx / d.viewport[2], ty = -flip * 2 * dy / d.viewport[3];
         const auto same = std::find_if(made.begin(), made.end(),

@@ -409,7 +409,11 @@ void Blender::pair_textures(const gx::Frame& prev, const gx::Frame& cur) {
     for (const Prepared& p : prepared_)
         if (p.how == 1) matched_loads_[p.prev] = 1;
     prev_tex_states_.clear(), cur_tex_states_.clear();
-    const auto perspective = [](const gx::Frame& f, size_t i) { return scene_projection(f.states[i].projection, f, f.state_info[i].view); };
+    const auto perspective = [](const gx::Frame& f, size_t i) {
+        float p[4][4];  // (the projection alone: the frame keeps its states as blocks)
+        f.states.read(i, offsetof(gx::State, projection), p, sizeof p);
+        return scene_projection(p, f, f.state_info[i].view);
+    };
     for (size_t i = 0; i < prev.state_info.size(); ++i) {
         if (!perspective(prev, i)) continue;
         for (uint32_t l : prev.state_info[i].load)
@@ -434,8 +438,9 @@ void Blender::pair_textures(const gx::Frame& prev, const gx::Frame& cur) {
     // If material order changes, equal counts alone aren't enough. The image
     // and palette bindings must still identify the same material.
     const auto same_images = [&](uint32_t j, uint32_t i) {
-        const gx::State& a = prev.states[j];
-        const gx::State& b = cur.states[i];
+        thread_local gx::State a, b;  // (the frame keeps its states as blocks)
+        prev.states.resolve(j, a);
+        cur.states.resolve(i, b);
         const uint32_t* abp = &a.bp[0][0];
         const uint32_t* bbp = &b.bp[0][0];
         for (unsigned bank : {0x80u, 0xA0u})
@@ -463,8 +468,8 @@ void Blender::pair_textures(const gx::Frame& prev, const gx::Frame& cur) {
                 if (!same_images(j, i)) continue;
                 TexBlend& tb = tex_.emplace_back();
                 tb.state = i, tb.groups = 0;
-                std::memcpy(tb.from, prev.states[j].posmtx + 30, kTexBytes);
-                std::memcpy(to, cur.states[i].posmtx + 30, kTexBytes);
+                prev.states.read(j, offsetof(gx::State, posmtx) + sizeof(float[4]) * 30, tb.from, kTexBytes);
+                cur.states.read(i, offsetof(gx::State, posmtx) + sizeof(float[4]) * 30, to, kTexBytes);
                 for (unsigned g = 0; g < 10; ++g) {
                     if (std::memcmp(tb.from[3 * g], to[3 * g], 3 * sizeof(float[4])) == 0) continue;
                     bool jump = false;
@@ -482,7 +487,7 @@ void Blender::pair_textures(const gx::Frame& prev, const gx::Frame& cur) {
 
 void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
     const size_t n = cur.states.size();
-    if (n) std::memcpy(out, cur.states.data(), n * sizeof(gx::State));
+    cur.states.resolve_all(out);
     if (!(phase < 1.0f) || prepared_.size() != cur.loads.size() || views_.size() != cur.views.size()) return;
     const float t = std::max(phase, 0.0f);
     const size_t loads = cur.loads.size(), views = views_.size();
@@ -525,7 +530,8 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
     }
     for (size_t i = 0; i < n; ++i) {
         // (Read from the frame's own states: `out` is the GPU's memory, slow to read back.)
-        const gx::State& was = cur.states[i];
+        thread_local gx::State was;  // (the frame keeps its states as blocks)
+        cur.states.resolve(i, was);
         gx::State& s = out[i];
         const gx::StateInfo& info = cur.state_info[i];
         if (!scene_projection(was.projection, cur, info.view)) continue;  // flat drawing and separate perspective UI keep their own transforms
@@ -573,7 +579,7 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
     }
     float to[30][4];
     for (const TexBlend& tb : tex_) {
-        std::memcpy(to, cur.states[tb.state].posmtx + 30, kTexBytes);
+        cur.states.read(tb.state, offsetof(gx::State, posmtx) + sizeof(float[4]) * 30, to, kTexBytes);
         float (*rows)[4] = out[tb.state].posmtx + 30;
         for (unsigned g = 0; g < 10; ++g)
             if ((tb.groups >> g) & 1)

@@ -848,6 +848,7 @@ uint16_t g_view = kNoView;
 void build_lights(const uint32_t* xf, State& s);
 void build_xf_regs(const uint32_t* xf, State& s);
 void build_bp(const Registers& r, State& s);
+void build_bp_derived(const Registers& r, State& s);
 
 void build_state(const Registers& r, State& s, uint32_t parts) {
     if (parts == kPartAll) std::memset(&s, 0, sizeof s);
@@ -862,6 +863,67 @@ void build_state(const Registers& r, State& s, uint32_t parts) {
     if (parts & kPartLights) build_lights(xf, s);
     if (parts & kPartXfRegs) build_xf_regs(xf, s);
     if (parts & (kPartBp | kPartXfRegs)) build_bp(r, s);
+}
+
+// The blocks of a State (States::kBlock bytes each) that rebuilding `parts` may change.
+static_assert(offsetof(State, posmtx) == 0 && offsetof(State, nrmmtx) < offsetof(State, postmtx) &&
+              offsetof(State, postmtx) < offsetof(State, lights) && offsetof(State, lights) < offsetof(State, projection) &&
+              offsetof(State, projection) < offsetof(State, pixel_center) && offsetof(State, xf) < offsetof(State, bp) &&
+              offsetof(State, bp) < offsetof(State, texdims) && offsetof(State, fog_range) < sizeof(State),
+              "blocks_of takes the parts' members to lie in this order");
+constexpr uint32_t blocks_in(size_t from, size_t to) {  // the blocks bytes [from, to) lie in
+    uint32_t m = 0;
+    for (size_t b = from / States::kBlock; b * States::kBlock < to; ++b) m |= 1u << b;
+    return m;
+}
+constexpr uint32_t blocks_of(uint32_t parts) {
+    uint32_t m = 0;
+    if (parts & kPartPos) m |= blocks_in(offsetof(State, posmtx), offsetof(State, nrmmtx));
+    if (parts & kPartNormal) m |= blocks_in(offsetof(State, nrmmtx), offsetof(State, postmtx));
+    if (parts & kPartPost) m |= blocks_in(offsetof(State, postmtx), offsetof(State, lights));
+    if (parts & kPartLights) m |= blocks_in(offsetof(State, lights), offsetof(State, projection));
+    if (parts & kPartXfRegs) m |= blocks_in(offsetof(State, projection), offsetof(State, bp));
+    if (parts & (kPartBp | kPartXfRegs)) m |= blocks_in(offsetof(State, bp), sizeof(State));
+    return m;
+}
+static_assert(blocks_of(kPartAll) == (1u << States::kBlocks) - 1 && blocks_of(kPartPos) == 0xFu && blocks_in(0, 0) == 0);
+// The state as last built: each new one is made from it, then kept in the frame's blocks.
+State g_built{};
+// Within the parts, what was written since the last state: XF words [g_pos_lo, g_pos_hi) of the position
+// matrices, and BP registers by bit. A state then copies those alone (most draws load a matrix or two
+// and change a few colours).
+uint32_t g_pos_lo = 0, g_pos_hi = 256;
+uint64_t g_bp_dirty[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+void build_whole(const Registers& r, State& s) {
+    build_state(r, s, kPartAll);
+    g_pos_lo = 256, g_pos_hi = 0;
+    std::fill(std::begin(g_bp_dirty), std::end(g_bp_dirty), 0ull);
+}
+// build_state(r, s, parts) on the state last built, copying only what was written; returns the blocks it may have changed.
+uint32_t build_changed(const Registers& r, State& s, uint32_t parts) {
+    uint32_t blocks = blocks_of(parts & (kPartNormal | kPartPost | kPartLights | kPartXfRegs));
+    if ((parts & kPartPos) && g_pos_lo < g_pos_hi) {
+        std::memcpy(&s.posmtx[0][0] + g_pos_lo, r.xf + g_pos_lo, (g_pos_hi - g_pos_lo) * 4);  // (floats by their bits)
+        blocks |= blocks_in(offsetof(State, posmtx) + 4 * g_pos_lo, offsetof(State, posmtx) + 4 * g_pos_hi);
+    }
+    build_state(r, s, parts & (kPartNormal | kPartPost | kPartLights));
+    if (parts & kPartXfRegs) build_xf_regs(r.xf, s);
+    if (parts & kPartBp)
+        for (unsigned w = 0; w < 4; ++w)
+            for (uint64_t m = g_bp_dirty[w]; m; m &= m - 1) {
+                const unsigned reg = 64 * w + unsigned(std::countr_zero(m));
+                s.bp[reg / 4][reg % 4] = r.bp[reg];
+                blocks |= blocks_in(offsetof(State, bp) + 4 * reg, offsetof(State, bp) + 4 * reg + 4);
+            }
+    if (parts & (kPartBp | kPartXfRegs)) {
+        // (The write mask, 0xFE, changes without a BP write's notice: set by its own write, cleared by the next.)
+        s.bp[0xFE / 4][0xFE % 4] = r.bp[0xFE];
+        build_bp_derived(r, s);
+        blocks |= blocks_in(offsetof(State, bp) + 4 * 0xFE, sizeof(State));
+    }
+    g_pos_lo = 256, g_pos_hi = 0;
+    std::fill(std::begin(g_bp_dirty), std::end(g_bp_dirty), 0ull);
+    return blocks;
 }
 
 void build_lights(const uint32_t* xf, State& s) {
@@ -923,9 +985,12 @@ void build_xf_regs(const uint32_t* xf, State& s) {
 }
 
 void build_bp(const Registers& r, State& s) {
-    const uint32_t* xf = r.xf;
-    // Pixel side.
     for (int i = 0; i < 256; ++i) s.bp[i / 4][i % 4] = r.bp[i];
+    build_bp_derived(r, s);
+}
+// What the shaders take from BP registers worked out (and the fog's part of the viewport).
+void build_bp_derived(const Registers& r, State& s) {
+    const uint32_t* xf = r.xf;
     for (unsigned m2 = 0; m2 < 8; ++m2) {
         const uint32_t image0 = r.bp[(m2 < 4 ? 0x88 : 0xA8) + m2 % 4];
         s.texdims[m2][0] = int32_t((image0 & 0x3FF) + 1);
@@ -1192,7 +1257,7 @@ void xf_changed(uint32_t address, uint32_t count) {
     for (unsigned slot = 0; slot < kMatrixSlots; ++slot)
         if (overlaps(slot * 12, (slot + 1) * 12)) g_slot_load[slot] = kNoLoad;
     uint32_t parts = 0;
-    if (overlaps(0x000, 0x100)) parts |= kPartPos;
+    if (overlaps(0x000, 0x100)) parts |= kPartPos, g_pos_lo = std::min(g_pos_lo, address), g_pos_hi = std::max(g_pos_hi, std::min(end, 0x100u));
     if (overlaps(0x400, 0x460)) parts |= kPartNormal;
     if (overlaps(0x500, 0x600)) parts |= kPartPost;
     if (overlaps(0x600, 0x680)) parts |= kPartLights;
@@ -1201,6 +1266,16 @@ void xf_changed(uint32_t address, uint32_t count) {
 }
 
 static void record_primitive_timed(const Registers& r, uint8_t opcode, const uint8_t* data, uint32_t count);
+// The frame's last packet is a draw of triangles that the next primitive may join
+// (record_primitive_timed; Mario Kart: Double Dash QilinRecomp's): its place in the frame's draws,
+// what the vertices of a primitive joining it must be like, and the matrix row its tag came from.
+static struct {
+    bool valid = false;
+    uint32_t draw = 0, has = 0;
+    bool small = false;
+    uint32_t row = 0;
+} g_join;
+static const bool g_join_on = [] { const char* e = std::getenv("PUNCHOUT_JOIN"); return !(e && *e == '0'); }();  // PUNCHOUT_JOIN=0: a draw a primitive
 static bool g_capture_next = false;
 void mark_captured_frame() { g_capture_next = true; }
 static uint32_t g_primitive_serial = 0;
@@ -1282,17 +1357,80 @@ static void record_primitive_timed(const Registers& r, uint8_t opcode, const uin
     if (g_dff_use) [[unlikely]]
         for (unsigned a = 0; a < 16; ++a)
             if (g_use_lo[a] < g_use_hi[a]) dff_use_memory(r.cp[0xA0 + a] + g_use_lo[a], g_use_hi[a] - g_use_lo[a]);
+    auto& ix = f.indices;
+    const unsigned type = (opcode >> 3) & 7;
+    // Sized once, then written through a pointer.
+    const auto grow = [&](size_t n) {
+        const size_t at = ix.size();
+        ix.resize(at + n);
+        return ix.data() + at;
+    };
+    // The indices that draw vertices [base, base + n) of triangle type `kind` as a list.
+    const auto triangles = [&](unsigned kind, uint32_t base, uint32_t n) {
+        switch (kind) {
+            case 0: case 1: {  // quads (and the second quad type)
+                uint32_t* o = grow(size_t(n / 4) * 6);
+                for (uint32_t i = 0; i + 3 < n; i += 4, o += 6) {
+                    const uint32_t v = base + i;
+                    o[0] = v, o[1] = v + 1, o[2] = v + 2, o[3] = v, o[4] = v + 2, o[5] = v + 3;
+                }
+                break;
+            }
+            case 2: {  // triangles
+                uint32_t* o = grow(size_t(n / 3) * 3);
+                for (uint32_t i = 0; i < n / 3 * 3; ++i) o[i] = base + i;
+                break;
+            }
+            case 3: {  // strip: every other triangle's first two vertices swapped, so all wind alike
+                if (n < 3) break;
+                uint32_t* o = grow(size_t(n - 2) * 3);
+                for (uint32_t i = 0; i + 2 < n; ++i, o += 3) {
+                    const uint32_t v = base + i;
+                    if (i & 1) o[0] = v + 1, o[1] = v, o[2] = v + 2;
+                    else o[0] = v, o[1] = v + 1, o[2] = v + 2;
+                }
+                break;
+            }
+            default: {  // fan
+                if (n < 3) break;
+                uint32_t* o = grow(size_t(n - 2) * 3);
+                for (uint32_t i = 1; i + 1 < n; ++i, o += 3) o[0] = base, o[1] = base + i, o[2] = base + i + 1;
+                break;
+            }
+        }
+    };
+    // A primitive drawn with exactly the state of the draw before it joins that draw (Mario Kart:
+    // Double Dash QilinRecomp's): no register the state reads was written in between (g_dirty),
+    // no copy came between, its vertices are of the same kind, and its position matrix row is the
+    // same (the draw's tag). The joined draw is an indexed triangle list, in the primitives' order.
+    // (Not while PUNCHOUT_DFF captures, which numbers draws by primitive; PUNCHOUT_JOIN=0 gives every
+    // primitive its own draw.)
+    const uint32_t row = r.cp[0x30] & 63;
+    if (g_join_on && type <= 4 && !g_dirty && g_join.valid && g_join.has == has && g_join.small == small && g_join.row == row &&
+        !g_dff_use && !f.packets.empty() && f.packets.back().kind == Packet::kDraw && f.packets.back().index == g_join.draw) {
+        Draw& d = f.draws[g_join.draw];
+        if (d.direct) {  // the first to join it: its own vertices as indices
+            const uint32_t v0 = d.first_index, n = d.index_count;
+            d.first_index = uint32_t(ix.size());
+            triangles(d.direct == 2 ? 3 : 2, v0, n);
+            d.direct = 0;
+        }
+        triangles(type, first, count);
+        d.index_count = uint32_t(ix.size()) - d.first_index;
+        return;
+    }
     if (g_dirty) {
         // From the frame's last state where there is one, redoing what changed.
         static const bool check = [] { const char* e = std::getenv("PUNCHOUT_CHECK_DECODE"); return e && *e && *e != '0'; }();
+        // (Into the state last built, then into the frame: only the blocks that differ are copied.)
         const uint32_t parts = f.states.empty() ? uint32_t(kPartAll) : g_parts;
-        if (f.states.empty()) f.states.emplace_back();
-        else f.states.push_back(f.states.back());
-        build_state(r, f.states.back(), parts);
+        if (parts == kPartAll) build_whole(r, g_built), f.states.push(g_built);
+        else f.states.push(g_built, build_changed(r, g_built, parts));
         if (check && parts != kPartAll) [[unlikely]] {  // PUNCHOUT_CHECK_DECODE: the same as built whole
-            State whole;
+            State whole, kept;
             build_state(r, whole, kPartAll);
-            if (std::memcmp(&whole, &f.states.back(), sizeof whole) != 0)
+            f.states.resolve(f.states.size() - 1, kept);
+            if (std::memcmp(&whole, &kept, sizeof whole) != 0)
                 rt::fatal(nullptr, "PUNCHOUT_CHECK_DECODE: a state built from the one before differs (parts %X)", parts);
         }
         g_state = uint32_t(f.states.size() - 1);
@@ -1318,41 +1456,24 @@ static void record_primitive_timed(const Registers& r, uint8_t opcode, const uin
     d.state = g_state;
     d.has = has;
     d.first_index = uint32_t(f.indices.size());
-    auto& ix = f.indices;
-    const unsigned type = (opcode >> 3) & 7;
-    // Sized once, then written through a pointer.
-    const auto grow = [&](size_t n) {
-        const size_t at = ix.size();
-        ix.resize(at + n);
-        return ix.data() + at;
-    };
     switch (type) {
-        case 0: case 1: {  // quads (and the second quad type)
-            uint32_t* o = grow(size_t(count / 4) * 6);
-            for (uint32_t i = 0; i + 3 < count; i += 4, o += 6) {
-                const uint32_t v = first + i;
-                o[0] = v, o[1] = v + 1, o[2] = v + 2, o[3] = v, o[4] = v + 2, o[5] = v + 3;
-            }
-            break;
-        }
+        case 0: case 1: triangles(type, first, count); break;  // quads
         // Lists and strips draw the vertices as they are, in order: no indices.
         // Vulkan's strips wind alternate triangles as GX's do (each odd
         // triangle's vertices are a rotation of GX's), and the shaders have no
         // flat inputs, so the provoking vertex doesn't matter.
         case 2: d.direct = 1, d.first_index = first, d.index_count = count / 3 * 3; break;    // triangles
         case 3: d.direct = 2, d.first_index = first, d.index_count = count >= 3 ? count : 0; break;  // strip
-        case 4: {  // fan
-            if (count < 3) break;
-            uint32_t* o = grow(size_t(count - 2) * 3);
-            for (uint32_t i = 1; i + 1 < count; ++i, o += 3) o[0] = first, o[1] = first + i, o[2] = first + i + 1;
-            break;
-        }
+        case 4: triangles(type, first, count); break;  // fan
         case 5: d.direct = 1, d.first_index = first, d.index_count = count / 2 * 2; break;            // lines
         case 6: d.direct = 2, d.first_index = first, d.index_count = count >= 2 ? count : 0; break;  // line strip
         default: d.direct = 1, d.first_index = first, d.index_count = count; break;                  // points
     }
     if (!d.direct) d.index_count = uint32_t(ix.size()) - d.first_index;
-    if (d.index_count == 0) return;
+    if (d.index_count == 0) {  // nothing to draw; but the state may be new (g_dirty, above), so nothing joins the draw before it
+        g_join.valid = false;
+        return;
+    }
     bool alpha_target;
     d.pipeline = pipeline_key(r.bp, alpha_target);
     d.pipeline.small_vertices = small;
@@ -1374,16 +1495,18 @@ static void record_primitive_timed(const Registers& r, uint8_t opcode, const uin
     viewport_and_scissor(r, d);
     bind_textures(r, d);
     d.primitive = g_primitive_serial;
-    if (const uint32_t row = r.cp[0x30] & 63; row % 3 == 0 && row / 3 < kMatrixSlots && g_slot_load[row / 3] != kNoLoad)
+    if (row % 3 == 0 && row / 3 < kMatrixSlots && g_slot_load[row / 3] != kNoLoad)
         d.tag = f.loads[g_slot_load[row / 3]].tag, d.context = f.loads[g_slot_load[row / 3]].context;
     f.packets.push_back({Packet::kDraw, uint32_t(f.draws.size())});
+    g_join = {type <= 4, uint32_t(f.draws.size()), has, small, row};
     f.draws.push_back(d);
 }
 
 void bp_written(uint32_t reg, uint32_t value, bool changed) {
-    if (reg == 0x66) textures_invalidated();
+    if (reg == 0x66) textures_invalidated(), g_join.valid = false;  // (a texture may be new under the same registers)
     if (!changed) return;  // the state is what it was (commands are acted on by gpu.cpp either way)
     g_parts |= kPartBp;
+    g_bp_dirty[(reg & 0xFF) / 64] |= 1ull << (reg % 64);
     if (reg >= 0xE0 && reg <= 0xE7) {  // TEV colour registers and konstants: 11-bit signed, the type bit says which
         const unsigned i = (reg - 0xE0) / 2;
         const bool konst = (value >> 23) & 1;
@@ -1434,6 +1557,7 @@ void record_tlut_load(const Registers& r, uint32_t command) {
     const uint32_t source = (r.bp[0x64] & 0xFFFFFF) << 5;
     const uint32_t tmem = (command & 0x3FF) << 9, bytes = ((command >> 10) & 0x7FF) * 32;
     load_tlut(source, tmem, bytes);
+    g_join.valid = false;  // the same registers, another palette
 }
 
 
@@ -1505,6 +1629,7 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         submit(std::move(g_frame));
         g_frame = spare_frame();
         g_dirty = true;
+        g_join.valid = false;
         std::fill(std::begin(g_slot_load), std::end(g_slot_load), kNoLoad);  // loads don't outlive their frame
         g_view = kNoView;
     }

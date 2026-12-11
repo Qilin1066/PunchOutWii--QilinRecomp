@@ -15,6 +15,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 - **Deterministic replays** (Wii Fit QilinRecomp's, first Wii Party QilinRecomp's): `PUNCHOUT_REPLAY=1` runs a scripted game the same way every time on the guest's own clock, the scripted input and pointer sampled at each retrace; `PUNCHOUT_PICTURE_HASHES` hashes every frame and every retrace's sound; `PUNCHOUT_REPLAY_RETRACES` ends the run. `tools/check/replay_check.py` with `replay_scenes.json` (a practice fight from a save with one profile, 7,200 retraces): of three runs two gave the same hashes line for line, and the third differed in one picture of 7,195 (retrace 6497; the sound the same throughout), so something drawn still depends on timing there. The running thread's description in the replay's watchdog lines is `snprintf`, not `std::format` (macOS 10.15).
 
+### Changed
+
+- **Performance: a frame's draw states kept in shared blocks** (`gx::States`, from Mario Kart: Double Dash!! QilinRecomp): each state is 256-byte blocks, and a new one shares every block of the state before that nothing was written to, copying only the matrix words and BP registers written, instead of a whole ~5 KB state per change. A practice fight's frame (`PUNCHOUT_DFF`, `punchout_gpu_test --bench-dff`, twelve alternated rounds on a machine busy with other builds): its 342 states take 308 KB, and recording it 2.38 ms becomes 2.26 ms (median of the rounds' medians); the pictures are the same byte for byte at 1x and 3x. `PUNCHOUT_CHECK_DECODE=1` checks the shared states against states built whole.
+- **Primitives of one state joined into one draw** (`recorder.cpp`, from Mario Kart: Double Dash!! QilinRecomp, as in the family's other games): a primitive straight after a draw with nothing written meanwhile that the state reads, the same vertex layout and the same matrix row is added to that draw as an indexed triangle list. `PUNCHOUT_JOIN=0` draws each alone. Punch-Out!! draws few, large primitives: the fight's frame goes from 379 draws to 342 and records in the same time either way (2.22 and 2.23 ms), the pictures the same.
+
 ## [0.25.0] - 2026-12-10
 
 ### Changed

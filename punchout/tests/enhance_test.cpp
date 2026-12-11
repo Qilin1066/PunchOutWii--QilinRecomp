@@ -165,15 +165,20 @@ void test_vertex_array_changes() {
     g.cp[0x70] = 1;  // xyz u8: the first byte of the previous float is 0x42
     draw();
     auto f = g.end();
-    check(f && f->draws.size() == 6, "the six indexed primitives were drawn");
-    if (!f || f->draws.size() != 6) return;
+    // (Joined: nothing the state reads changed between them, so the first four are one draw, and the
+    // last two another, from the new matrix row on; recorder.cpp's joining.)
+    check(f && f->draws.size() == 2, "the six indexed primitives were drawn, as two draws");
+    if (!f || f->draws.empty()) return;
+    const bool small = f->draws[0].pipeline.small_vertices;
+    check((small ? f->small.size() : f->vertices.size()) == 18, "each primitive's three vertices were decoded");
+    if ((small ? f->small.size() : f->vertices.size()) != 18) return;
     const float expected[] = {10, 20, 30, 40, 40, 66};
-    for (size_t i = 0; i < f->draws.size(); ++i) {
-        const gx::Draw& d = f->draws[i];
+    for (size_t i = 0; i < 6; ++i) {
         const auto matches = [&](const auto& v) { return v.pos[0] == expected[i] && (v.matrices[0] & 255) == (i >= 4 ? 3u : 0u); };
-        check(d.pipeline.small_vertices ? matches(f->small[d.first_index]) : matches(f->vertices[d.first_index]),
+        check(small ? matches(f->small[3 * i]) : matches(f->vertices[3 * i]),
               "the primitive uses the current vertex data, array and matrix index");
     }
+    check(f->draws[0].index_count + f->draws[1].index_count == 18, "the two draws draw all six triangles");
     gx::recycle_frame(std::move(f));
 }
 
@@ -185,7 +190,8 @@ struct Span {
 Span span_of(const gx::Frame& f, size_t i) {
     Span s;
     const gx::Draw& d = f.draws[i];
-    const float* row = f.states[d.state].projection[0];
+    const gx::State st = f.states[d.state];
+    const float* row = st.projection[0];
     const auto one = [&](const float* pos) {
         const float px = d.viewport[0] + (row[0] * pos[0] + row[3] + 1) * 0.5f * d.viewport[2];
         s.x0 = std::min(s.x0, px), s.x1 = std::max(s.x1, px);
@@ -228,10 +234,11 @@ void scene(const char* name, hud::Place place, float w, Scene&& draw, std::initi
     {
         const gx::Draw& p3 = plain->draws[draws];
         const gx::Draw& w3 = wide->draws[draws];
-        const float* a = plain->states[p3.state].projection[0];
-        const float* b = wide->states[w3.state].projection[0];
+        const gx::State pa = plain->states[p3.state], wb = wide->states[w3.state];
+        const float* a = pa.projection[0];
+        const float* b = wb.projection[0];
         check(close(b[0], a[0] / w, 1e-6f) && close(b[2], a[2] / w, 1e-6f) &&
-                  std::memcmp(plain->states[p3.state].projection[1], wide->states[w3.state].projection[1], 4 * sizeof(float)) == 0,
+                  std::memcmp(pa.projection[1], wb.projection[1], 4 * sizeof(float)) == 0,
               at + "the camera is widened across (its projection's first row over the widening), not up and down");
     }
     for (const Expect& e : expects) {
