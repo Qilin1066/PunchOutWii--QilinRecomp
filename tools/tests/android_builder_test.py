@@ -174,8 +174,8 @@ class BuildTests(unittest.TestCase):
         exe = Path(args[0]).stem
         if exe == "qilin":
             self.assertEqual(args[1], "lift")
-            self.assertEqual(Path(args[2]), self.disc / "sys/main.dol")  # a folder with spaces, one argument
-            self.assertEqual(Path(args[args.index("--plan") + 1]), self.work / "plan.tsv")
+            self.assertEqual(Path(args[2]).resolve(), (self.disc / "sys/main.dol").resolve())  # a folder with spaces, one argument
+            self.assertEqual(Path(args[args.index("--plan") + 1]).resolve(), (self.work / "plan.tsv").resolve())
             out = Path(args[args.index("-o") + 1]); (out / "functions.hpp").write_text("fixture"); (out / "lifted.cpp").write_text("fixture")
         else:
             self.assertEqual(exe, "java")
