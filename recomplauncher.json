@@ -1,0 +1,108 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Punch-Out!!",
+  "repo": "Qilin1066/PunchOutWii--QilinRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Punch-Out!! (R7PP01, revision 1) — Europe/Australia",
+      "help": "Select the extracted Wii disc folder containing sys and files. Keep it for play and updates.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "ids": [
+          "R7PP01"
+        ]
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "Play Punch-Out.exe",
+      "Play Punch-Out",
+      "Punch-Out.app"
+    ],
+    "args": [
+      "--recomplauncher-play",
+      "--save-env=PUNCHOUT_SAVE_DIR"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Play Punch-Out.exe",
+      "Play Punch-Out",
+      "Punch-Out.app"
+    ],
+    "args": [
+      "--recomplauncher-prepare",
+      "--save-env=PUNCHOUT_SAVE_DIR",
+      "--disc=game:{input:game}"
+    ],
+    "label": "Build the recomp from your game files",
+    "done": [
+      "{data}/work/built-with.txt",
+      "{data}/launcher-disc.txt"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/punchout.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "in": "main",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "in": "main",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    }
+  ],
+  "saves": [
+    "{data}/nand"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}"
+      }
+    ]
+  }
+}
