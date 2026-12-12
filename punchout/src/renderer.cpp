@@ -52,6 +52,10 @@
 #include "qilin/rt/file.hpp"
 #include "qilin/rt/system.hpp"
 #include "shaders.inc"
+#include "fsr3_shaders.inc"  // kFsr3MotionVert (punchout/shaders/fsr3)
+#include "fsr3_fg.hpp"
+#include "fsr3_inputs.hpp"
+#include "fsr3_upscale.hpp"
 #include "pipeline_seed.inc"  // kPipelineSeed: pipelines.keys as this build's runs left it
 
 namespace punchout {
@@ -151,6 +155,7 @@ struct Slot {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     Buffer vertices, indices, states, staging;
+    Buffer motion_states;  // FSR 3's motion: the frame's states with the frame before's matrices (draw_motion)
     VkDescriptorPool descriptors = VK_NULL_HANDLE;
     // More descriptor sets for a frame that needs more than `descriptors` holds (made as they're
     // first needed, kept for the frames after); `more_used`: those this frame has drawn from.
@@ -459,6 +464,50 @@ struct Renderer::Impl {
     // The picture the display shows (Renderer::set_shown): never handed out again or destroyed
     // as a spare, since the display draws it again under the menu.
     VkImage shown = VK_NULL_HANDLE;
+
+    // ---- AMD FSR 3 (host/src/fsr3; docs/enhancements.md, C)
+    // In a frame with a 3D scene (find_scene) the scene's draws are offset by AMD's jitter, a
+    // fraction of a pixel, and, upscaling, drawn into the EFB's top left at the render size (the
+    // EFB's over the ratio). At the scene's end its motion is drawn (draw_motion), FSR 3 makes the
+    // whole EFB from it, and what follows (the HUD, the EFB copies) is drawn as ever.
+    float fsr3_div = 0.0f;      // set_fsr3: 0 off, else how many times smaller the scene is drawn (1 native)
+    bool fsr3_fg_wanted = false;  // ... its frame generation for the pictures between frames
+    float fsr3_sharpness = 0.8f;
+    int fsr3_ready = -1, fg_ready = -1;  // made (1), not on this device (0), not tried yet (-1)
+    host::fsr3::Inputs fsr3_inputs;      // the motion image and the upscaler's output
+    VkPipelineLayout motion_layout = VK_NULL_HANDLE;
+    VkPipeline motion_pipelines[2] = {};  // the full and the compact vertices
+    VkShaderModule motion_vs = VK_NULL_HANDLE, motion_fs = VK_NULL_HANDLE;
+    // At the render size: the EFB shrunk as the scene starts (upscaling), and the scene's depth
+    // as it ends (scaled up again for what's drawn after, and frame generation's).
+    Image fsr3_color_small, fsr3_depth_small;
+    bool depth_blits = false;  // depth_format can be blitted (else the depth isn't scaled)
+    interp::Blender motion_blender;          // this frame's matrices paired with the frame before's
+    std::unique_ptr<gx::Frame> motion_prev;  // the frame before (finished), for that
+    std::vector<int8_t> persp;               // find_scene's: each state's projection is a perspective one (-1 not known)
+    struct Scene {
+        bool on = false;       // this frame's packets begin to end are FSR 3's scene
+        size_t begin = 0, end = 0;
+        uint32_t w = 0, h = 0;  // the render size, in the EFB's top left
+        float sx = 1, sy = 1;   // EFB pixels to render pixels
+        float jx = 0, jy = 0;   // this frame's jitter, render pixels
+        float near_z = 0.1f, far_z = 1000.0f, fov_y = 1.0f;
+        bool motion = false;    // the frame before paired: the motion is drawn
+        bool reset = true;
+    } scene;
+    bool fsr3_reset = true;      // the next scene's history starts afresh
+    uint32_t fsr3_index = 0;     // into the jitter sequence
+    uint64_t fsr3_last_ns = 0;   // the last scene's time (dt)
+    uint64_t fsr3_frames = 0, fsr3_motion_draws = 0;  // PUNCHOUT_FSR3_TRACE's counts
+    // Frame generation (render_held's frames): the frame halfway between the one before and this
+    // one, made from both by FSR 3 at the EFB's size, then copied to a picture as the frame's own
+    // copy to the frame buffer is (fg_made), which render_between gives for the middle phases.
+    Image fg_with_hud, fg_out, fg_made[3];
+    unsigned fg_next = 0;
+    const Image* fg_picture = nullptr;  // the held frame's made picture, or none
+    uint64_t fg_frame = 0;
+    host::Fsr3UpscaleInput fsr3_last{};  // what this frame's scene was upscaled with
+    bool fsr3_did = false;               // this frame's scene was upscaled
 
     // An image of this size and use: a spare one if there is one.
     Image obtain(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
@@ -1471,7 +1520,9 @@ struct Renderer::Impl {
 
     // `picture`: for a picture between frames (render_between): a texture copy only
     // clears, and the copy to the frame buffer goes to that picture.
-    void copy(VkCommandBuffer cmd, Slot& s, const gx::Copy& c, Image* picture = nullptr) {
+    // `source` (FSR 3's frame generation): the copy to the frame buffer made from that image, the
+    // EFB's size, instead; `clears` false: the copy doesn't clear the EFB after.
+    void copy(VkCommandBuffer cmd, Slot& s, const gx::Copy& c, Image* picture = nullptr, VkImageView source = VK_NULL_HANDLE, bool clears = true) {
         if (picture && !c.to_xfb) return clear_after(cmd, c);
         vkCmdEndRendering(cmd);
         barrier(cmd);
@@ -1503,7 +1554,7 @@ struct Renderer::Impl {
         ri.pColorAttachments = &color;
         vkCmdBeginRendering(cmd, &ri);
         bind_copy(cmd, s, c.from_depth && !c.to_xfb ? VkDescriptorImageInfo{efb_depth_sampler, efb_depth.view, VK_IMAGE_LAYOUT_GENERAL}
-                                                    : VkDescriptorImageInfo{efb_sampler, efb.view, VK_IMAGE_LAYOUT_GENERAL});
+                                                    : VkDescriptorImageInfo{efb_sampler, source ? source : efb.view, VK_IMAGE_LAYOUT_GENERAL});
         const VkViewport vp{0, 0, float(w), float(h), 0, 1};
         const VkRect2D sc{{0, 0}, {w, h}};
         vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -1545,7 +1596,7 @@ struct Renderer::Impl {
         }
         barrier(cmd);
         begin_efb(cmd);
-        clear_after(cmd, c);
+        if (clears) clear_after(cmd, c);
     }
     // What a copy clears of the EFB once it is made (inside the EFB's rendering).
     void clear_after(VkCommandBuffer cmd, const gx::Copy& c) {
@@ -1685,10 +1736,12 @@ struct Renderer::Impl {
     // drawn into every new one); the depth too where it goes to no samples, else it starts at the
     // far plane (as Billy Hatcher's change of scale has it).
     void apply_msaa() {
-        if (wanted_samples == samples) return;
+        // (None while FSR 3 runs: it's the anti-aliasing then.)
+        const uint32_t want = fsr3_div > 0.0f && fsr3_ready != 0 ? 1u : wanted_samples;
+        if (want == samples) return;
         discard_held();  // (the pictures between draw with the old samples' pipelines)
         vkDeviceWaitIdle(gpu.device);
-        rt::log("render: multisampling %ux (was %ux)", wanted_samples, samples);
+        rt::log("render: multisampling %ux (was %ux)", want, samples);
         if (samples > 1) one_time([&](VkCommandBuffer cmd) { resolve_now(cmd); });
         if (start_color.image) start_color.destroy(gpu), start_depth.destroy(gpu);  // (kept as the old samples: made again when next kept)
         start_color = start_depth = {};
@@ -1696,7 +1749,7 @@ struct Renderer::Impl {
         if (efb_between.image) efb_between.destroy(gpu), efb_depth_between.destroy(gpu);
         efb_between = efb_depth_between = {};
         Image old_ms = efb_ms, old_depth_ms = efb_depth_ms;
-        samples = wanted_samples;
+        samples = want;
         efb_ms = efb_depth_ms = {};
         make_samples(efb_ms, efb_depth_ms);
         one_time([&](VkCommandBuffer cmd) {
@@ -1841,6 +1894,12 @@ struct Renderer::Impl {
             if (samples > 1) efb_resolve = probing || resolve_all ? kResolveAll : resolve_need[std::min(i, f.packets.size())];
         };
         resolve_from(0);
+        find_scene(f, probing);
+        // Frame generation: before the frame's last copy to the frame buffer (render_held's frames).
+        size_t last_xfb = SIZE_MAX;
+        if (scene.on && keep_replay && fsr3_fg_wanted)
+            for (size_t i = 0; i < f.packets.size(); ++i)
+                if (f.packets[i].kind == gx::Packet::kCopy && f.copies[f.packets[i].index].to_xfb) last_xfb = i;
         begin_efb(cmd);
         VkPipeline bound = VK_NULL_HANDLE;
         gx::PipelineKey blend_key{};  // the blend state last set (dynamic blend)
@@ -1896,12 +1955,24 @@ struct Renderer::Impl {
         };
         std::vector<CopyDump> dumps;
         if (probing) probe(probe_i), copy_dumps = &dumps;
+        // After FSR 3's passes (or a copy's), everything is set again.
+        const auto forget = [&] {
+            bound = VK_NULL_HANDLE;
+            blend_set = false;
+            same_valid = false;
+            topology_valid = false;
+            bound_textures = VK_NULL_HANDLE;
+            need_bind = true;
+        };
         for (size_t pi = 0; pi < f.packets.size(); ++pi) {
             const gx::Packet& pk = f.packets[pi];
             if (probing && probe_i > 0) probe(probe_i);
             if (probing) ++probe_i;
+            if (scene.on && pi == scene.begin) start_scene(cmd, s);
+            if (scene.on && pi == scene.end) finish_scene(cmd, s, f, states_set), forget();
             if (pk.kind != gx::Packet::kDraw) {
                 resolve_from(pi + 1);  // (for the pass the copy or conversion begins; this one's was set as it began)
+                if (pi == last_xfb && fsr3_did) make_between(cmd, s, f.copies[pk.index]);
                 if (pk.kind == gx::Packet::kCopy) copy(cmd, s, f.copies[pk.index]);
                 else convert(cmd, s, pk.index);
                 bound = VK_NULL_HANDLE;
@@ -1913,8 +1984,18 @@ struct Renderer::Impl {
                 continue;
             }
             const gx::Draw& d = f.draws[pk.index];
+            // The scene's draws: at the render size and jittered (FSR 3).
+            const bool in_scene = scene.on && pi >= scene.begin && pi < scene.end;
             VkViewport vp;
-            if (!draw_viewport(d, float(scale), float(scale), vp) || d.scissor[2] <= 0 || d.scissor[3] <= 0) continue;
+            VkRect2D r;
+            if (d.scissor[2] <= 0 || d.scissor[3] <= 0) continue;
+            if (in_scene) {
+                if (!scene_viewport(d, vp, r)) continue;
+            } else {
+                if (!draw_viewport(d, float(scale), float(scale), vp)) continue;
+                r = {{d.scissor[0] * int(scale), d.scissor[1] * int(scale)}, {uint32_t(d.scissor[2]) * scale, uint32_t(d.scissor[3]) * scale}};
+                clamp_rect(r);
+            }
             VkPipeline p = gx_pipeline(d.pipeline, d.shape);
             if (p != bound) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
@@ -1975,9 +2056,7 @@ struct Renderer::Impl {
                 std::memcpy(last_samplers, d.samplers, sizeof last_samplers);
             }
             if (keep_replay) replay[pk.index] = {p, bound_textures};
-            const float sc = float(scale);
-            VkRect2D r{{d.scissor[0] * int(scale), d.scissor[1] * int(scale)}, {uint32_t(d.scissor[2]) * scale, uint32_t(d.scissor[3]) * scale}};
-            clamp_rect(r);
+            const float sc = in_scene ? scene.sx : float(scale);
             if (r.extent.width == 0 || r.extent.height == 0) continue;
             if (!same_valid || std::memcmp(&vp, &last_viewport, sizeof vp) != 0) vkCmdSetViewport(cmd, 0, 1, &vp), last_viewport = vp;
             if (!same_valid || std::memcmp(&r, &last_scissor, sizeof r) != 0) vkCmdSetScissor(cmd, 0, 1, &r), last_scissor = r;
@@ -2027,6 +2106,7 @@ struct Renderer::Impl {
             }
             same_valid = true;
         }
+        if (scene.on && scene.end == f.packets.size()) finish_scene(cmd, s, f, states_set);
         if (probing) probe(probe_i);
         vkCmdEndRendering(cmd);
         if (timestamps) {
@@ -2071,6 +2151,437 @@ struct Renderer::Impl {
         ++frames;
     }
 
+    // ---- AMD FSR 3 (docs/enhancements.md, C)
+
+    // Whether FSR 3 is to run (set, and the device has it: made on the first call).
+    bool fsr3_on() {
+        if (fsr3_div <= 0.0f || fsr3_ready == 0) return false;
+        if (fsr3_ready < 0) {
+            std::string why;
+            host::Fsr3UpscaleDevice dev;
+            dev.gpu = gpu.physical, dev.device = gpu.device, dev.cache = pipeline_cache;
+            dev.storage_without_format = gpu.storage_without_format;
+            host::fsr3_upscale_init(dev);
+            if (!host::fsr3_upscale_available()) why = "no FSR 3 upscaler (its formats or features)";
+            if (why.empty() && !fsr3_inputs.init(gpu.physical, gpu.device, pipeline_cache, slot_count(), &why)) fsr3_inputs.destroy();
+            if (why.empty() && !make_motion()) why = "no motion pipelines";
+            fsr3_ready = why.empty() ? 1 : 0;
+            if (!fsr3_ready) rt::log("render: FSR 3 is off: this device has %s", why.c_str());
+            else rt::log("render: FSR 3 %s", fsr3_div > 1.0f ? "upscaling" : "at the internal resolution");
+            VkFormatProperties fp;
+            vkGetPhysicalDeviceFormatProperties(gpu.physical, depth_format, &fp);
+            const VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            depth_blits = (fp.optimalTilingFeatures & blit) == blit;
+        }
+        return fsr3_ready == 1;
+    }
+
+    // The motion pass's pipelines (draw_motion): its vertex shader (punchout/shaders/fsr3/motion.vert)
+    // reads both frames' states, the fragment shader writes the difference into the RG16F motion
+    // image; depth tested against the scene's own, nothing written to it.
+    bool make_motion() {
+        static_assert(sizeof(gx::State) == 312 * 16 && offsetof(gx::State, projection) == 200 * 16 &&
+                          offsetof(gx::State, pixel_center) == 204 * 16,
+                      "motion.vert's numbers for gx::State");
+        motion_vs = module(gpu.device, kFsr3MotionVert, sizeof kFsr3MotionVert);
+        size_t bytes = 0;
+        const uint32_t* fs = host::fsr3::object_motion_shader(&bytes);
+        motion_fs = module(gpu.device, fs, bytes);
+        const VkDescriptorSetLayout sets[2] = {states_layout, states_layout};
+        const VkPushConstantRange push[2] = {{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8}, {VK_SHADER_STAGE_VERTEX_BIT, 16, 4}};
+        VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 2;
+        pli.pSetLayouts = sets;
+        pli.pushConstantRangeCount = 2;
+        pli.pPushConstantRanges = push;
+        if (vkCreatePipelineLayout(gpu.device, &pli, nullptr, &motion_layout) != VK_SUCCESS) return false;
+        for (int small = 0; small < 2; ++small) {
+            const VkPipelineShaderStageCreateInfo stages[2] = {
+                {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, motion_vs, "main", nullptr},
+                {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, motion_fs, "main", nullptr}};
+            const VkVertexInputBindingDescription bind{0, small ? uint32_t(sizeof(gx::SmallVertex)) : uint32_t(sizeof(gx::Vertex)),
+                                                       VK_VERTEX_INPUT_RATE_VERTEX};
+            const VkVertexInputAttributeDescription attrs[2] = {
+                {0, 0, VK_FORMAT_R32G32B32_SFLOAT, small ? uint32_t(offsetof(gx::SmallVertex, pos)) : uint32_t(offsetof(gx::Vertex, pos))},
+                {14, 0, VK_FORMAT_R32G32B32_UINT, small ? uint32_t(offsetof(gx::SmallVertex, matrices)) : uint32_t(offsetof(gx::Vertex, matrices))}};
+            VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            vi.vertexBindingDescriptionCount = 1;
+            vi.pVertexBindingDescriptions = &bind;
+            vi.vertexAttributeDescriptionCount = 2;
+            vi.pVertexAttributeDescriptions = attrs;
+            VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;  // (strips too: dynamic within the class)
+            VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+            vp.viewportCount = vp.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.frontFace = VK_FRONT_FACE_CLOCKWISE;  // (as the GX pipelines)
+            rs.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+            ds.depthTestEnable = VK_TRUE;
+            ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            VkPipelineColorBlendAttachmentState att{};
+            att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+            VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+            cb.attachmentCount = 1;
+            cb.pAttachments = &att;
+            const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+                                          VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY};
+            VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+            dy.dynamicStateCount = uint32_t(std::size(dyn));
+            dy.pDynamicStates = dyn;
+            const VkFormat motion_format = VK_FORMAT_R16G16_SFLOAT;
+            VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+            ri.colorAttachmentCount = 1;
+            ri.pColorAttachmentFormats = &motion_format;
+            ri.depthAttachmentFormat = depth_format;
+            VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
+            pci.stageCount = 2;
+            pci.pStages = stages;
+            pci.pVertexInputState = &vi;
+            pci.pInputAssemblyState = &ia;
+            pci.pViewportState = &vp;
+            pci.pRasterizationState = &rs;
+            pci.pMultisampleState = &ms;
+            pci.pDepthStencilState = &ds;
+            pci.pColorBlendState = &cb;
+            pci.pDynamicState = &dy;
+            pci.layout = motion_layout;
+            if (vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &pci, nullptr, &motion_pipelines[small]) != VK_SUCCESS) return false;
+        }
+        return true;
+    }
+
+    // Whether a state's projection is a perspective one (interp.cpp's test: its last row 0 0 -1 0).
+    bool perspective(const gx::Frame& f, uint32_t state) {
+        if (state >= persp.size()) return false;
+        if (persp[state] < 0) {
+            float row[4];
+            f.states.read(state, offsetof(gx::State, projection) + 3 * sizeof row, row, sizeof row);
+            persp[state] = row[2] == -1.0f && row[3] == 0.0f;
+        }
+        return persp[state] == 1;
+    }
+
+    // The frame's 3D scene: of the runs of draws between EFB copies and conversions, the one with
+    // the most perspective draws, from its first to its last such draw (what's after it, the HUD
+    // and the copies that read the EFB, is drawn whole afterwards). Its size, jitter and lens
+    // into `scene`; off when the frame has none (menus) or FSR 3 isn't on.
+    void find_scene(const gx::Frame& f, bool probing) {
+        const bool had = scene.on;
+        scene.on = false;
+        fsr3_did = false;
+        if (probing || !fsr3_on()) {
+            fsr3_reset = true;
+            return;
+        }
+        persp.assign(f.states.size(), int8_t(-1));
+        size_t best = 0, run = 0, begin = 0, end = 0, run_begin = 0, run_end = 0;
+        uint32_t state = 0, run_state = 0;
+        for (size_t i = 0; i <= f.packets.size(); ++i) {
+            if (i == f.packets.size() || f.packets[i].kind != gx::Packet::kDraw) {
+                if (run > best) best = run, begin = run_begin, end = run_end, state = run_state;
+                run = 0;
+                continue;
+            }
+            const gx::Draw& d = f.draws[f.packets[i].index];
+            if (!perspective(f, d.state)) continue;
+            if (run++ == 0) run_begin = i, run_state = d.state;
+            run_end = i + 1;
+        }
+        if (!best) {
+            fsr3_reset = true;
+            return;
+        }
+        scene.on = true;
+        scene.begin = begin, scene.end = end;
+        const float ratio = std::clamp(fsr3_div, 1.0f, 3.0f);
+        const uint32_t w = std::max(uint32_t(float(efb.width) / ratio), 1u), h = std::max(uint32_t(float(efb.height) / ratio), 1u);
+        if (!had || w != scene.w || h != scene.h) fsr3_reset = true;
+        scene.w = w, scene.h = h;
+        scene.sx = float(w) / float(kEfbWidth), scene.sy = float(h) / float(kEfbHeight);
+        host::fsr3_upscale_jitter(int32_t(fsr3_index++), std::max(host::fsr3_upscale_phase_count(w, efb.width), 1), &scene.jx, &scene.jy);
+        // The lens, from the first perspective draw's projection (XF 0x1020-0x1025): GX's
+        // perspective rows give z' = a z + b, w' = -z, so far = b / a and near = b / (a - 1).
+        float p[4][4];
+        f.states.read(state, offsetof(gx::State, projection), p, sizeof p);
+        const float a = p[2][2], b = p[2][3];
+        const float n = b / (a - 1.0f), fa = b / a, fov = 2.0f * std::atan(1.0f / p[1][1]);
+        const bool lens = std::isfinite(n) && std::isfinite(fa) && std::isfinite(fov) && n > 0.0f && fa > n && fov > 0.0f && fov < 3.1f;
+        scene.near_z = lens ? n : 0.1f, scene.far_z = lens ? fa : 1000.0f, scene.fov_y = lens ? fov : 1.0f;
+        // The motion: this frame's matrices paired with the frame before's (interp.hpp).
+        const gx::Frame* prev = keep_replay ? held.get() : motion_prev.get();
+        scene.motion = prev && prev->serial + 1 == f.serial && motion_blender.pair(*prev, f);
+        scene.reset = fsr3_reset || !scene.motion || motion_blender.counts().cuts > 0;
+        fsr3_reset = false;
+    }
+
+    // A draw of the scene: its viewport and scissor at the render size, the viewport moved by the jitter.
+    bool scene_viewport(const gx::Draw& d, VkViewport& vp, VkRect2D& r) const {
+        if (!draw_viewport(d, scene.sx, scene.sy, vp)) return false;
+        vp.x += scene.jx, vp.y += scene.jy;
+        const int32_t x0 = int32_t(std::floor(float(d.scissor[0]) * scene.sx)), y0 = int32_t(std::floor(float(d.scissor[1]) * scene.sy));
+        const int32_t x1 = int32_t(std::ceil(float(d.scissor[0] + d.scissor[2]) * scene.sx)), y1 = int32_t(std::ceil(float(d.scissor[1] + d.scissor[3]) * scene.sy));
+        r = {{x0, y0}, {uint32_t(std::max(0, x1 - x0)), uint32_t(std::max(0, y1 - y0))}};
+        clamp_rect(r);
+        return r.extent.width && r.extent.height;
+    }
+
+    // A render-size image in GENERAL, made (again) where it isn't that size; true if it was.
+    bool small_image(VkCommandBuffer cmd, Slot& s, Image& im, VkFormat format, VkImageUsageFlags usage) {
+        if (im.image && im.width == scene.w && im.height == scene.h) return false;
+        if (im.image) s.garbage.push_back({im, 0, 0});
+        im = Image::create(gpu, scene.w, scene.h, format, usage);
+        host::transition(cmd, im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                         host::is_depth(format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
+        return true;
+    }
+
+    // As the scene starts, upscaling: the EFB as it is, shrunk into its top left at the render size
+    // (where the scene is drawn). Inside the EFB's rendering, which goes on after.
+    void start_scene(VkCommandBuffer cmd, Slot& s) {
+        if (scene.w == efb.width && scene.h == efb.height) return;
+        vkCmdEndRendering(cmd);
+        small_image(cmd, s, fsr3_color_small, kColor, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        small_image(cmd, s, fsr3_depth_small, depth_format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        barrier(cmd);
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[1] = {int32_t(efb.width), int32_t(efb.height), 1};
+        b.dstOffsets[1] = {int32_t(scene.w), int32_t(scene.h), 1};
+        vkCmdBlitImage(cmd, efb.image, VK_IMAGE_LAYOUT_GENERAL, fsr3_color_small.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+        if (depth_blits) {
+            b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            vkCmdBlitImage(cmd, efb_depth.image, VK_IMAGE_LAYOUT_GENERAL, fsr3_depth_small.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        }
+        barrier(cmd);
+        VkImageCopy c{};
+        c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.extent = {scene.w, scene.h, 1};
+        vkCmdCopyImage(cmd, fsr3_color_small.image, VK_IMAGE_LAYOUT_GENERAL, efb.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        if (depth_blits) {
+            c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            vkCmdCopyImage(cmd, fsr3_depth_small.image, VK_IMAGE_LAYOUT_GENERAL, efb_depth.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        }
+        barrier(cmd);
+        begin_efb(cmd);
+    }
+
+    // The scene's motion: every draw of it that tests and writes depth drawn again into the motion
+    // image (zeros first) with its position from this frame's state and from the last frame's,
+    // depth tested against the scene's depth as it was drawn (the same viewport, jitter and
+    // scissor), nothing written to that. Draws with nothing of the frame before to pair with
+    // (interp.hpp) move with nothing, as the newer frame has them.
+    void draw_motion(VkCommandBuffer cmd, Slot& s, const gx::Frame& f, VkDescriptorSet now_set) {
+        fsr3_inputs.motion(cmd, slot, efb_depth.view, VK_IMAGE_LAYOUT_GENERAL, nullptr, scene.jx, scene.jy);
+        if (!scene.motion) return;
+        ensure(s.motion_states, std::max<size_t>(1, f.states.size()) * sizeof(gx::State), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        motion_blender.states(f, 0.0f, static_cast<gx::State*>(s.motion_states.mapped));
+        VkDescriptorSet before_set = allocate(s, states_layout);
+        VkDescriptorBufferInfo bufi{s.motion_states.buffer, 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wr.dstSet = before_set;
+        wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr.pBufferInfo = &bufi;
+        vkUpdateDescriptorSets(gpu.device, 1, &wr, 0, nullptr);
+        VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &mb;
+        vkCmdPipelineBarrier2(cmd, &dep);
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = fsr3_inputs.motion_view();
+        color.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.imageView = efb_depth.view;
+        depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, {scene.w, scene.h}};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &color;
+        ri.pDepthAttachment = &depth;
+        vkCmdBeginRendering(cmd, &ri);
+        const VkDescriptorSet sets[2] = {now_set, before_set};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout, 0, 2, sets, 0, nullptr);
+        vkCmdBindIndexBuffer(cmd, s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        int bound = -1;
+        for (size_t pi = scene.begin; pi < scene.end; ++pi) {
+            const gx::Packet& pk = f.packets[pi];
+            if (pk.kind != gx::Packet::kDraw) continue;
+            const gx::Draw& d = f.draws[pk.index];
+            if (d.pipeline.topology != 0 || !d.depth_test || !d.depth_write) continue;
+            // The draw's own test, made to pass where it is what's seen (equal).
+            VkCompareOp op;
+            switch (VkCompareOp(d.depth_func)) {
+                case VK_COMPARE_OP_LESS: case VK_COMPARE_OP_LESS_OR_EQUAL: case VK_COMPARE_OP_EQUAL: op = VK_COMPARE_OP_LESS_OR_EQUAL; break;
+                case VK_COMPARE_OP_GREATER: case VK_COMPARE_OP_GREATER_OR_EQUAL: op = VK_COMPARE_OP_GREATER_OR_EQUAL; break;
+                default: continue;
+            }
+            VkViewport vp;
+            VkRect2D r;
+            if (!scene_viewport(d, vp, r) || d.scissor[2] <= 0 || d.scissor[3] <= 0) continue;
+            const int small = d.pipeline.small_vertices ? 1 : 0;
+            if (small != bound) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_pipelines[small]);
+                const VkDeviceSize at = small ? small_at : 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &s.vertices.buffer, &at);
+                bound = small;
+            }
+            const float half[2] = {vp.width * 0.5f, vp.height * 0.5f};
+            vkCmdPushConstants(cmd, motion_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof half, half);
+            vkCmdPushConstants(cmd, motion_layout, VK_SHADER_STAGE_VERTEX_BIT, 16, 4, &d.state);
+            vkCmdSetViewport(cmd, 0, 1, &vp);
+            vkCmdSetScissor(cmd, 0, 1, &r);
+            vkCmdSetCullMode(cmd, VkCullModeFlags(d.cull));
+            vkCmdSetDepthCompareOp(cmd, op);
+            if (d.direct) {
+                vkCmdSetPrimitiveTopology(cmd, d.direct == 2 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                vkCmdDraw(cmd, d.index_count, 1, d.first_index, 0);
+            } else {
+                vkCmdSetPrimitiveTopology(cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, 0, 0);
+            }
+            ++fsr3_motion_draws;
+        }
+        vkCmdEndRendering(cmd);
+    }
+
+    // At the scene's end (inside the EFB's rendering, which goes on after): its motion, then FSR 3
+    // from the scene's colour, depth and motion into its output, which is copied over the whole EFB;
+    // upscaling, the scene's depth is scaled up over the EFB's too, for what's drawn after.
+    void finish_scene(VkCommandBuffer cmd, Slot& s, const gx::Frame& f, VkDescriptorSet now_set) {
+        vkCmdEndRendering(cmd);
+        if (fsr3_inputs.needs_images(scene.w, scene.h, efb.width, efb.height)) {
+            vkDeviceWaitIdle(gpu.device);  // (the old images may be read by a frame still drawing)
+            if (!fsr3_inputs.make_images(cmd, scene.w, scene.h, efb.width, efb.height)) {
+                rt::log("render: FSR 3 is off: its images couldn't be made");
+                fsr3_ready = 0;
+                begin_efb(cmd);
+                return;
+            }
+            scene.reset = true;
+        }
+        small_image(cmd, s, fsr3_depth_small, depth_format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        barrier(cmd);
+        VkImageCopy c{};
+        c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+        c.extent = {scene.w, scene.h, 1};
+        vkCmdCopyImage(cmd, efb_depth.image, VK_IMAGE_LAYOUT_GENERAL, fsr3_depth_small.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        draw_motion(cmd, s, f, now_set);
+        barrier(cmd);
+        host::Fsr3UpscaleInput in{};
+        in.color = efb.view, in.depth = efb_depth.view, in.motion = fsr3_inputs.motion_view(), in.output = fsr3_inputs.output_view();
+        in.render_w = scene.w, in.render_h = scene.h, in.out_w = efb.width, in.out_h = efb.height;
+        in.jitter_x = scene.jx, in.jitter_y = scene.jy;
+        const uint64_t now = gx::now_ns();
+        in.dt_ms = fsr3_last_ns ? std::clamp(float(double(now - fsr3_last_ns) / 1e6), 1.0f, 100.0f) : 16.7f;
+        fsr3_last_ns = now;
+        in.near_z = scene.near_z, in.far_z = scene.far_z, in.fov_y = scene.fov_y;
+        in.reset = scene.reset;
+        in.hdr = false;
+        in.sharpness = fsr3_sharpness;
+        if (!host::fsr3_upscale_record(cmd, in)) {
+            rt::log("render: FSR 3 is off: the upscaler failed");  // (from the next frame; this one's scene stays as drawn)
+            fsr3_ready = 0;
+            begin_efb(cmd);
+            return;
+        }
+        fsr3_last = in;
+        fsr3_did = true;
+        barrier(cmd);
+        c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        c.extent = {efb.width, efb.height, 1};
+        vkCmdCopyImage(cmd, fsr3_inputs.output_image(), VK_IMAGE_LAYOUT_GENERAL, efb.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        if (depth_blits && (scene.w != efb.width || scene.h != efb.height)) {
+            VkImageBlit b{};
+            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            b.srcOffsets[1] = {int32_t(scene.w), int32_t(scene.h), 1};
+            b.dstOffsets[1] = {int32_t(efb.width), int32_t(efb.height), 1};
+            vkCmdBlitImage(cmd, fsr3_depth_small.image, VK_IMAGE_LAYOUT_GENERAL, efb_depth.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        }
+        barrier(cmd);
+        begin_efb(cmd);
+        static const bool trace = [] { const char* e = std::getenv("PUNCHOUT_FSR3_TRACE"); return e && *e && *e != '0'; }();
+        if (trace && ++fsr3_frames % 60 == 0) {
+            rt::log("fsr3: scene packets %llu-%llu of %llu, %ux%u, jitter %.3f %.3f, near %.3f far %.1f fov %.3f, motion %d (%llu draws a frame), reset %d, pairs %u/%u, cuts %u",
+                    static_cast<unsigned long long>(scene.begin), static_cast<unsigned long long>(scene.end), static_cast<unsigned long long>(f.packets.size()),
+                    scene.w, scene.h, scene.jx, scene.jy, scene.near_z, scene.far_z, scene.fov_y, int(scene.motion),
+                    static_cast<unsigned long long>(fsr3_motion_draws / 60), int(in.reset), motion_blender.counts().paired, motion_blender.counts().loads,
+                    motion_blender.counts().cuts);
+            fsr3_motion_draws = 0;
+        }
+    }
+
+    // Frame generation, before the frame's (last) copy to the frame buffer `c`, after a scene FSR 3
+    // upscaled: the whole EFB (the HUD and all) beside the scene's output (without), and from those,
+    // the depth and the motion, the frame halfway between the one before and this one, into fg_out;
+    // then that copied to a picture as `c` copies the EFB (fg_picture). Inside the EFB's rendering.
+    void make_between(VkCommandBuffer cmd, Slot& s, const gx::Copy& c) {
+        fg_picture = nullptr;
+        if (fg_ready < 0) {
+            std::string why;
+            fg_ready = host::fsr3_fg_init(gpu.physical, gpu.device, pipeline_cache, slot_count(), &why) ? 1 : 0;
+            if (!fg_ready) rt::log("render: FSR 3 frame generation is off: %s", why.c_str());
+        }
+        if (fg_ready != 1) return;
+        vkCmdEndRendering(cmd);
+        if (!fg_out.image || fg_out.width != efb.width || fg_out.height != efb.height) {
+            vkDeviceWaitIdle(gpu.device);
+            if (fg_out.image) fg_out.destroy(gpu), fg_with_hud.destroy(gpu);
+            fg_with_hud = Image::create(gpu, efb.width, efb.height, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            fg_out = Image::create(gpu, efb.width, efb.height, kColor, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            host::transition(cmd, fg_with_hud.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            host::transition(cmd, fg_out.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        }
+        barrier(cmd);
+        VkImageCopy r{};
+        r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        r.extent = {efb.width, efb.height, 1};
+        vkCmdCopyImage(cmd, efb.image, VK_IMAGE_LAYOUT_GENERAL, fg_with_hud.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+        barrier(cmd);
+        host::Fsr3FgInput in{};
+        in.hudless = fsr3_inputs.output_image(), in.with_hud = fg_with_hud.image, in.out = fg_out.image;
+        in.hudless_v = fsr3_inputs.output_view(), in.with_hud_v = fg_with_hud.view, in.out_v = fg_out.view;
+        in.fmt = kColor;
+        in.w = efb.width, in.h = efb.height;
+        in.depth = fsr3_depth_small.view, in.motion = fsr3_inputs.motion_view();
+        in.render_w = fsr3_last.render_w, in.render_h = fsr3_last.render_h;
+        in.jitter_x = fsr3_last.jitter_x, in.jitter_y = fsr3_last.jitter_y;
+        in.near_z = fsr3_last.near_z, in.far_z = fsr3_last.far_z, in.fov_y = fsr3_last.fov_y, in.dt_ms = fsr3_last.dt_ms;
+        in.reset = fsr3_last.reset;
+        in.frame_id = ++fg_frame;
+        in.slot = slot;
+        if (host::fsr3_fg_needs_images(in)) vkDeviceWaitIdle(gpu.device);
+        if (!host::fsr3_fg_record(cmd, in)) {
+            rt::log("render: FSR 3 frame generation is off: it failed");
+            fg_ready = 0;
+            begin_efb(cmd);
+            return;
+        }
+        barrier(cmd);
+        begin_efb(cmd);
+        fg_next = (fg_next + 1) % 3;
+        copy(cmd, s, c, &fg_made[fg_next], fg_out.view, false);
+        // Not after a reset: nothing to go from (the made frame is this one).
+        if (!in.reset) fg_picture = &fg_made[fg_next];
+    }
+
+    // Frames done with (Renderer::finished): kept while FSR 3 runs, for the next one's motion.
+    void finished(std::unique_ptr<gx::Frame> f) {
+        if (fsr3_div > 0.0f && fsr3_ready != 0) std::swap(f, motion_prev);
+        else if (motion_prev) gx::recycle_frame(std::move(motion_prev));
+        if (f) gx::recycle_frame(std::move(f));
+    }
+
     // ---- pictures between frames (interp.hpp; Mario Kart's)
 
     // The EFB as this frame starts (colour and depth), into start_color and start_depth.
@@ -2113,6 +2624,7 @@ struct Renderer::Impl {
         if (held_prev) gx::recycle_frame(std::move(held_prev));
         if (held) gx::recycle_frame(std::move(held));
         replay.clear();
+        fg_picture = nullptr;
         can_blend = start_kept = false;
         blender = {};
         why_not = -1;
@@ -2173,6 +2685,10 @@ struct Renderer::Impl {
     // clear is cleared. Null when this frame can't be blended; the caller then
     // shows the frame's own picture.
     const Image* render_between(float phase) {
+        // With FSR 3 the frame drawn again would be without it: its frame generation's made frame
+        // for the middle phases instead (the one between the frame before and the held one), and
+        // otherwise the held frame's own.
+        if (fsr3_div > 0.0f && fsr3_ready != 0) return held && phase >= 0.25f && phase < 0.75f ? fg_picture : nullptr;
         if (!held || !can_blend) return nullptr;
         between_next = (between_next + 1) % 3;
         return draw_picture(phase, between_xfb[between_next]);
@@ -2335,6 +2851,17 @@ struct Renderer::Impl {
         if (start_color.image) start_color.destroy(gpu), start_depth.destroy(gpu);
         for (Image& x : between_xfb)
             if (x.image) x.destroy(gpu);
+        for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2], &fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
+            if (x->image) x->destroy(gpu);
+        host::fsr3_fg_shutdown();
+        host::fsr3_upscale_shutdown();
+        fsr3_inputs.destroy();
+        for (VkPipeline p : motion_pipelines)
+            if (p) vkDestroyPipeline(gpu.device, p, nullptr);
+        if (motion_layout) vkDestroyPipelineLayout(gpu.device, motion_layout, nullptr);
+        for (VkShaderModule m : {motion_vs, motion_fs})
+            if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
+        if (motion_prev) gx::recycle_frame(std::move(motion_prev));
         for (Slot* each : {&slots[0], &slots[1], &slots[2], &between[0], &between[1]}) {
             Slot& s = *each;
             for (Spare& g : s.garbage) g.image.destroy(gpu);
@@ -2342,6 +2869,7 @@ struct Renderer::Impl {
             s.indices.destroy(gpu);
             s.states.destroy(gpu);
             s.staging.destroy(gpu);
+            s.motion_states.destroy(gpu);
             vkDestroyDescriptorPool(gpu.device, s.descriptors, nullptr);
             for (VkDescriptorPool more : s.more_descriptors) vkDestroyDescriptorPool(gpu.device, more, nullptr);
             vkDestroyFence(gpu.device, s.fence, nullptr);
@@ -2383,6 +2911,15 @@ void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
 void Renderer::set_lod_bias(float bias) { impl_->set_lod_bias(bias); }
 void Renderer::set_true_color(bool on) { impl_->true_color = on; }
 void Renderer::set_msaa(unsigned samples) { impl_->wanted_samples = impl_->supported_samples(samples); }
+void Renderer::set_fsr3(Fsr3 mode, bool frame_generation, float sharpness) {
+    Impl& m = *impl_;
+    const float div = fsr3_allowed(mode, m.scale) ? fsr3_ratio(mode) : 0.0f;
+    if (div != m.fsr3_div) m.fsr3_reset = true, m.fg_picture = nullptr;
+    m.fsr3_div = div;
+    m.fsr3_fg_wanted = frame_generation;
+    m.fsr3_sharpness = std::clamp(sharpness, 0.0f, 1.0f);
+}
+void Renderer::finished(std::unique_ptr<gx::Frame> frame) { impl_->finished(std::move(frame)); }
 unsigned Renderer::msaa() const { return impl_->wanted_samples; }
 unsigned Renderer::max_msaa() const { return impl_->max_samples; }
 void Renderer::save_now() {

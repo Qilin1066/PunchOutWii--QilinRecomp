@@ -12,7 +12,7 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 - **Ultrawide:** the game's own 16:9 and beyond it, 21:9, 32:9 or anything up to 4:1, or the screen's own; fights show more of the ring at the sides, with the HUD at the edges, in the middle or stretched, and moved in from the screen's edges by up to a quarter each way if you like.
 - **Higher resolution:** the game drawn at 1x to 8x the Wii's 640x528, or at whatever fills the screen line for line.
-- **Anti-aliasing and upscaling:** multisample anti-aliasing (MSAA, 2x, 4x or 8x: polygons' and alpha-tested cut-outs' edges smoothed), SMAA, and AMD FSR 1 upscaling with adjustable sharpening.
+- **Anti-aliasing and upscaling:** multisample anti-aliasing (MSAA, 2x, 4x or 8x: polygons' and alpha-tested cut-outs' edges smoothed), SMAA, AMD FSR 1 upscaling with adjustable sharpening, and AMD FSR 3 (temporal anti-aliasing and upscaling of the 3D scene, and its frame generation for the pictures between frames) at internal resolutions of 2x and up.
 - **Sharper textures and colour:** anisotropic filtering up to 16x, and 24-bit colour in place of the console's 18-bit dither.
 - **Texture packs:** replacement textures as PNG files at any size, with a dump of the game's own to start from and a reload while the game runs.
 - **Picture size and look:** whole multiples for the sharpest picture, fit or fill, and an optional CRT look with raster lines and phosphor stripes.
@@ -241,6 +241,7 @@ Compares cue-to-attack intervals and dodge windows between matched Dolphin and r
 | `tools/analysis/` | Library identification, hardware access, replacement checks, profiling and FIFO-log tools |
 | `tools/player-kit/` | The Windows, Linux and macOS downloads, the iOS kit the Mac download carries (`ios.cmake`, `ios/`, `docs/platforms.md`), and the experimental Android kit (`android.cmake`, `android/`, `android-builder/`): packaging, checks, README templates; `launcher/` is the players' launcher |
 | `tools/pi/`, `tools/tests/` | The Pi 4 cross toolchain file; launcher and timing-tool tests |
+| `third_party/fsr3/` | AMD FidelityFX SDK v2.4.0's licence (MIT), for FSR 3's passes compiled into `host/src/fsr3/` |
 | `third_party/rhf/` | The Rhythm Heaven Fever decomp's symbols and splits (CC0), for the libraries both games share |
 | `docs/` | Roadmap and design targets, prior art, naming, analysis and status notes |
 
@@ -250,7 +251,7 @@ Releases are tagged `vX.Y.Z` on GitHub, and every release is recorded in [`CHANG
 
 ## Licence
 
-All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. `third_party/rhf/` keeps its own licence, CC0 1.0 (`third_party/rhf/LICENSE`). The dependencies CMake fetches keep theirs: SDL3 (zlib), the Vulkan headers (Apache-2.0 or MIT), volk (MIT), Dear ImGui (MIT), SMAA (MIT) and AMD FidelityFX FSR 1 (MIT); each download carries them under `LICENSES/`, with its compiler's (llvm-mingw, zig) and, on macOS, MoltenVK's.
+All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. `third_party/rhf/` keeps its own licence, CC0 1.0 (`third_party/rhf/LICENSE`), and AMD FSR 3's passes in `host/src/fsr3/` theirs, MIT (`third_party/fsr3/LICENSE.txt`). The dependencies CMake fetches keep theirs: SDL3 (zlib), the Vulkan headers (Apache-2.0 or MIT), volk (MIT), Dear ImGui (MIT), SMAA (MIT) and AMD FidelityFX FSR 1 (MIT); each download carries them under `LICENSES/`, with its compiler's (llvm-mingw, zig) and, on macOS, MoltenVK's.
 
 Punch-Out!! itself, its code and data, belong to Nintendo and are not covered by anything here: you need your own copy, and nothing built from it may be shared.
 

@@ -774,7 +774,7 @@ void Menu::display_page() {
     ImGui::TextDisabled(!display_.fsr_available()                    ? "(this graphics device has no compute shaders)"
                         : s_.scaling == host::Scaling::integer ? "(not at whole multiples)"
                                                                : "(where the picture is shown larger than it's drawn)");
-    if (s_.fsr) {
+    if (s_.fsr || s_.fsr3 != Fsr3::off) {  // FSR 1's and FSR 3's
         int sharp = int(s_.sharpness);
         if (ImGui::SliderInt("FSR sharpness", &sharp, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.sharpness = unsigned(sharp);
     }
@@ -876,6 +876,34 @@ void Menu::display_page() {
         }
         if (s_.msaa > 1 && !(counts & s_.msaa)) ImGui::TextDisabled("This GPU hasn't %ux: the most below it is used.", s_.msaa);
         else ImGui::TextDisabled("Smooths polygons' and cut-outs' (leaves, grass) edges; costs GPU time and memory, more at a high resolution.");
+    }
+    {  // AMD FSR 3, in MSAA's place: each mode only where the internal resolution running allows it (fsr3_allowed)
+        static const char* const kModes[] = {"Off", "Native", "Quality (1.5x smaller)", "Balanced (1.7x smaller)", "Performance (2x smaller)"};
+        const unsigned at = running_scale_;
+        ImGui::BeginDisabled(s_.fsr3 == Fsr3::off && !fsr3_allowed(Fsr3::native, at));
+        if (ImGui::BeginCombo("AMD FSR 3", kModes[int(s_.fsr3)])) {
+            for (int m = 0; m < 5; ++m) {
+                const Fsr3 f = Fsr3(m);
+                const bool can = f == Fsr3::off || fsr3_allowed(f, at);
+                if (ImGui::Selectable(kModes[m], s_.fsr3 == f, can ? 0 : ImGuiSelectableFlags_Disabled)) s_.fsr3 = f;
+                if (!can) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("(raise internal resolution to %ux for FSR 3)", fsr3_least_scale(f));
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (s_.fsr3 == Fsr3::off && !fsr3_allowed(Fsr3::native, at))
+            ImGui::TextDisabled("Raise internal resolution to %ux for FSR 3.", fsr3_least_scale(Fsr3::native));
+        else if (s_.fsr3 != Fsr3::off && !fsr3_allowed(s_.fsr3, at))
+            ImGui::TextDisabled("Raise internal resolution to %ux for FSR 3 (it's %ux): MSAA is used until then.", fsr3_least_scale(s_.fsr3), at);
+        else
+            ImGui::TextDisabled("The 3D scene smoothed over frames, the HUD drawn after it; in MSAA's place. Quality and below draw it smaller.");
+        if (s_.fsr3 != Fsr3::off) {
+            ImGui::Checkbox("FSR 3 frame generation", &s_.fsr3_frame_generation);
+            ImGui::TextDisabled("With a frame rate above 60: FSR 3's frames made between the game's are the pictures between.");
+        }
     }
     float lod = float(s_.lod_bias) / 4.0f;
     if (ImGui::SliderFloat("Texture LOD bias", &lod, -2.0f, 2.0f, s_.lod_bias == 0 ? "0 (the game's)" : "%+.2f", ImGuiSliderFlags_AlwaysClamp))

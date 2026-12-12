@@ -49,6 +49,9 @@ struct Gpu {
     // in (no pipeline to build when the game uses a new one). dynamic_logic:
     // the logic op too (with VK_EXT_extended_dynamic_state2's). QILIN_NO_DYNAMIC_BLEND=1: off.
     bool dynamic_blend = false, dynamic_logic = false;
+    // Storage images read and written without a format in the shader, and the extended storage
+    // formats (AMD FSR 3's passes: host/src/fsr3): both turned on where the device has them.
+    bool storage_without_format = false;
     // Anisotropic texture filtering: the most the device allows, or 1 without it.
     float max_anisotropy = 1.0f;
     // Every device here that could draw (the settings menu offers them).

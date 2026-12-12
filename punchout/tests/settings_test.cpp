@@ -29,7 +29,7 @@ void check(bool ok, const char* what) {
 bool same(const punchout::Settings& a, const punchout::Settings& b) {
     if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
         a.scaling != b.scaling || a.smooth != b.smooth || a.smaa != b.smaa || a.fsr != b.fsr || a.sharpness != b.sharpness || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
-        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.lod_bias != b.lod_bias || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
+        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.fsr3 != b.fsr3 || a.fsr3_frame_generation != b.fsr3_frame_generation || a.lod_bias != b.lod_bias || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
@@ -177,6 +177,19 @@ int main() {
                   error_of("[display]\nmsaa = 16\n").find("msaa is off, 2, 4 or 8") != std::string::npos &&
                   error_of("[display]\nmsaa = lots\n").find("msaa is off, 2, 4 or 8") != std::string::npos,
               "msaa that isn't off or a power of two up to 8");
+        check(punchout::Settings{}.fsr3 == punchout::Fsr3::off && !punchout::Settings{}.fsr3_frame_generation &&
+                  punchout::settings_text(punchout::Settings{}).find("\nfsr3 = off\nfsr3_frame_generation = false\n") != std::string::npos,
+              "FSR 3: off by default, and written so");
+        check(punchout::parse_settings("[display]\nfsr3 = quality\nfsr3_frame_generation = true\n", s, e) && s.fsr3 == punchout::Fsr3::quality &&
+                  s.fsr3_frame_generation && punchout::settings_text(s).find("\nfsr3 = quality\nfsr3_frame_generation = true\n") != std::string::npos &&
+                  error_of("[display]\nfsr3 = ultra\n").find("fsr3 is off, native") != std::string::npos,
+              "fsr3: its modes, written back as read");
+        check(!punchout::fsr3_allowed(punchout::Fsr3::native, 1) && punchout::fsr3_allowed(punchout::Fsr3::native, 2) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::quality, 2) && punchout::fsr3_allowed(punchout::Fsr3::quality, 3) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::balanced, 3) && punchout::fsr3_allowed(punchout::Fsr3::balanced, 4) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::performance, 3) && punchout::fsr3_allowed(punchout::Fsr3::performance, 4) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::off, 8),
+              "FSR 3 is offered where it's given at least twice the console's resolution");
         punchout::Settings o, l, t;
         std::string eo;
         check(punchout::parse_settings("[display]\npreset = original\n", o, eo) && !o.true_color &&
@@ -187,7 +200,7 @@ int main() {
     {
         punchout::Settings s = d;
         s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = qilin::host::Scaling::integer;
-        s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8, s.msaa = 8;
+        s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8, s.msaa = 8, s.fsr3 = punchout::Fsr3::balanced, s.fsr3_frame_generation = true;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.second_player = 1, s.speaker = false, s.language = 3, s.widescreen = false, s.sound = 0;
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;

@@ -60,6 +60,13 @@ public:
     // (the GPU idle, the EFB's picture carried over).
     void set_msaa(unsigned samples);
     unsigned msaa() const;      // what set_msaa asked for, after the device's limit
+    // AMD FSR 3 (docs/enhancements.md, C), in multisampling's place: `mode` where the internal
+    // resolution allows it (fsr3_allowed; otherwise off, and multisampling as set), its frame
+    // generation for the pictures between frames, and its sharpening, 0 to 1. From the next frame.
+    void set_fsr3(Fsr3 mode, bool frame_generation, float sharpness);
+    // A frame render() drew, done with: kept while FSR 3 runs (the next frame's motion pairs its
+    // matrices with this one's), else given back to the recorder.
+    void finished(std::unique_ptr<gx::Frame> frame);
     unsigned max_msaa() const;  // the device's most (1: none)
     // Write the pipeline cache and the keys met since the last save, now (the
     // program is about to end without its destructors).

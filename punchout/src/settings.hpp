@@ -56,6 +56,21 @@ enum class HudPlacement : uint8_t { original, custom };
 // display's refresh rate, or as many as the computer draws. Above the game's
 // own they are pictures drawn between its frames (interp.hpp).
 enum class FrameRate : uint8_t { original, display, unlimited };
+// AMD FSR 3 (docs/enhancements.md, C): the 3D scene smoothed over frames at the internal
+// resolution (native), or drawn 1.5, 1.7 or 2 times smaller and made whole (quality, balanced,
+// performance).
+enum class Fsr3 : uint8_t { off, native, quality, balanced, performance };
+// How many times smaller FSR 3 draws the scene (1: off and native).
+inline float fsr3_ratio(Fsr3 f) {
+    return f == Fsr3::quality ? 1.5f : f == Fsr3::balanced ? 1.7f : f == Fsr3::performance ? 2.0f : 1.0f;
+}
+// The least internal_scale a mode is offered at: what FSR 3 is given (the internal resolution
+// over its ratio) at least twice the console's 640x528 (2x native, 3x quality, 4x balanced and
+// performance). Below it the mode is off, and msaa is the anti-aliasing as ever.
+inline unsigned fsr3_least_scale(Fsr3 f) {
+    return f == Fsr3::off ? 0u : f == Fsr3::native ? 2u : f == Fsr3::quality ? 3u : 4u;
+}
+inline bool fsr3_allowed(Fsr3 f, unsigned scale) { return f != Fsr3::off && scale >= fsr3_least_scale(f); }
 
 struct Settings {
     // [display]
@@ -81,6 +96,8 @@ struct Settings {
     unsigned scale = 1;               // internal_scale: the EFB at 1-8x the console's 640x528; 0: auto (main.cpp)
     unsigned anisotropy = 1;          // texture filtering: 1 (the console's), 2, 4, 8 or 16
     unsigned msaa = 1;                // multisampling, samples a pixel: 1 (off, the console's), 2, 4 or 8
+    Fsr3 fsr3 = Fsr3::off;            // AMD FSR 3 in place of msaa, where the internal resolution allows (fsr3_allowed)
+    bool fsr3_frame_generation = false;  // with FSR 3 and frame_rate above 60: its made frames are the pictures between
     int lod_bias = 0;                 // texture_lod_bias in quarters (-8 to 8: -2 to +2), added to each mipmapped texture's own
     bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (the "original" preset)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency

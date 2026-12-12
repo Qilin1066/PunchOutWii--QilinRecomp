@@ -82,9 +82,14 @@ POST_SHADERS = [
     ("fsr.comp", "kFsrEasu", ["-DEASU"]),
     ("fsr.comp", "kFsrRcas", ["-DRCAS"]),
 ]
+# FSR 3's motion vectors: the scene's draws again (renderer.cpp, draw_motion).
+FSR3_SHADERS = [
+    ("motion.vert", "kFsr3MotionVert", []),
+]
 # (sources, generated file, shaders)
 GROUPS = [
     (ROOT / "punchout/shaders", ROOT / "punchout/src/shaders.inc", SHADERS),
+    (ROOT / "punchout/shaders/fsr3", ROOT / "punchout/src/fsr3_shaders.inc", FSR3_SHADERS),
     (ROOT / "host/shaders", ROOT / "host/src/shaders.inc", HOST_SHADERS),
     (ROOT / "host/shaders/post", ROOT / "host/src/post_shaders.inc", POST_SHADERS),
 ]

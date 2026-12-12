@@ -695,6 +695,7 @@ int main(int argc, char** argv) {
         }
         if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
         renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy, settings.msaa);
+        renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
         saving = renderer.get();
         punchout::g_before_exit = [] { saving->save_now(); };
@@ -975,6 +976,7 @@ int main(int argc, char** argv) {
         if (renderer) renderer->set_lod_bias(float(settings.lod_bias) / 4.0f);
         if (renderer) renderer->set_true_color(settings.true_color);
         if (renderer) renderer->set_msaa(settings.msaa);  // (applied at the next frame's start, when changed)
+        if (renderer) renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         apply_texture_packs();
         if (display) {  // the picture's shape and the HUD's place, as they are now (auto: the window's own)
             int ww = 0, wh = 0;
@@ -1134,7 +1136,7 @@ int main(int argc, char** argv) {
                             }
                         }
                 }
-                punchout::gx::recycle_frame(std::move(f));
+                renderer->finished(std::move(f));  // (kept for FSR 3's motion, else back to the recorder)
             }
             else break;
         if (replay_ended.load(std::memory_order_acquire)) {  // the frames drawn before the end, then out

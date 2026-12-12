@@ -119,6 +119,17 @@ const char* scaling_name(host::Scaling s) {
     return "fit";
 }
 
+const char* fsr3_name(Fsr3 f) {
+    switch (f) {
+        case Fsr3::native: return "native";
+        case Fsr3::quality: return "quality";
+        case Fsr3::balanced: return "balanced";
+        case Fsr3::performance: return "performance";
+        case Fsr3::off: break;
+    }
+    return "off";
+}
+
 }  // namespace
 
 const char* control_name(Control c) { return kControlNames[c]; }
@@ -374,6 +385,15 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                     if (!whole || (m & (m - 1))) return fail("msaa is off, 2, 4 or 8");
                 }
                 s.msaa = m;
+            } else if (name == "fsr3") {
+                if (v == "off") s.fsr3 = Fsr3::off;
+                else if (v == "native") s.fsr3 = Fsr3::native;
+                else if (v == "quality") s.fsr3 = Fsr3::quality;
+                else if (v == "balanced") s.fsr3 = Fsr3::balanced;
+                else if (v == "performance") s.fsr3 = Fsr3::performance;
+                else return fail("fsr3 is off, native, quality, balanced or performance");
+            } else if (name == "fsr3_frame_generation") {
+                if (!boolean(s.fsr3_frame_generation)) return false;
             } else if (name == "texture_lod_bias") {
                 // A decimal in quarters, -2 to +2: "-0.5", "1", "0.25" (as Billy Hatcher's).
                 std::istringstream input(v);
@@ -409,7 +429,7 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
                 if (!boolean(s.texture_load)) return false;
             } else {
                 return fail("[display] has no '" + name +
-                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa texture_lod_bias true_color vsync low_latency frame_rate gpu "
+                            "' (preset fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency frame_rate gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
             }
             return true;
@@ -575,6 +595,13 @@ std::string settings_text(const Settings& s) {
         "# Multisample anti-aliasing: off (the console's), 2, 4 or 8 samples a pixel, at most what the GPU has.\n"
         "# It smooths polygons' edges, for GPU time and memory (more at a high internal_scale).\n"
         "msaa = " + (s.msaa > 1 ? std::to_string(s.msaa) : std::string("off")) + "\n"
+        "# AMD FSR 3 in its place: off; native (the 3D scene smoothed over frames); or quality, balanced or\n"
+        "# performance (the scene drawn 1.5, 1.7 or 2 times smaller and made whole). Only where internal_scale\n"
+        "# is at least 2 (native), 3 (quality) or 4 (balanced, performance); below that msaa is used.\n"
+        "# fsr3_frame_generation: with frame_rate display or unlimited, FSR 3's frames made halfway between\n"
+        "# the game's are the pictures between them.\n"
+        "fsr3 = " + fsr3_name(s.fsr3) + "\n"
+        "fsr3_frame_generation = " + b(s.fsr3_frame_generation) + "\n"
         "# Texture LOD bias, added to each mipmapped texture's own: -2 to 2 in quarters (0, the game's; below 0,\n"
         "# sharper in the distance and maybe shimmering; above, blurrier).\n"
         "texture_lod_bias = " + lod_text(s.lod_bias) + "\n"

@@ -9,11 +9,12 @@
 #   SDL3/, Dear ImGui/, Vulkan-Headers/, volk/
 #                              what the launcher and the game's runtime are built with
 #   SMAA/, FidelityFX-FSR/     compiled in: SMAA's tables and shaders, FSR 1's shaders and constants
+#   FidelityFX-FSR3/           compiled in: FSR 3's passes (third_party/fsr3, AMD FidelityFX SDK v2.4.0)
 project_licenses() {
     lic=$1
     to_text() { if [ "${crlf:-0}" = 1 ]; then sed 's/$/\r/' "$1"; else cat "$1"; fi; }
     mkdir -p "$lic/$PACKAGE" "$lic/rhf-decomp" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" \
-             "$lic/SMAA" "$lic/FidelityFX-FSR"
+             "$lic/SMAA" "$lic/FidelityFX-FSR" "$lic/FidelityFX-FSR3"
     to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
     to_text "$root/third_party/rhf/LICENSE" > "$lic/rhf-decomp/LICENSE.txt"  # CC0 1.0
     {
@@ -33,8 +34,9 @@ project_licenses() {
     cp "$build/_deps/volk-src/LICENSE.md" "$lic/volk/"
     cp "$build/_deps/qilin_post/smaa/LICENSE.txt" "$lic/SMAA/"
     cp "$build/_deps/qilin_post/fsr1/license.txt" "$lic/FidelityFX-FSR/"
+    to_text "$root/third_party/fsr3/LICENSE.txt" > "$lic/FidelityFX-FSR3/LICENSE.txt"  # MIT
     for f in "$lic/$PACKAGE/LICENSE.txt" "$lic/rhf-decomp/LICENSE.txt" "$lic/SDL3/LICENSE.txt" "$lic/Dear ImGui/LICENSE.txt" "$lic/volk/LICENSE.md" \
-             "$lic/SMAA/LICENSE.txt" "$lic/FidelityFX-FSR/license.txt"; do
+             "$lic/SMAA/LICENSE.txt" "$lic/FidelityFX-FSR/license.txt" "$lic/FidelityFX-FSR3/LICENSE.txt"; do
         [ -s "$f" ] || { echo "no licence text: $f" >&2; exit 1; }
     done
 }
