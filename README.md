@@ -30,6 +30,8 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 - **Settings menu:** in the game (F1 or Esc), pausing it, for every option above.
 - **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, iPad or iPhone through the Mac download, and experimental Android (ARM64) through a personal app built on your PC.
 
+In F1, tick **Original** to compare the original picture with your current display settings. Untick it to restore your settings.
+
 ## Status
 
 The game runs, with sound, from boot through the menus into fights at 60 frames a second. The front end, Exhibition and practice fights are played and tested (`docs/runtime.md`, "Where the game stands").
@@ -101,7 +103,7 @@ git clone https://github.com/Qilin1066/PunchOutWii--QilinRecomp && cd PunchOutWi
 ./punchout.sh --disc "<extracted disc>"
 ```
 
-The first build takes about an hour. Use the `low-end` or `original` preset (both draw the console's own 640x528 picture), keep vsync on, and play full screen (F11). `tools/check/arm64_build.sh` cross-builds everything, the lifted code included, for its Cortex-A72.
+The first build takes about an hour. Set the internal resolution to 1?, keep vsync on, and play full screen (F11). `tools/check/arm64_build.sh` cross-builds everything, the lifted code included, for its Cortex-A72.
 
 ### By hand
 
@@ -139,7 +141,7 @@ A gamepad (Xbox names; every one connected works) or the keyboard stands in for 
 F1 or Esc (on a controller, Back and Start together) opens the settings menu over the paused game; closing it saves. Close and Quit are at the top of every page.
 
 - **Controls:** each Wii Remote button's inputs (press *Add*, then the key, button or click); remembered controller assignments per player; stick and trigger thresholds, pointer dead zone, rumble strength, volume and background muting, the sound device (from the next start); the Wii Remote speaker's sounds; a second player for Head-to-Head (a second controller, or the first controller with player one on the keyboard).
-- **Display:** full screen (also F11 or Alt+Enter) and which display; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; the preset (original, low-end, desktop), internal resolution (auto or 1-8x), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x), true colour (off is the console's 18-bit colour with its dither); the graphics device; texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report.
+- **Display:** full screen (also F11 or Alt+Enter) and which display; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; internal resolution (auto or 1-8x), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x); the graphics device; texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report. 24-bit colour is enabled by default.
 - **Game:** the Wii settings the game reads: language (English, German, French, Spanish, Italian), widescreen or 4:3, mono or stereo. Previous saves lists up to five earlier copies of each changed save file; *Restore and restart* backs up the current version first ([recovery and controller details](docs/reliability-and-recovery.md)).
 
 The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.

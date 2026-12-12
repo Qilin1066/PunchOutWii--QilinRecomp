@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -74,7 +75,7 @@ inline bool fsr3_allowed(Fsr3 f, unsigned scale) { return f != Fsr3::off && scal
 
 struct Settings {
     // [display]
-    std::string preset = "original";  // original, low-end, desktop
+    std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool fullscreen = false;          // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     std::string monitor;              // the display's name (empty: the main one)
     // The picture's shape, width:height (from 4:3 to 4:1): wider than the console's
@@ -99,7 +100,7 @@ struct Settings {
     Fsr3 fsr3 = Fsr3::off;            // AMD FSR 3 in place of msaa, where the internal resolution allows (fsr3_allowed)
     bool fsr3_frame_generation = false;  // with FSR 3 and frame_rate above 60: its made frames are the pictures between
     int lod_bias = 0;                 // texture_lod_bias in quarters (-8 to 8: -2 to +2), added to each mipmapped texture's own
-    bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (the "original" preset)
+    bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (Original comparison)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
     FrameRate frame_rate = FrameRate::original;  // above 60: pictures between the game's frames (off by default)
@@ -130,8 +131,7 @@ struct Settings {
 };
 
 Settings default_settings();
-// Sets a preset's enhancements (and its name); false for an unknown one.
-bool apply_preset(Settings& s, const std::string& name);
+void set_original_display(Settings& s, bool original);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
 // The console's own picture shape: 16:9 with [console] widescreen, else 4:3.
