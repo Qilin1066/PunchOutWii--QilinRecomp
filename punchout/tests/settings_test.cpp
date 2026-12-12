@@ -27,7 +27,7 @@ void check(bool ok, const char* what) {
 }
 
 bool same(const punchout::Settings& a, const punchout::Settings& b) {
-    if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
+    if (a.scale != b.scale || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
         a.scaling != b.scaling || a.smooth != b.smooth || a.smaa != b.smaa || a.fsr != b.fsr || a.sharpness != b.sharpness || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
         a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.fsr3 != b.fsr3 || a.fsr3_frame_generation != b.fsr3_frame_generation || a.lod_bias != b.lod_bias || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
@@ -58,6 +58,17 @@ std::string error_of(const std::string& text, bool legacy = false) {
 }  // namespace
 
 int main() {
+    {
+        punchout::Settings display;
+        display.scale = 3;
+        display.anisotropy = 8;
+        const std::string saved = punchout::settings_text(display);
+        punchout::set_original_display(display, true);
+        check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(punchout::settings_text(display) == saved, "Original does not change the saved picture settings");
+        punchout::set_original_display(display, false);
+        check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+    }
     test_cross_game_settings();
     using punchout::Binding;
     namespace host = qilin::host;
@@ -157,7 +168,7 @@ int main() {
         punchout::Settings s;
         std::string e;
         const bool ok = punchout::parse_settings("[display]\npreset = desktop\nanisotropy = 4\n", s, e);
-        check(ok && s.scale == 0 && s.anisotropy == 4 && s.preset == "desktop", "a preset, then a key that overrides it");
+        check(ok && s.scale == 0 && s.anisotropy == 4, "a preset, then a key that overrides it");
         check(!punchout::parse_settings("[display]\npreset = huge\n", s, e) && e.find("presets are") != std::string::npos,
               "an unknown preset");
         check(error_of("[display]\nanisotropy = 3\n").find("1, 2, 4, 8 or 16") != std::string::npos, "anisotropy is a power of two");
@@ -199,7 +210,7 @@ int main() {
     }
     {
         punchout::Settings s = d;
-        s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = qilin::host::Scaling::integer;
+        s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = qilin::host::Scaling::integer;
         s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8, s.msaa = 8, s.fsr3 = punchout::Fsr3::balanced, s.fsr3_frame_generation = true;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.second_player = 1, s.speaker = false, s.language = 3, s.widescreen = false, s.sound = 0;
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
