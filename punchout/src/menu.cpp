@@ -1,6 +1,7 @@
 // The settings menu (menu.hpp). Runtime code: no std::format.
 #include "menu.hpp"
 
+#include <array>
 #include <cmath>
 
 #include <SDL3/SDL.h>
@@ -495,7 +496,8 @@ void Menu::draw_frame_times() {
             else
                 ImGui::Text("display %.0f Hz", hz);
         }
-        const std::vector<float> recent = t.recent(240);
+        std::array<float, 240> samples;
+        const auto recent = t.recent(samples);
         ImGui::PlotLines("##ft", recent.data(), int(recent.size()), 0, nullptr, 0.0f, 50.0f, ImVec2(240.0f, 48.0f));
     }
     for (const std::string& line : frame_details_) ImGui::TextUnformatted(line.c_str());
