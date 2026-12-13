@@ -1562,6 +1562,43 @@ void record_tlut_load(const Registers& r, uint32_t command) {
 
 
 
+// A career rematch can omit the scene pass that normally follows the last
+// half-size intensity copy. The scene is already in the EFB at that point.
+// Keep it under the HUD when the redraw is missing, while still making the
+// texture copy and honoring all clears in the normal two-pass sequence.
+static void keep_scene_without_redraw(Frame& f) {
+    if (f.copies.size() < 3) return;
+    const Copy& xfb = f.copies.back();
+    Copy& scene = f.copies[f.copies.size() - 2];
+    const Copy& depth = f.copies[f.copies.size() - 3];
+    if (!scene.half_scale || scene.format != 8 || scene.from_depth || scene.efb_alpha ||
+        !scene.clear || !scene.clear_color || scene.clear_depth ||
+        !depth.half_scale || depth.format != scene.format || depth.dest != scene.dest ||
+        !depth.clear || depth.clear_color || !depth.clear_depth ||
+        std::memcmp(scene.src, xfb.src, sizeof scene.src) != 0 ||
+        std::memcmp(depth.src, scene.src, sizeof scene.src) != 0) return;
+
+    const auto perspective = [&](const Draw& d) {
+        float w;
+        f.states.read(d.state, offsetof(State, projection) + 15 * sizeof(float), &w, sizeof w);
+        return w == 0.0f;
+    };
+    auto packet = f.packets.rbegin() + 1;  // the XFB copy is last
+    bool has_hud = false;
+    for (; packet->kind == Packet::kDraw; ++packet) {
+        if (perspective(f.draws[packet->index])) return;
+        has_hud = true;
+    }
+    if (!has_hud || packet->kind != Packet::kCopy) return;
+    for (++packet; packet->kind == Packet::kDraw; ++packet) {
+        const Draw& d = f.draws[packet->index];
+        if (d.depth_test && (d.pipeline.write_mask & 7) && perspective(d)) {
+            scene.clear_color = false;
+            return;
+        }
+    }
+}
+
 static void record_copy_timed(const Registers& r, uint32_t command) {
     Frame& f = *g_frame;
     Copy c{};
@@ -1619,6 +1656,7 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
     f.packets.push_back({Packet::kCopy, uint32_t(f.copies.size())});
     f.copies.push_back(c);
     if (c.to_xfb) {
+        keep_scene_without_redraw(f);
         f.captured = g_capture_next;
         g_capture_next = false;
         textures_end_frame(f);

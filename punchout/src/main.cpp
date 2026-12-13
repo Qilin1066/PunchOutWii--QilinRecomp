@@ -53,6 +53,7 @@
 #include "qilin/host/paths.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/options.hpp"
 #include "qilin/rt/report.hpp"
 #include "renderer.hpp"
 #include "texture.hpp"
@@ -131,8 +132,13 @@ std::vector<Press> scripted_input(const char* text) {
         const size_t end = std::min(all.find(',', at), all.size());
         const std::string item = all.substr(at, end - at);
         const size_t sep = item.find('@');
-        for (const auto& n : kNames)
-            if (sep != std::string::npos && item.substr(0, sep) == n.name) out.push_back({std::atof(item.c_str() + sep + 1), n.bit});
+        if (sep != std::string::npos) {
+            const auto seconds = qilin::rt::parse_finite_real(std::string_view(item).substr(sep + 1));
+            if (seconds && *seconds >= 0.0) {
+                for (const auto& n : kNames)
+                    if (std::string_view(item).substr(0, sep) == n.name) out.push_back({*seconds, n.bit});
+            }
+        }
         at = end + 1;
     }
     return out;
@@ -478,13 +484,21 @@ int main(int argc, char** argv) {
     // The main loop presents frames: ahead of shader compiles and cache saves.
     punchout::set_this_thread_priority(punchout::Priority::high);
     bool headless = false, offscreen = false;
+    const auto scale_override = rt::env_integer<int>("PUNCHOUT_SCALE");
     const char* folder = nullptr;
     // --bench-record <file.dff> [times]: time the recorder on a captured frame (gpu.hpp).
     const char* bench_dff = nullptr;
     unsigned bench_times = 200;
     if (argc >= 3 && std::strcmp(argv[1], "--bench-record") == 0) {
         bench_dff = argv[2];
-        if (argc >= 4) bench_times = unsigned(std::max(1, std::atoi(argv[3])));
+        if (argc >= 4) {
+            const auto times = rt::parse_integer<int>(argv[3]);
+            if (!times) {
+                std::fprintf(stderr, "--bench-record: invalid count: %s\n", argv[3]);
+                return 2;
+            }
+            bench_times = static_cast<unsigned>(std::max(1, *times));
+        }
         folder = argv[2];
         argc = 1;  // nothing else to read
     }
@@ -494,7 +508,14 @@ int main(int argc, char** argv) {
     unsigned render_loops = 1;
     if (argc >= 4 && std::strcmp(argv[1], "--render-dff") == 0) {
         render_dff = argv[2], render_out = argv[3];
-        if (argc >= 5) render_loops = unsigned(std::max(1, std::atoi(argv[4])));
+        if (argc >= 5) {
+            const auto loops = rt::parse_integer<int>(argv[4]);
+            if (!loops) {
+                std::fprintf(stderr, "--render-dff: invalid count: %s\n", argv[4]);
+                return 2;
+            }
+            render_loops = static_cast<unsigned>(std::max(1, *loops));
+        }
         folder = argv[2];
         argc = 1;
     }
@@ -589,7 +610,7 @@ int main(int argc, char** argv) {
         o.picture.smooth = false;
         qilin::host::Display display(o);
         unsigned scale = 1;
-        if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
+        if (scale_override) scale = static_cast<unsigned>(std::clamp(*scale_override, 1, 8));
         punchout::Renderer renderer(display.gpu(), scale, 1);
         renderer.set_true_color(std::getenv("PUNCHOUT_TRUE_COLOR") != nullptr);  // (the console's 18 bits unless asked)
         // Shown at its own size, a pixel for a pixel (4:3 for a 640x480 picture, in the middle of
@@ -600,12 +621,11 @@ int main(int argc, char** argv) {
         // picture from a captured frame, without the game).
         float wide_shape = 0;
         if (const char* a = std::getenv("PUNCHOUT_ASPECT")) {
-            unsigned aw = 0, ah = 0;
-            char hud[16] = "edges";
-            if (std::sscanf(a, "%u:%u,%15s", &aw, &ah, hud) < 2 || !aw || !ah) rt::fatal(nullptr, "PUNCHOUT_ASPECT: expected w:h[,hud], got %s", a);
-            const punchout::Hud place = std::strcmp(hud, "middle") == 0 ? punchout::Hud::middle
-                                        : std::strcmp(hud, "stretched") == 0 ? punchout::Hud::stretched : punchout::Hud::edges;
-            wide_shape = float(aw) / float(ah);
+            const auto aspect = rt::parse_diagnostic_aspect(a);
+            if (!aspect) rt::fatal(nullptr, "PUNCHOUT_ASPECT: expected w:h[,edges|middle|stretched], got %s", a);
+            const punchout::Hud place = aspect->hud == "middle" ? punchout::Hud::middle
+                                       : aspect->hud == "stretched" ? punchout::Hud::stretched : punchout::Hud::edges;
+            wide_shape = float(aspect->width) / float(aspect->height);
             punchout::enhance::set_aspect(wide_shape, 16.0f / 9.0f, place);
         }
         uint32_t shown_w = 0, shown_h = 0;
@@ -622,13 +642,8 @@ int main(int argc, char** argv) {
         if (!shown_w) rt::fatal(nullptr, "--render-dff: %s has no copy to the screen", render_dff);
         if (shown_w > 1280 || shown_h > 720) rt::fatal(nullptr, "--render-dff: a %ux%u picture doesn't fit the 1280x720 read back", shown_w, shown_h);
         const std::vector<uint8_t> px = display.read_back();
-        FILE* fp = rt::open_file(qilin::native_path(render_out), "wb");
-        if (!fp) rt::fatal(nullptr, "--render-dff: %s can't be written", render_out);
-        std::fprintf(fp, "P6\n%u %u\n255\n", shown_w, shown_h);
-        const uint32_t x0 = (1280 - shown_w) / 2, y0 = (720 - shown_h) / 2;
-        for (uint32_t y = 0; y < shown_h; ++y)
-            for (uint32_t x = 0; x < shown_w; ++x) std::fwrite(&px[(size_t(y0 + y) * 1280 + x0 + x) * 4], 1, 3, fp);
-        std::fclose(fp);
+        if (!rt::write_ppm(qilin::native_path(render_out), px, 1280, 720, shown_w, shown_h))
+            rt::fatal(nullptr, "--render-dff: %s can't be written", render_out);
         std::fflush(nullptr);
         std::_Exit(0);
     }
@@ -693,7 +708,7 @@ int main(int argc, char** argv) {
 #endif
             rt::log("internal resolution auto: %ux for a screen %d pixels high", scale, h);
         }
-        if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
+        if (scale_override) scale = static_cast<unsigned>(std::clamp(*scale_override, 1, 8));
         renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy, settings.msaa);
         renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
@@ -757,16 +772,15 @@ int main(int argc, char** argv) {
     };
     look_up_controls();
 
-    const char* dump = offscreen ? std::getenv("PUNCHOUT_DUMP") : nullptr;
+    const auto dump = offscreen ? rt::environment_path("PUNCHOUT_DUMP") : std::filesystem::path{};
     std::ofstream dump_index;
-    if (dump) {
+    if (!dump.empty()) {
         std::filesystem::create_directories(dump);
-        dump_index.open(std::filesystem::path(dump) / "frames.csv", std::ios::trunc);
+        dump_index.open(dump / "frames.csv", std::ios::trunc);
         if (!dump_index) rt::fatal(nullptr, "cannot write capture frame index");
         dump_index << "file,vi_retrace\n";
     }
-    const char* every_text = std::getenv("PUNCHOUT_DUMP_EVERY");
-    const uint64_t every = every_text ? std::max<uint64_t>(1, std::strtoull(every_text, nullptr, 10)) : 60;
+    const uint64_t every = std::max<uint64_t>(1, rt::env_integer<uint64_t>("PUNCHOUT_DUMP_EVERY").value_or(60));
     const std::vector<Press> presses = scripted_input(std::getenv("PUNCHOUT_INPUT"));
     // PUNCHOUT_INPUT2: a second player's controller and its presses (the second Wii Remote is there from the start).
     const bool scripted_player2 = std::getenv("PUNCHOUT_INPUT2") != nullptr;
@@ -792,6 +806,8 @@ int main(int argc, char** argv) {
                 if (std::sscanf(at + 1, "%lf%n", &pt.at, &used) != 1) rt::fatal(nullptr, "%s: expected seconds after @", variable);
                 at += 1 + used;
             }
+            if (!std::isfinite(pt.x) || !std::isfinite(pt.y) || !std::isfinite(pt.at) || pt.at < 0.0)
+                rt::fatal(nullptr, "%s: coordinates and times must be finite, with nonnegative times", variable);
             if (!points.empty() && pt.at < points.back().at) rt::fatal(nullptr, "%s: times must increase", variable);
             points.push_back(pt);
             if (*at == ';') ++at;
@@ -834,8 +850,7 @@ int main(int argc, char** argv) {
     // drew before is shown (and hashed), and the program exits (the same end every time).
     static std::atomic<bool> replay_ended{false};
     static const uint32_t replay_end = [] {
-        const char* e = std::getenv("PUNCHOUT_REPLAY_RETRACES");
-        return e ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : 0u;
+        return rt::env_integer<uint32_t>("PUNCHOUT_REPLAY_RETRACES").value_or(0);
     }();
     if (punchout::replay() || hashes)
         punchout::g_on_retrace = [scripted_controls](uint32_t retrace) {
@@ -863,12 +878,11 @@ int main(int argc, char** argv) {
     // clock for presents that nothing else paces. PUNCHOUT_PRESENT_HZ stands in for a display's
     // refresh where there is none (--offscreen), for tests; PUNCHOUT_DUMP_BURST: see the dump.
     const double present_hz_override = [] {
-        const char* t = std::getenv("PUNCHOUT_PRESENT_HZ");
-        return t ? std::clamp(std::atof(t), 1.0, 1000.0) : 0.0;
+        const auto hz = rt::env_finite_real("PUNCHOUT_PRESENT_HZ");
+        return hz ? std::clamp(*hz, 1.0, 1000.0) : 0.0;
     }();
     const uint32_t dump_burst = [] {
-        const char* t = std::getenv("PUNCHOUT_DUMP_BURST");
-        return t ? uint32_t(std::clamp(std::atoi(t), 1, 16)) : 1u;
+        return static_cast<uint32_t>(std::clamp(rt::env_integer<int>("PUNCHOUT_DUMP_BURST").value_or(1), 1, 16));
     }();
     const auto clock_ns = [] {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -1069,8 +1083,7 @@ int main(int argc, char** argv) {
         // PUNCHOUT_SPECIALIZE_FROM=<seconds of game time>: the ubershader until
         // then (for comparing the two on the same scene).
         static const double specialize_from = [] {
-            const char* t = std::getenv("PUNCHOUT_SPECIALIZE_FROM");
-            return t ? std::atof(t) : -1.0;
+            return rt::env_finite_real("PUNCHOUT_SPECIALIZE_FROM").value_or(-1.0);
         }();
         if (specialize_from >= 0) renderer->set_specialization(punchout::frame_count() / 60.0 >= specialize_from);
         // The frame rate (interp.hpp): the game's own, or pictures between its frames at the
@@ -1126,14 +1139,12 @@ int main(int argc, char** argv) {
                             renderer->set_shown(x);
                             display->present_image(x->image, x->view, x->width, x->height, aspect_for(c.dest), x->height / renderer_scale);
                             const std::vector<uint8_t> px = display->read_back();
-                            std::string name = std::getenv("PUNCHOUT_DFF");
+                            std::string name = qilin::utf8_path(rt::environment_path("PUNCHOUT_DFF"));
                             name = name.substr(0, name.rfind('@')) + ".ppm";
-                            if (FILE* fp = std::fopen(name.c_str(), "wb")) {
-                                std::fprintf(fp, "P6\n1280 720\n255\n");
-                                for (size_t k = 0; k + 3 < px.size(); k += 4) std::fwrite(&px[k], 1, 3, fp);
-                                std::fclose(fp);
+                            if (rt::write_ppm(qilin::native_path(name), px, 1280, 720, 1280, 720))
                                 rt::log("PUNCHOUT_DFF: our picture of the frame: %s", name.c_str());
-                            }
+                            else
+                                rt::log("PUNCHOUT_DFF: can't write %s", name.c_str());
                         }
                 }
                 renderer->finished(std::move(f));  // (kept for FSR 3's motion, else back to the recorder)
@@ -1227,20 +1238,18 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        if (dump && ++shown % every == 0) {
+        if (!dump.empty() && ++shown % every == 0) {
             const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
-                FILE* fp = std::fopen(name, "wb");
-                if (!fp) return;
-                std::fprintf(fp, "P6\n1280 720\n255\n");
-                for (size_t i = 0; i + 3 < px.size(); i += 4) std::fwrite(&px[i], 1, 3, fp);
-                std::fclose(fp);
-                dump_index << std::filesystem::path(name).filename().string() << ',' << sequence << '\n';
+                const auto path = dump / name;
+                if (!rt::write_ppm(path, px, 1280, 720, 1280, 720))
+                    rt::fatal(nullptr, "cannot write capture frame %s", qilin::utf8_path(path).c_str());
+                dump_index << name << ',' << sequence << '\n';
                 dump_index.flush();
                 if (!dump_index) rt::fatal(nullptr, "capture frame index write failed");
                 rt::log("dumped %s at %.1f s of game time (phase %.3f)", name, punchout::frame_count() / 60.0, phase);
             };
-            char name[512];
-            std::snprintf(name, sizeof name, "%s/frame%05llu.ppm", dump, static_cast<unsigned long long>(shown / every));
+            char name[80];
+            std::snprintf(name, sizeof name, "frame%05llu.ppm", static_cast<unsigned long long>(shown / every));
             write(name, display->read_back(), shown_phase);
             // PUNCHOUT_DUMP_BURST=n, with pictures between frames: the same two frames at phases 1/n
             // to n/n as well (whatever the clock says), for comparing a picture between with its
@@ -1260,7 +1269,7 @@ int main(int argc, char** argv) {
                     renderer->set_shown(x);
                     display->present_image(x->image, x->view, x->width, x->height, console_shape * kept->widening,
                                            vi_h ? vi_h : x->height / renderer_scale);
-                    std::snprintf(name, sizeof name, "%s/frame%05llu_%uof%u%s.ppm", dump, static_cast<unsigned long long>(shown / every), k,
+                    std::snprintf(name, sizeof name, "frame%05llu_%uof%u%s.ppm", static_cast<unsigned long long>(shown / every), k,
                                   dump_burst, blended || k == dump_burst ? "" : "_unblended");
                     write(name, display->read_back(), phase);
                 }

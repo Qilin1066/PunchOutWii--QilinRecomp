@@ -67,11 +67,12 @@ int main(int argc, char** argv) {
 
     // A read rounded up to the drive's 32 bytes past a file's end gets what follows it on the
     // disc: the gap after a.dat's five bytes (zeros), then b.dat, 4-byte aligned after it.
-    data = Bytes(3*12 + 12); data[0] = 1; put(data,8,3);
+    data = Bytes(4*12 + 24); data[0] = 1; put(data,8,4);
     put(data,16,0x10); put(data,20,5);                  // a.dat at 0x40, 5 bytes
     put(data,24,6); put(data,28,0x12); put(data,32,8);  // b.dat at 0x48, 8 bytes
-    std::memcpy(data.data()+36, "a.dat\0b.dat", 11);
-    check(data,true,"two packed files");
+    put(data,36,12); put(data,40,0x12);   // an empty entry sharing b.dat's offset
+    std::memcpy(data.data()+48, "a.dat\0b.dat\0empty.dat", 22);
+    check(data,true,"two packed files and an empty alias");
     fs::create_directories(folder/"files");
     { std::ofstream file(folder/"files"/"a.dat",std::ios::binary); file.write("AAAAA",5); }
     { std::ofstream file(folder/"files"/"b.dat",std::ios::binary); file.write("BBBBBBBB",8); }
@@ -112,5 +113,65 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL DVDClose of a file whose read has ended: the read not left as it ended\n");
         ++failures;
     }
+    cpu.r[3] = 1, cpu.r[4] = fi;
+    punchout::DVDFastOpen(cpu);
+    if (cpu.r[3] != 1 || qilin::rt::peek32(fi + 0x20) != 0) {
+        std::fprintf(stderr, "FAIL a newly opened file retained the last transfer count\n");
+        ++failures;
+    }
+    qilin::rt::poke32(fi + 0x20, 32);
+    cpu.r[3] = fi, cpu.r[4] = buffer, cpu.r[5] = 4, cpu.r[6] = 0, cpu.r[7] = 0, cpu.r[8] = 2;
+    punchout::DVDReadAsyncPrio(cpu);
+    punchout::DVDGetDriveStatus(cpu);
+    if (cpu.r[3] != 1 || qilin::rt::peek32(fi + 0x20) != 0) {
+        std::fprintf(stderr, "FAIL an async read awaiting its interrupt reported stale status or count\n");
+        ++failures;
+    }
+    for (auto& work : punchout::posted) work(cpu);
+    punchout::posted.clear();
+    punchout::DVDGetDriveStatus(cpu);
+    if (cpu.r[3] != 0 || qilin::rt::peek32(fi + 0x20) != 4) {
+        std::fprintf(stderr, "FAIL an async read's interrupt did not publish the final status and count\n");
+        ++failures;
+    }
+
+    // A missing-file report can be temporarily unwritable. A later read
+    // retries logging, and the first successful append marks it as reported.
+    fs::remove(folder/"files"/"b.dat");
+    const fs::path log = folder/"missing-files.log";
+    fs::create_directory(log);
+#if defined(_WIN32)
+    if (_putenv_s("PUNCHOUT_DEV_MISSING_FILES", log.string().c_str()) != 0) return 2;
+#else
+    if (setenv("PUNCHOUT_DEV_MISSING_FILES", log.c_str(), 1) != 0) return 2;
+#endif
+    const auto missing_read = [&] { return punchout::read_file(cpu, 0x12, buffer, 8, 0); };
+    const bool blocked_read = missing_read() == 8;
+    fs::remove(log);
+    const bool retry_read = missing_read() == 8;
+    const bool duplicate_read = missing_read() == 8;
+    std::ifstream report(log);
+    std::string line, extra;
+    if (!blocked_read || !retry_read || !duplicate_read || !std::getline(report, line) || line != "b.dat" || std::getline(report, extra)) {
+        std::fprintf(stderr, "FAIL missing-file report did not retry or was duplicated\n");
+        ++failures;
+    }
+    const fs::path original_folder = folder;
+#if defined(_WIN32)
+    folder /= "invalid|folder";
+#else
+    folder /= std::string(5000, 'x');
+#endif
+    std::error_code status_error;
+    (void)fs::status(folder/"files"/"b.dat", status_error);
+    if (status_error) {
+        bool failed = false;
+        try { (void)missing_read(); } catch (const std::runtime_error&) { failed = true; }
+        if (!failed) {
+            std::fprintf(stderr, "FAIL a filesystem error was treated as a missing disc file\n");
+            ++failures;
+        }
+    }
+    folder = original_folder;
     return failures ? 1 : 0;
 }

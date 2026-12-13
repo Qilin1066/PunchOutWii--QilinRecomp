@@ -1045,6 +1045,37 @@ struct Program {
     }
 };
 
+void test_cfg_ori_table_address() {
+    Program p;
+    for (uint32_t a = 0x80003100; a < 0x80003260; a += 4)
+        p.word(a, 0x60000000);  // space the pool setup far enough to use constant-register analysis
+    p.word(0x80003100, 0x3FE08000);  // lis r31,0x8000
+    p.word(0x80003104, 0x63FF5040);  // ori r31,r31,0x5040
+    p.word(0x80003260, 0x28030001);  // cmplwi r3,1
+    p.word(0x80003264, Program::bc(0x80003264, 12, 1, 0x80003284));  // bgt default
+    p.word(0x80003268, 0x5460103A);  // slwi r0,r3,2
+    p.word(0x8000326C, 0x63E40040);  // ori r4,r31,0x0040, a bit already set in the base
+    p.word(0x80003270, 0x7C04002E);  // lwzx r0,r4,r0
+    p.word(0x80003274, 0x7C0903A6);  // mtctr r0
+    p.word(0x80003278, 0x4E800420);  // bctr
+    p.word(0x8000327C, Program::li(3, 0));
+    p.word(0x80003280, 0x4E800020);
+    p.word(0x80003284, 0x4E800020);
+    p.word(0x80003288, Program::li(3, 1));
+    p.word(0x8000328C, 0x4E800020);
+    p.word(0x80005040, 0x8000327C);
+    p.word(0x80005044, 0x80003288);
+    const auto dol = Dol::parse(p.bytes);
+    CHECK(dol.has_value());
+    if (!dol) return;
+    Cfg cfg(*dol);
+    cfg.run();
+    const auto& fs = cfg.functions();
+    const auto f = fs.find(0x80003100);
+    CHECK(f != fs.end() && f->second.jtabs.size() == 1 && f->second.jtabs[0].proven &&
+          f->second.jtabs[0].table == 0x80005040);
+}
+
 void test_cfg() {
     const Program p;
     auto dol = Dol::parse(p.bytes);
@@ -1781,6 +1812,53 @@ void test_cfg_switches() {
             c.code.push_back(w);
         CHECK(proven_two(run_switch(c), 0x800032F0, 0x800032F8));
     }
+    // The GameCube SDK's shape (GXSetVtxDescv): the table's whole address in a
+    // register set before a loop that is entered by a jump to its condition
+    // at the foot, so nothing on the straight line above the switch defines it.
+    const std::vector<std::pair<uint32_t, uint32_t>> loop_foot = {
+        {0x80003260, 0x3C808000},                           // lis r4,0x8000 (the region's head)
+        {0x80003264, 0x38845040},                           // addi r4,r4,0x5040
+        {0x80003268, P::b(0x80003268, 0x8000328C)},         // b foot
+        {0x8000326C, 0x80A30000},                           // lwz r5,0(r3) (loop top)
+        {0x80003270, 0x28050001},                           // cmplwi r5,1
+        {0x80003274, P::bc(0x80003274, 12, 1, 0x80003288)}, // bgt next
+        {0x80003278, 0x54A5103A},                           // slwi r5,r5,2
+        {0x8000327C, 0x7CA4282E},                           // lwzx r5,r4,r5
+        {0x80003280, 0x7CA903A6},                           // mtctr r5
+        {0x80003284, bctr},
+        {0x80003288, 0x38630008},                           // addi r3,r3,8 (case 0, and next)
+        {0x8000328C, 0x80030000},                           // lwz r0,0(r3) (foot)
+        {0x80003290, 0x2C0000FF},                           // cmpwi r0,255
+        {0x80003294, P::bc(0x80003294, 4, 2, 0x8000326C)},  // bne loop top
+        {0x80003298, blr},
+        {0x8000329C, P::li(6, 1)},                          // case 1
+        {0x800032A0, P::b(0x800032A0, 0x80003288)}};
+    CHECK(proven_two(run_switch({loop_foot, {0x80003288, 0x8000329C}}), 0x80003288, 0x8000329C));
+    {
+        SwitchCase c{loop_foot, {0x80003288, 0x8000329C}};
+        c.code.push_back({0x8000329C, P::li(4, 0)});  // case 1 rewrites r4 inside the loop
+        const auto f = run_switch(c);
+        CHECK(f && f->jtabs.empty());
+    }
+    {
+        SwitchCase c{loop_foot, {0x80003288, 0x8000329C}};
+        c.code.push_back({0x8000329C, P::b(0x8000329C, 0x800031C0, true)});  // a call in the loop: r4 is volatile
+        const auto f = run_switch(c);
+        CHECK(f && f->jtabs.empty());
+    }
+    {
+        // ... which a callee-saved register survives; its low half added to
+        // another register's `lis` (DHCPProcessOptions: lis r3; addi r31,r3,lo).
+        SwitchCase c{loop_foot, {0x80003288, 0x8000329C}};
+        c.code.push_back({0x80003260, 0x3CC08000});                          // lis r6,0x8000
+        c.code.push_back({0x80003264, 0x3BE65040});                          // addi r31,r6,0x5040
+        c.code.push_back({0x8000327C, 0x7CBF282E});                          // lwzx r5,r31,r5
+        c.code.push_back({0x8000329C, P::b(0x8000329C, 0x800031C0, true)});  // bl
+        CHECK(proven_two(run_switch(c), 0x80003288, 0x8000329C));
+        c.code.push_back({0x80003268, P::li(31, 0)});  // no jump to the foot: falls into the loop with r31 rewritten
+        const auto f = run_switch(c);
+        CHECK(f && f->jtabs.empty());
+    }
     // A loop whose table base is set (lis r31) after an earlier, unrelated use
     // of r31: constant from the loop's head on.
     const std::vector<std::pair<uint32_t, uint32_t>> loop_base = {
@@ -2050,6 +2128,7 @@ int main(int argc, char** argv) {
     test_identify();
     test_decoder();
     test_cfg();
+    test_cfg_ori_table_address();
     test_cfg_loop_callback();
     test_cfg_switches();
     test_lift();
