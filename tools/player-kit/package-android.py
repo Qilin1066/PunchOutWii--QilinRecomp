@@ -9,11 +9,56 @@ the desktop launcher has it (game.txt, from games.sh's write_game_txt:
 licences (--licenses).
 """
 import argparse
+import hashlib
 from pathlib import Path
 import re
 import shutil
 import tempfile
 import zipfile
+
+
+ZIG_ARM64_SHA256 = "e7eef14c4b674845fa65bbd6ad0dbf82037f6cb4364db7973ed23579a5fc26c0"
+
+
+def package_device_builder(kit, build, compiler, ndk):
+    with compiler.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != ZIG_ARM64_SHA256:
+            raise ValueError("Use the unmodified Zig 0.17.1 Linux AArch64 executable.")
+    if "Pkg.Revision = 29.0.14206865" not in (ndk / "source.properties").read_text():
+        raise ValueError("The device builder requires the Android NDK r29 used for the game runtime.")
+    prebuilt, = (ndk / "toolchains/llvm/prebuilt").iterdir()
+    sysroot = prebuilt / "sysroot"
+    clang = prebuilt / "lib/clang/21"
+    triple = "aarch64-linux-android"
+    lib = sysroot / "usr/lib" / triple
+    builder = kit / "device-builder"
+    native = builder / "jniLibs/arm64-v8a"
+    native.mkdir(parents=True)
+    shutil.copy2(compiler, native / "libqilin_clang.so")
+    shutil.copy2(build / "qilin", native / "libqilin_lift.so")
+    assets = builder / "assets"
+    assets.mkdir()
+    shutil.copytree(kit / "LICENSES", assets / "licenses")
+    shutil.copy2(kit / "LICENSE.txt", assets / "licenses/Project.txt")
+    shutil.copy2(compiler.with_name("LICENSE"), assets / "licenses/Zig.txt")
+    shutil.copy2(ndk / "NOTICE.toolchain", assets / "licenses/NDK.txt")
+    with zipfile.ZipFile(assets / "device-kit.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for source, prefix in ((kit / "include", "include"),
+                               (clang / "include", "clang/include"),
+                               (sysroot / "usr/include", "sysroot/usr/include")):
+            for path in sorted(source.rglob("*")):
+                if path.is_file():
+                    archive.write(path, prefix + "/" + path.relative_to(source).as_posix())
+        archive.write(kit / "plan.tsv", "plan.tsv")
+        archive.write(kit / "lib/libpunchout_android_kit.a", "runtime.a")
+        archive.write(clang / "lib/linux/libclang_rt.builtins-aarch64-android.a", "builtins.a")
+        prefix = f"sysroot/usr/lib/{triple}"
+        archive.write(clang / "lib/linux/aarch64/libunwind.a", f"{prefix}/libunwind.a")
+        for name in ("libc++_static.a", "libc++abi.a"):
+            archive.write(lib / name, f"{prefix}/{name}")
+        for name in ("crtbegin_so.o", "crtend_so.o", "libandroid.so", "liblog.so",
+                     "libOpenSLES.so", "libdl.so", "libm.so", "libc.so"):
+            archive.write(lib / "33" / name, f"{prefix}/33/{name}")
 
 
 def main():
@@ -23,7 +68,11 @@ def main():
     p.add_argument("--game-txt", type=Path, required=True, help="game.txt, as write_game_txt wrote it")
     p.add_argument("--licenses", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--device-zig", type=Path, help="stage the on-device builder with this Zig executable")
+    p.add_argument("--ndk", type=Path, help="NDK r29 used to build the Android runtime")
     a = p.parse_args()
+    if (a.device_zig is None) != (a.ndk is None):
+        p.error("--device-zig and --ndk must be supplied together")
     root = Path(__file__).resolve().parents[2]
     version = re.search(r"project\(PunchOutWiiQilinRecomp VERSION ([0-9.]+)", (root / "CMakeLists.txt").read_text())[1]
     with tempfile.TemporaryDirectory() as temporary:
@@ -46,6 +95,8 @@ def main():
         shutil.copytree(a.licenses, kit / "LICENSES")
         shutil.copy2(root / "LICENSE", kit / "LICENSE.txt")
         (kit / "VERSION").write_text(version + "\n")
+        if a.device_zig:
+            package_device_builder(kit, a.build, a.device_zig, a.ndk)
         a.output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".qilin-package-", dir=a.output.parent) as archive_dir:
             archive = Path(archive_dir) / "package.zip"
