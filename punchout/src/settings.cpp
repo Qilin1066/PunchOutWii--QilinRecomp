@@ -751,16 +751,18 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::filesystem::path file = settings_file(folder), old = folder / "settings.ini";
     // A mistake in a file (an edit, a setting from another version) needn't stop the game: the
     // lines that read are kept, the others go back to their defaults, and the caller is told.
-    const auto keep_going = [&](const std::filesystem::path& from, const std::string& text, bool legacy, bool kept_aside) {
+    const auto keep_going = [&](const std::filesystem::path& from, const std::string& text, bool legacy, bool kept_aside, bool repaired = true) {
         std::vector<std::string> errors;
         Settings s = parse_settings_keeping_going(text, errors, legacy);
         const std::string name = qilin::utf8_path(from.filename());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", qilin::utf8_path(from).c_str(), e.c_str());
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", qilin::utf8_path(from).c_str(),
-                       kept_aside ? " (the file as it was is kept beside it; the rest is kept)" : "");
+                       kept_aside ? " (the original is kept beside it)" : "");
+        if (!repaired) qilin::rt::log("settings: could not repair %s on disk", qilin::utf8_path(from).c_str());
         if (problems) {
             problems->push_back(name + ": " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
                                 " didn't read and went back to the default" + (kept_aside ? " (the old file is " + name + ".bad)" : "") + ":");
+            if (!repaired) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
         }
@@ -777,11 +779,10 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         // The file as it was is kept beside it as punchout.ini.bad, and a clean one written.
         std::filesystem::path bad = file;
         bad += ".bad";
-        std::error_code ec;
-        std::filesystem::copy_file(file, bad, std::filesystem::copy_options::overwrite_existing, ec);
+        const bool backed_up = qilin::rt::write_file_atomically(bad, text);
         std::vector<std::string> errors;
-        const bool kept = !ec && save_settings(folder, parse_settings_keeping_going(text, errors, false));
-        return keep_going(file, text, false, kept);
+        const bool kept = backed_up && save_settings(folder, parse_settings_keeping_going(text, errors, false));
+        return keep_going(file, text, false, backed_up, kept);
     }
     std::error_code read_ec;
     if (std::filesystem::exists(file, read_ec) || read_ec)

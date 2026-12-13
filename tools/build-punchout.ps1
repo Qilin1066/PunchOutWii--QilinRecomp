@@ -28,18 +28,34 @@ trap {   # any failure: say what in one red line, and end with an error code
 $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root "build-game"
 $discFile = Join-Path $build "disc-folder.txt"
+
+function Read-GameSelection([string]$path) {
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        return ([string](Get-Content -LiteralPath $path -Raw)).Trim()
+    }
+    return ""
+}
+
+# Start-Process joins ArgumentList into one command line. Escape backslashes
+# before the closing quote so a directory root is passed intact.
+function Quote-GamePath([string]$path) {
+    '"' + [regex]::Replace($path, '(\\+)$', '$1$1') + '"'
+}
+
 $onWindows = ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows   # Windows PowerShell 5.1 has no $IsWindows
 
 if ($Play -and -not $Disc -and -not $ChooseDisc -and -not $Pull) {
-    $built = Join-Path $build "Release\punchout.exe"
-    if ((Test-Path $built -PathType Leaf) -and (Test-Path $discFile -PathType Leaf)) {
-        $last = (Get-Content $discFile -Raw).Trim()
-        if (-not (Test-Path (Join-Path $last "sys/main.dol") -PathType Leaf) -or
-            -not (Test-Path (Join-Path $last "sys/fst.bin") -PathType Leaf) -or
-            -not (Test-Path (Join-Path $last "files") -PathType Container)) {
+    $extension = if ($onWindows) { ".exe" } else { "" }
+    $built = @((Join-Path $build "Release/punchout$extension"), (Join-Path $build "punchout$extension")) |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($built -and (Test-Path -LiteralPath $discFile -PathType Leaf)) {
+        $last = (Read-GameSelection $discFile)
+        if (-not $last -or -not (Test-Path -LiteralPath (Join-Path $last "sys/main.dol") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $last "sys/fst.bin") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $last "files") -PathType Container)) {
             throw "The remembered disc is incomplete or moved: use -ChooseDisc to select an extracted disc."
         }
-        Start-Process -FilePath $built -ArgumentList "`"$last`"" -WorkingDirectory (Split-Path -Parent $built)
+        Start-Process -FilePath $built -ArgumentList (Quote-GamePath $last) -WorkingDirectory (Split-Path -Parent $built)
         exit 0
     }
     Write-Host "Punch-Out!! isn't built yet: building it now. The first build takes 10 to 40 minutes."
@@ -86,10 +102,10 @@ if ($Pull) {
 }
 
 # The extracted disc: the one used last, else ask.
-if (-not $Disc -and -not $ChooseDisc -and (Test-Path $discFile)) { $Disc = (Get-Content $discFile -Raw).Trim() }
-while (-not $Disc -or -not (Test-Path (Join-Path $Disc "sys/main.dol") -PathType Leaf) -or
-       -not (Test-Path (Join-Path $Disc "sys/fst.bin") -PathType Leaf) -or
-       -not (Test-Path (Join-Path $Disc "files") -PathType Container)) {
+if (-not $Disc -and -not $ChooseDisc) { $Disc = (Read-GameSelection $discFile) }
+while (-not $Disc -or -not (Test-Path -LiteralPath (Join-Path $Disc "sys/main.dol") -PathType Leaf) -or
+       -not (Test-Path -LiteralPath (Join-Path $Disc "sys/fst.bin") -PathType Leaf) -or
+       -not (Test-Path -LiteralPath (Join-Path $Disc "files") -PathType Container)) {
     if ($Disc) {
         if ((Split-Path -Leaf $Disc) -eq "sys" -and (Test-Path (Join-Path $Disc "main.dol"))) { $Disc = Split-Path -Parent $Disc; continue }
         Write-Host "$Disc is incomplete: choose the folder Dolphin's Extract Entire Disc made (it holds sys/main.dol, sys/fst.bin and files)." -ForegroundColor Yellow
@@ -121,7 +137,7 @@ Move-Item -LiteralPath "$discFile.tmp" -Destination $discFile -Force
 Write-Host "Built: $game" -ForegroundColor Green
 if ($Run) {
     Write-Host "Starting Punch-Out!!..."
-    Start-Process -FilePath $game -ArgumentList "`"$Disc`"" -WorkingDirectory (Split-Path -Parent $game)
+    Start-Process -FilePath $game -ArgumentList (Quote-GamePath $Disc) -WorkingDirectory (Split-Path -Parent $game)
 } else {
     Write-Host "Run it with:  & `"$game`" `"$Disc`""
 }
