@@ -700,13 +700,18 @@ void test_calendar(Cpu& c) {
             "2024-02-29 13:45:30.250128 wday 4 yday 59", "2026-11-19 00:00:00.000000 wday 4 yday 322"});
 
     // The time base is the PC's local date and time.
+    const std::time_t before = std::time(nullptr);
     rt::call(c, kGetTime);
+    const std::time_t after = std::time(nullptr);
     const int64_t now = static_cast<int64_t>(uint64_t(c.r[3]) << 32 | c.r[4]);
     const std::string got = calendar(c, now).substr(0, 16);  // to the minute
-    const std::time_t t = std::time(nullptr);
-    char want[32];
-    std::strftime(want, sizeof want, "%Y-%m-%d %H:%M", std::localtime(&t));
-    note(got == want ? "today" : got + " but it's " + want);
+    const auto local_minute = [](std::time_t time) {
+        char text[32];
+        std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", std::localtime(&time));
+        return std::string(text);
+    };
+    const std::string first = local_minute(before), last = local_minute(after);
+    note(got == first || got == last ? "today" : got + " but it's " + last);
     expect("OSGetTime is the local date and time", {"today"});
 }
 
