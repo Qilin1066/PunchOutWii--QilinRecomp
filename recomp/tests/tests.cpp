@@ -552,7 +552,7 @@ struct FakeDisc {
         std::filesystem::create_directories(dir / "files");
         std::filesystem::create_directories(dir / "disc");
         write("sys/main.dol", SyntheticDol().bytes);
-        write("sys/fst.bin", std::vector<uint8_t>(16, 0));
+        write("sys/fst.bin", {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});  // Empty FST root directory.
         header("sys/boot.bin", "R7PP01", 0, "Fixture");  // the partition's own says revision 0
         header("disc/header.bin", "R7PP01", 1, "Fixture");
     }
@@ -592,7 +592,10 @@ void test_identify() {
     CHECK(identify(disc.dir, "", known_builds()).code == 3);  // the real list: the fixture is no build of it
 
     // Another build this port knows.
-    const Identity usa = identify(disc.dir, "Fixture!! (Europe, Australia)", other);
+    FakeDisc american("usa");
+    american.header("sys/boot.bin", "R7PE01", 0, "Fixture");
+    american.header("disc/header.bin", "R7PE01", 0, "Fixture");
+    const Identity usa = identify(american.dir, "Fixture!! (Europe, Australia)", other);
     CHECK(!usa.ok && usa.code == 3 && usa.title == "Fixture!! (USA)" && usa.id == "R7PE01");
     CHECK(usa.message == "This is Fixture!! (USA), disc R7PE01 revision 0." + for_text);
 
