@@ -2,9 +2,9 @@
 #include "identify.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <system_error>
 #include <vector>
 
@@ -22,9 +22,14 @@ std::optional<std::vector<uint8_t>> read_bytes(const fs::path& file, size_t limi
     if (!f) return std::nullopt;
     std::vector<uint8_t> bytes;
     bytes.reserve(std::min<size_t>(limit, 1u << 20));
-    for (std::istreambuf_iterator<char> it(f), end; it != end && bytes.size() < limit; ++it)
-        bytes.push_back(static_cast<uint8_t>(*it));
-    if (f.bad()) return std::nullopt;
+    std::array<uint8_t, 65536> buffer;
+    while (bytes.size() < limit) {
+        const auto needed = static_cast<std::streamsize>(std::min(buffer.size(), limit - bytes.size()));
+        f.read(reinterpret_cast<char*>(buffer.data()), needed);
+        if (f.bad() || (f.fail() && !f.eof())) return std::nullopt;
+        bytes.insert(bytes.end(), buffer.data(), buffer.data() + f.gcount());
+        if (f.eof()) break;
+    }
     return bytes;
 }
 
@@ -97,7 +102,7 @@ std::string json_string(std::string_view s) {
 
 std::optional<DiscHeader> read_disc_header(const fs::path& file) {
     const auto bytes = read_bytes(file, 0x60);
-    if (!bytes || bytes->size() < 0x60) return std::nullopt;
+    if (!bytes || bytes->size() < 0x20) return std::nullopt;
     DiscHeader h;
     for (size_t i = 0; i < 6; ++i) {
         const char c = static_cast<char>((*bytes)[i]);
@@ -105,7 +110,7 @@ std::optional<DiscHeader> read_disc_header(const fs::path& file) {
         h.id += c;
     }
     h.revision = (*bytes)[7];
-    for (size_t i = 0x20; i < 0x60 && (*bytes)[i]; ++i) {
+    for (size_t i = 0x20; i < bytes->size() && (*bytes)[i]; ++i) {
         const auto c = static_cast<char>((*bytes)[i]);
         h.title += c >= 0x20 && c < 0x7F ? c : '?';
     }
@@ -158,7 +163,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     const std::optional<DiscHeader> boot = read_disc_header(sys / "boot.bin");
     const std::optional<DiscHeader> disc = read_disc_header(input / "disc" / "header.bin");
     const std::optional<DiscHeader>& says = boot ? boot : disc;
-    const std::optional<unsigned> revision = disc ? std::optional(disc->revision) : std::nullopt;
+    const std::optional<unsigned> revision = disc && (!boot || boot->id == disc->id) ? std::optional(disc->revision) : std::nullopt;
 
     const KnownBuild* build = nullptr;
     for (const KnownBuild& b : builds)
@@ -195,6 +200,22 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     i.title = std::string(build->title);
     i.id = std::string(build->disc_id);
     i.version = std::to_string(build->revision);
+    if (!boot) {
+        i.code = 2;
+        i.ok = false;
+        i.message = "This folder has the right main.dol but sys/boot.bin is missing or damaged." + extract;
+        return i;
+    }
+    if (boot->id != build->disc_id) {
+        i.code = 3;
+        i.ok = false;
+        i.id = boot->id;
+        i.title = boot->title;
+        i.version = revision ? std::to_string(*revision) : std::string();
+        i.message = std::format("sys/boot.bin says disc {}, but main.dol belongs to {}. Extract both from the same disc.",
+                                boot->id, describe(*build));
+        return i;
+    }
     if (wanted && wanted != build) {
         i.code = 3;
         i.ok = false;
@@ -202,11 +223,22 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
         return i;
     }
     // The right main.dol: the game reads the rest of the disc from the folder too.
-    if (!fs::is_regular_file(sys / "fst.bin", ec) || !fs::is_regular_file(sys / "boot.bin", ec) || !fs::is_directory(input / "files", ec)) {
+    const auto fst_path = sys / "fst.bin";
+    if (!fs::is_regular_file(fst_path, ec) || !fs::is_directory(input / "files", ec)) {
         i.code = 2;
         i.ok = false;
         i.message = "This folder has the right main.dol but not the rest of the disc (sys/boot.bin, sys/fst.bin and files): "
                     "extract the whole disc, not only main.dol." + extract;
+        return i;
+    }
+    const auto fst_root = read_bytes(fst_path, 12);
+    const uint32_t entries = fst_root && fst_root->size() == 12 ? read_be32(fst_root->data() + 8) : 0;
+    const uintmax_t fst_size = fs::file_size(fst_path, ec);
+    if (!entries || (*fst_root)[0] != 1 || read_be32(fst_root->data() + 4) != 0 || ec ||
+        uint64_t{entries} * 12 > fst_size) {
+        i.code = 2;
+        i.ok = false;
+        i.message = "This folder has the right main.dol but sys/fst.bin is incomplete or malformed." + extract;
         return i;
     }
     i.message = "This is " + describe(*build) + ": the right disc.";

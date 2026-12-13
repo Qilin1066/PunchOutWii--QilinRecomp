@@ -12,6 +12,9 @@
 // /tmp, and the close swaps it in with one rename (after flushing it to the
 // disk), so a crash or power cut mid-save leaves the old save whole. Copies
 // left by such a stop are deleted at the next start.
+#include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -42,6 +45,7 @@ fs::path g_root;
 std::string g_current = kHomeDir;
 std::vector<bool> g_write_failed, g_dirty;
 std::vector<FILE*> g_files;  // by descriptor
+std::array<uint32_t, 15> g_owners{};  // guest NANDFileInfo addresses for active slots
 std::vector<fs::path> g_paths;
 std::vector<uint32_t> g_modes;  // by descriptor: NANDOpen's access, 1 read, 2 write, 3 both
 std::vector<fs::path> g_safe_targets;  // by descriptor: for a safe open's copy, the file it replaces on close
@@ -108,10 +112,10 @@ void reply_async(Cpu& c, int32_t result, uint32_t cb, uint32_t block) {
     c.r[3] = static_cast<uint32_t>(kOk);
 }
 
-FILE* file_of(Cpu& c, uint32_t info) {
+FILE* file_of(uint32_t info) {
+    if (!info) return nullptr;
     const uint32_t fd = rt::peek32(info);
-    if (fd >= g_files.size() || !g_files[fd]) rt::fatal(&c, "NAND file info %08X holds no open file", info);
-    return g_files[fd];
+    return fd < g_files.size() ? g_files[fd] : nullptr;
 }
 
 // ---- the operations, each giving a NAND result
@@ -121,12 +125,12 @@ int32_t do_create(const std::string& path) {
     std::error_code ec;
     if (fs::exists(p, ec)) return kExists;
     if (!fs::is_directory(p.parent_path(), ec)) return kNoExists;
-    FILE* f = rt::open_file(p, "wb");
-    if (!f) return kAccess;
+    FILE* f = rt::open_file(p, "wbx");
+    if (!f) return errno == EEXIST ? kExists : kAccess;
     return std::fclose(f) == 0 ? kOk : kAccess;
 }
 int32_t do_delete(const std::string& path) {
-    if (odd_path(path)) return kInvalid;
+    if (odd_path(path) || absolute(path) == "/") return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (!fs::exists(p, ec)) return kNoExists;
@@ -154,13 +158,14 @@ int32_t do_delete(const std::string& path) {
 }
 // mode: 1 read, 2 write, 3 both. `safe` (and writing): through a copy, swapped in on close.
 int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe = false) {
-    if (mode < 1 || mode > 3 || odd_path(path)) return kInvalid;
+    if (!info || mode < 1 || mode > 3 || odd_path(path) ||
+        std::find(g_owners.begin(), g_owners.end(), info) != g_owners.end()) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (!fs::is_regular_file(p, ec)) return fs::exists(p, ec) ? kInvalid : kNoExists;
     size_t fd = 0;
     while (fd < g_files.size() && g_files[fd]) ++fd;
-    if (fd >= 15) return kMaxFd;  // the Wii's limit on open files
+    if (fd >= g_owners.size()) return kMaxFd;  // the Wii's limit on open files
     if (fd == g_files.size()) { g_files.push_back(nullptr); g_safe_targets.emplace_back(); g_paths.emplace_back(); g_modes.push_back(0); g_write_failed.push_back(false); g_dirty.push_back(false); }
     g_write_failed[fd] = g_dirty[fd] = false;
     safe = safe && mode != 1;
@@ -180,18 +185,21 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
         return kAccess;
     }
     g_files[fd] = f;
+    g_owners[fd] = info;
     g_paths[fd] = p;
     g_modes[fd] = mode;
     g_safe_targets[fd] = safe ? p : fs::path{};
     rt::poke32(info, static_cast<uint32_t>(fd));
     return kOk;
 }
-int32_t do_close(Cpu& c, uint32_t info) {
-    FILE* f = file_of(c, info);
+int32_t do_close(uint32_t info) {
+    FILE* f = file_of(info);
+    if (!f) return kInvalid;
     const uint32_t fd = rt::peek32(info);
     const fs::path target = std::move(g_safe_targets[fd]);
     g_safe_targets[fd].clear();
     g_files[fd] = nullptr;
+    g_owners[fd] = 0;
     rt::poke32(info, 0xFFFFFFFFu);
     if (target.empty()) {
         // Written in place: on the disk before the game is told it's closed, as the console's
@@ -224,17 +232,21 @@ int32_t do_close(Cpu& c, uint32_t info) {
 // with ACCESS and changes nothing (IOS's file system checks the descriptor's mode first; the
 // SDK's NAND maps its EACCES, -102, to NAND_RESULT_ACCESS): the file isn't touched, no history
 // copy is made, and its close is still OK.
-int32_t do_read(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
-    FILE* f = file_of(c, info);
+int32_t do_read(uint32_t info, uint32_t buf, uint32_t len) {
+    FILE* f = file_of(info);
+    if (!f) return kInvalid;
     if (!(g_modes[rt::peek32(info)] & 1)) return kAccess;
+    if (!len) return 0;
     const size_t n = rt::read_file_to_guest(f, rt::guest_ptr(buf), len);  // (through a host buffer: see file.hpp)
     return std::ferror(f) ? kAccess : static_cast<int32_t>(n);
 }
-int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
-    FILE* f = file_of(c, info);
+int32_t do_write(uint32_t info, uint32_t buf, uint32_t len) {
+    FILE* f = file_of(info);
+    if (!f) return kInvalid;
     const uint32_t fd = rt::peek32(info);
     if (!(g_modes[fd] & 2)) return kAccess;
-    if (len && !g_dirty[fd] && g_safe_targets[fd].empty()) {
+    if (!len) return 0;
+    if (!g_dirty[fd] && g_safe_targets[fd].empty()) {
         std::string error;
         if (!backup_save(g_root, g_paths[fd], error)) { rt::log("saves: %s", error.c_str()); return kAccess; }
     }
@@ -247,12 +259,13 @@ int32_t do_write(Cpu& c, uint32_t info, uint32_t buf, uint32_t len) {
     }
     const size_t n = std::fwrite(rt::guest_ptr(buf), 1, len, f);
     const bool flushed = std::fflush(f) == 0;
-    if (len) g_dirty[fd] = true;
+    g_dirty[fd] = true;
     if (!flushed || n != len) g_write_failed[fd] = true;
     return flushed && n == len ? static_cast<int32_t>(n) : kAccess;
 }
-int32_t do_seek(Cpu& c, uint32_t info, int32_t offset, uint32_t whence) {  // 0 start, 1 current, 2 end
-    FILE* f = file_of(c, info);
+int32_t do_seek(uint32_t info, int32_t offset, uint32_t whence) {  // 0 start, 1 current, 2 end
+    FILE* f = file_of(info);
+    if (!f) return kInvalid;
     if (whence > 2) return kInvalid;
     // The console's file system takes no position outside the file: one past its end, which a host
     // file allows, is refused (INVALID) and the position stays, as IOS's ISFS_Seek does (Dolphin's
@@ -261,15 +274,19 @@ int32_t do_seek(Cpu& c, uint32_t info, int32_t offset, uint32_t whence) {  // 0 
     const int64_t here = rt::tell_file(f);
     if (here < 0 || !rt::seek_file(f, 0, SEEK_END)) return kInvalid;
     const int64_t size = rt::tell_file(f);
-    const int64_t at = (whence == 0 ? 0 : whence == 1 ? here : size) + offset;
-    if (size < 0 || at < 0 || at > size || at > std::numeric_limits<int32_t>::max()) {
+    const int64_t base = whence == 0 ? 0 : whence == 1 ? here : size;
+    if (size < 0 || base > int64_t{std::numeric_limits<int32_t>::max()} - offset || base + offset < 0 || base + offset > size) {
         (void)rt::seek_file(f, here, SEEK_SET);
         return kInvalid;
     }
-    return rt::seek_file(f, at, SEEK_SET) ? static_cast<int32_t>(at) : kInvalid;
+    const int64_t at = base + offset;
+    if (rt::seek_file(f, at, SEEK_SET)) return static_cast<int32_t>(at);
+    (void)rt::seek_file(f, here, SEEK_SET);
+    return kInvalid;
 }
-int32_t do_length(Cpu& c, uint32_t info, uint32_t out) {
-    FILE* f = file_of(c, info);
+int32_t do_length(uint32_t info, uint32_t out) {
+    FILE* f = file_of(info);
+    if (!f) return kInvalid;
     const int64_t at = rt::tell_file(f);
     if (at < 0 || !rt::seek_file(f, 0, SEEK_END)) return kAccess;
     const int64_t size = rt::tell_file(f);
@@ -308,24 +325,24 @@ void NANDCreate(Cpu& c) { reply(c, do_create(guest_string(c.r[3]))); }          
 void NANDCreateAsync(Cpu& c) { reply_async(c, do_create(guest_string(c.r[3])), c.r[6], c.r[7]); }  // (path, perm, attr, cb, block)
 void NANDDelete(Cpu& c) { reply(c, do_delete(guest_string(c.r[3]))); }
 void NANDDeleteAsync(Cpu& c) { reply_async(c, do_delete(guest_string(c.r[3])), c.r[4], c.r[5]); }  // (path, cb, block)
-void NANDRead(Cpu& c) { reply(c, do_read(c, c.r[3], c.r[4], c.r[5])); }                           // (info, buf, len)
-void NANDReadAsync(Cpu& c) { reply_async(c, do_read(c, c.r[3], c.r[4], c.r[5]), c.r[6], c.r[7]); }
-void NANDWrite(Cpu& c) { reply(c, do_write(c, c.r[3], c.r[4], c.r[5])); }
-void NANDWriteAsync(Cpu& c) { reply_async(c, do_write(c, c.r[3], c.r[4], c.r[5]), c.r[6], c.r[7]); }
-void NANDSeek(Cpu& c) { reply(c, do_seek(c, c.r[3], static_cast<int32_t>(c.r[4]), c.r[5])); }       // (info, offset, whence)
-void NANDSeekAsync(Cpu& c) { reply_async(c, do_seek(c, c.r[3], static_cast<int32_t>(c.r[4]), c.r[5]), c.r[6], c.r[7]); }
+void NANDRead(Cpu& c) { reply(c, do_read(c.r[3], c.r[4], c.r[5])); }                           // (info, buf, len)
+void NANDReadAsync(Cpu& c) { reply_async(c, do_read(c.r[3], c.r[4], c.r[5]), c.r[6], c.r[7]); }
+void NANDWrite(Cpu& c) { reply(c, do_write(c.r[3], c.r[4], c.r[5])); }
+void NANDWriteAsync(Cpu& c) { reply_async(c, do_write(c.r[3], c.r[4], c.r[5]), c.r[6], c.r[7]); }
+void NANDSeek(Cpu& c) { reply(c, do_seek(c.r[3], static_cast<int32_t>(c.r[4]), c.r[5])); }       // (info, offset, whence)
+void NANDSeekAsync(Cpu& c) { reply_async(c, do_seek(c.r[3], static_cast<int32_t>(c.r[4]), c.r[5]), c.r[6], c.r[7]); }
 void NANDMove(Cpu& c) { reply(c, do_move(guest_string(c.r[3]), guest_string(c.r[4]))); }           // (path, destDir)
-void NANDGetLength(Cpu& c) { reply(c, do_length(c, c.r[3], c.r[4])); }                             // (info, u32*)
-void NANDGetLengthAsync(Cpu& c) { reply_async(c, do_length(c, c.r[3], c.r[4]), c.r[5], c.r[6]); }
+void NANDGetLength(Cpu& c) { reply(c, do_length(c.r[3], c.r[4])); }                             // (info, u32*)
+void NANDGetLengthAsync(Cpu& c) { reply_async(c, do_length(c.r[3], c.r[4]), c.r[5], c.r[6]); }
 void NANDSetUserData(Cpu& c) { rt::poke32(c.r[3], c.r[4]); }
 void NANDGetUserData(Cpu& c) { c.r[3] = rt::peek32(c.r[3]); }
 void NANDOpen(Cpu& c) { reply(c, do_open(guest_string(c.r[3]), c.r[4], c.r[5])); }                 // (path, info, mode)
 void NANDOpenAsync(Cpu& c) { reply_async(c, do_open(guest_string(c.r[3]), c.r[4], c.r[5]), c.r[6], c.r[7]); }
-void NANDClose(Cpu& c) { reply(c, do_close(c, c.r[3])); }
-void NANDCloseAsync(Cpu& c) { reply_async(c, do_close(c, c.r[3]), c.r[4], c.r[5]); }               // (info, cb, block)
+void NANDClose(Cpu& c) { reply(c, do_close(c.r[3])); }
+void NANDCloseAsync(Cpu& c) { reply_async(c, do_close(c.r[3]), c.r[4], c.r[5]); }               // (info, cb, block)
 // (path, info, mode, buf, len, cb, block): see the note at the top on "safe".
 void NANDPrivateSafeOpenAsync(Cpu& c) { reply_async(c, do_open(guest_string(c.r[3]), c.r[4], c.r[5], true), c.r[8], c.r[9]); }
-void NANDSafeCloseAsync(Cpu& c) { reply_async(c, do_close(c, c.r[3]), c.r[4], c.r[5]); }
+void NANDSafeCloseAsync(Cpu& c) { reply_async(c, do_close(c.r[3]), c.r[4], c.r[5]); }
 void NANDGetHomeDir(Cpu& c) {
     std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(c.r[3])), kHomeDir);
     reply(c, kOk);

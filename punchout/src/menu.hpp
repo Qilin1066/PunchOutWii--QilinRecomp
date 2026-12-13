@@ -121,7 +121,7 @@ private:
     std::vector<std::vector<uint8_t>> frames_;
     // When F9 was pressed, and the frames shown by then: with no new frame a
     // second later (the game stuck), the picture as it is, once.
-    uint64_t capture_asked_ms_ = 0, frames_shown_ = 0, capture_asked_frame_ = 0;
+    uint64_t capture_last_frame_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
 };
 

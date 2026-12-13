@@ -16,6 +16,7 @@
 
 #include "settings.hpp"
 #include "qilin/host/pad.hpp"
+#include "qilin/rt/options.hpp"
 
 namespace {
 
@@ -59,17 +60,40 @@ std::string error_of(const std::string& text, bool legacy = false) {
 
 int main() {
     {
+        using qilin::rt::parse_diagnostic_aspect;
+        const auto aspect = parse_diagnostic_aspect(" 21:9, middle ");
+        const auto normal = parse_diagnostic_aspect("16:9");
+        check(aspect && aspect->width == 21 && aspect->height == 9 && aspect->hud == "middle" &&
+                  normal && normal->hud == "edges",
+              "render diagnostics read valid aspect ratios and use the default HUD placement");
+        check(!parse_diagnostic_aspect("-21:9") && !parse_diagnostic_aspect("21:9x") &&
+                  !parse_diagnostic_aspect("21:0") && !parse_diagnostic_aspect("21:9,unknown"),
+              "render diagnostics reject invalid dimensions and HUD placement");
+    }
+    {
         punchout::Settings display;
         display.scale = 3;
         display.anisotropy = 8;
+        display.scaling = qilin::host::Scaling::stretch;
         const std::string saved = punchout::settings_text(display);
         punchout::set_original_display(display, true);
+        check(display.scaling == qilin::host::Scaling::fit, "Original keeps the console picture's shape");
         check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
         check(punchout::settings_text(display) == saved, "Original does not change the saved picture settings");
         punchout::set_original_display(display, false);
+        check(display.scaling == qilin::host::Scaling::stretch, "leaving Original restores stretch scaling");
         check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
     }
     test_cross_game_settings();
+    {
+        std::vector<std::string> errors;
+        const auto settings = punchout::parse_settings_keeping_going("[display]\nvsync = invalid\nvsync = false\nvsync = true\n", errors);
+        check(!settings.vsync && errors.size() == 2 && errors.back().find("set twice") != std::string::npos,
+              "settings recovery keeps the first valid declaration of a key");
+        errors.clear();
+        const auto recovered = punchout::parse_settings_keeping_going("[old]\nfuture = \"unterminated\n  [display]\nvsync = false\n", errors);
+        check(!recovered.vsync && errors.size() == 1, "recovery skips unknown section contents until the next header");
+    }
     using punchout::Binding;
     namespace host = qilin::host;
     const punchout::Settings d = punchout::default_settings();
@@ -353,6 +377,13 @@ int main() {
         check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt &&
                   !std::filesystem::exists(dir / "punchout.ini.tmp"),
               "saving, then loading, in a Unicode-named folder");
+        {
+            const auto old_temporary = dir / "punchout.ini.tmp";
+            std::filesystem::create_directory(old_temporary);
+            check(punchout::save_settings(dir, changed) && std::filesystem::is_directory(old_temporary),
+                  "saving uses a fresh temporary without consuming an existing .tmp path");
+            std::filesystem::remove(old_temporary);
+        }
         {
             // punchout.ini held for a moment while it's replaced (a virus scanner or the search indexer reading
             // it, as they do a file just written; the C runtime's open doesn't share deletion, as theirs

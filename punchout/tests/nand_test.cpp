@@ -73,6 +73,13 @@ int main() {
     check(call("NANDCreate", buffer) == -8 && call("NANDGetType", buffer, result) == -8 && call("NANDChangeDir", buffer) == -8,
           "a path with a colon is invalid");
     check(call("NANDOpen", path, info, 3) == 0, "read-write open");
+    rt::poke32(result, 0xEEEEEEEE);
+    check(call("NANDOpen", path, info, 3) == -8, "opening the same file-info object twice returns INVALID");
+    check(call("NANDGetLength", info, result) == 0 && rt::peek32(result) == 0, "the open descriptor remains usable");
+    check(call("NANDRead", info, 0, 0) == 0 && call("NANDWrite", info, 0, 0) == 0,
+          "zero-byte transfers do not touch a guest buffer");
+    std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "/");
+    check(call("NANDDelete", buffer) == -8 && fs::is_directory(folder / "nand"), "NAND deletion protects the root directory");
     std::memcpy(rt::guest_ptr(buffer), "old-save", 8);
     check(call("NANDWrite", info, buffer, 8) == 8, "write original save");
     check(call("NANDSeek", info, 3, 0) == 3 && call("NANDGetLength", info, result) == 0 && rt::peek32(result) == 8,
@@ -96,6 +103,9 @@ int main() {
     std::memcpy(rt::guest_ptr(buffer + 16), "-", 1);
     check(call("NANDSeek", info, 3, 0) == 3 && call("NANDWrite", info, buffer + 16, 1) == 1 && now_reads("old-save"), "and put back");
     check(call("NANDClose", info) == 0 && rt::peek32(info) == 0xFFFFFFFFu, "close invalidates descriptor");
+    check(call("NANDClose", info) == -8 && call("NANDRead", info, buffer, 1) == -8 &&
+              call("NANDSeek", info, 0, 0) == -8 && call("NANDGetLength", info, result) == -8,
+          "operations on a closed descriptor report INVALID");
     const size_t backups = punchout::save_backups(folder).size();
     check(call("NANDOpen", path, info, 1) == 0, "read-only open");
     check(call("NANDWrite", info, buffer, 8) == -1, "a write of a file opened for reading is refused (ACCESS)");

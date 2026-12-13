@@ -4,9 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <locale>
-#include <sstream>
 #include <system_error>
 
 #include "qilin/host/pad.hpp"
@@ -186,6 +184,7 @@ void set_original_display(Settings& s, bool original) {
     if (original == bool(s.enhanced_display)) return;
     if (original) {
         s.enhanced_display = std::make_shared<Settings>(s);
+        if (s.scaling == host::Scaling::stretch) s.scaling = host::Scaling::fit;
         s.anisotropy = 1;
         s.smaa = false;
         s.fsr = false;
@@ -206,6 +205,7 @@ void set_original_display(Settings& s, bool original) {
         return;
     }
     const auto enhanced = std::move(s.enhanced_display);
+    s.scaling = enhanced->scaling;
     s.anisotropy = enhanced->anisotropy;
     s.smaa = enhanced->smaa;
     s.fsr = enhanced->fsr;
@@ -285,6 +285,8 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
     std::string line, section;
     std::set<std::string> seen;
     for (int n = 1; std::getline(in, line); ++n) {
+        if (section == "?" && !trim(line).starts_with('[')) continue;
+        auto new_key = seen.end();
       const auto one = [&]() -> bool {
         const auto fail = [&](const std::string& why) {
             errors.push_back("line " + std::to_string(n) + ": " + why);
@@ -327,8 +329,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         if (eq == std::string::npos) return fail("expected name = value");
         const std::string name = lower(trim(line.substr(0, eq)));
         if (section.empty()) return fail("'" + name + "' comes before any [section]");
-        if (section == "?") return true;  // under a section that isn't one (said once, at its line)
-        if (!seen.insert(section + "." + name).second) return fail("'" + name + "' is set twice");
+        const auto [key, inserted] = seen.insert(section + "." + name);
+        if (!inserted) return fail("'" + name + "' is set twice");
+        new_key = key;
         const std::string v = lower(value);
         bool ok = true;
         const auto boolean = [&](bool& to) {
@@ -541,8 +544,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
       };
         if (!one()) {
             if (!keep_going) return false;
+            if (new_key != seen.end()) seen.erase(new_key);  // a failed value does not block a valid later line
             // (A section that isn't one: what follows it belongs to none, until the next.)
-            if (!line.empty() && line.front() == '[') section = "?";
+            if (trim(line).starts_with('[')) section = "?";
         }
     }
     if (!s.controller1.empty() && s.controller1 == s.controller2) {
@@ -740,35 +744,11 @@ std::string settings_text(const Settings& s) {
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "punchout.ini"; }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
-    const std::filesystem::path file = settings_file(folder);
-    std::filesystem::path tmp = file;
-    tmp += ".tmp";
-    // Flush and close before replacement; either failure leaves the old file intact.
-    FILE* out = qilin::rt::open_file(tmp, "wb");
-    if (!out) return false;
-    const std::string text = settings_text(s);
-    bool ok = std::fwrite(text.data(), 1, text.size(), out) == text.size();
-    ok = qilin::rt::sync_file(out) && ok;
-    ok = std::fclose(out) == 0 && ok;
-    std::error_code ec;
-    if (ok) {
-        qilin::rt::rename_file(tmp, file, ec);
-        ok = !ec;
-    }
-    if (!ok) std::filesystem::remove(tmp, ec);
-    return ok;
+    return qilin::rt::write_file_atomically(settings_file(folder), settings_text(s));
 }
 
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems) {
     const std::filesystem::path file = settings_file(folder), old = folder / "settings.ini";
-    const auto read = [](const std::filesystem::path& f, std::string& text) {
-        std::ifstream in(f, std::ios::binary);
-        if (!in) return false;
-        std::stringstream buf;
-        buf << in.rdbuf();
-        text = buf.str();
-        return !in.bad() && !buf.bad();
-    };
     // A mistake in a file (an edit, a setting from another version) needn't stop the game: the
     // lines that read are kept, the others go back to their defaults, and the caller is told.
     const auto keep_going = [&](const std::filesystem::path& from, const std::string& text, bool legacy, bool kept_aside) {
@@ -787,7 +767,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         return s;
     };
     std::string text;
-    if (read(file, text)) {
+    if (qilin::rt::read_file(file, text)) {
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -807,7 +787,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     if (std::filesystem::exists(file, read_ec) || read_ec)
         qilin::rt::fatal(nullptr, "cannot read %s (the existing settings have been kept)", qilin::utf8_path(file).c_str());
     Settings s = default_settings();
-    if (read(old, text)) {  // v0.17.0's: its controls and scale carry over
+    if (qilin::rt::read_file(old, text)) {  // v0.17.0's: its controls and scale carry over
         std::string error;
         if (!parse_settings(text, s, error, true)) s = keep_going(old, text, true, false);
     }

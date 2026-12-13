@@ -19,6 +19,16 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "boot.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
@@ -66,7 +76,9 @@ void load_fst() {
     if (FILE* f = rt::open_file(path, "rb")) {
         uint8_t buf[65536];
         for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) d.insert(d.end(), buf, buf + n);
+        const bool complete = std::feof(f) != 0 && std::ferror(f) == 0;
         std::fclose(f);
+        if (!complete) rt::fatal(nullptr, "cannot finish reading the disc's file table %s", qilin::utf8_path(path).c_str());
     }
     if (d.size() < 12) rt::fatal(nullptr, "cannot read the disc's file table %s", qilin::utf8_path(path).c_str());
     if (d[0] != 1 || be32(d, 4) != 0) rt::fatal(nullptr, "%s has an invalid root directory", qilin::utf8_path(path).c_str());
@@ -100,7 +112,9 @@ void load_fst() {
                 rt::fatal(nullptr, "%s: entry %u has an invalid directory hierarchy", qilin::utf8_path(path).c_str(), i);
             dirs.push_back(i);
         } else {
-            g_by_start[x.start] = i;
+            // Empty entries and aliases can share an offset with a longer file.
+            const auto [entry, added] = g_by_start.try_emplace(x.start, i);
+            if (!added && g_fst[entry->second].size <= x.size) entry->second = i;
         }
     }
 }
@@ -164,6 +178,20 @@ void read_following(uint64_t at, uint8_t* out, uint32_t count) {
     }
 }
 
+bool file_missing(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto status = std::filesystem::status(path, ec);
+    if (status.type() != std::filesystem::file_type::not_found) return false;
+    if (!ec) return true;
+#if defined(_WIN32)
+    // Windows' generic error condition also labels invalid file names as missing.
+    return ec == std::error_code(ERROR_FILE_NOT_FOUND, std::system_category()) ||
+           ec == std::error_code(ERROR_PATH_NOT_FOUND, std::system_category());
+#else
+    return ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory;
+#endif
+}
+
 // Read from the file whose FST start is `start`: what the drive would return.
 int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32_t offset) {
     const auto it = g_by_start.find(start);
@@ -194,16 +222,16 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     };
     const char* why = "";
     bool ok = read(why);
-    std::error_code ec;
-    if (!ok && !std::filesystem::exists(host, ec)) {
+    if (!ok && file_missing(host)) {
         // Development, with part of a disc: PUNCHOUT_DEV_MISSING_FILES=<list> reads a missing file
         // as zeros and adds its name to the list (once), to find what a scene needs.
         if (const char* list = std::getenv("PUNCHOUT_DEV_MISSING_FILES")) {
             static std::set<std::string> said;
-            if (said.insert(e.path).second)
+            if (!said.contains(e.path))
                 if (FILE* out = std::fopen(list, "a")) {
-                    std::fprintf(out, "%s\n", e.path.c_str());
-                    std::fclose(out);
+                    const bool written = std::fprintf(out, "%s\n", e.path.c_str()) >= 0;
+                    const bool closed = std::fclose(out) == 0;
+                    if (written && closed) said.insert(e.path);
                 }
             std::memset(rt::guest_ptr(addr), 0, length);
             return static_cast<int32_t>(length);
@@ -256,6 +284,7 @@ void DVDFastOpen(Cpu& c) {  // (entrynum, fileInfo) -> TRUE, or FALSE for a dire
         return;
     }
     g_pending_reads.erase(fi);
+    rt::poke32(fi + 0x20, 0);
     rt::poke32(fi + 0x30, g_fst[n].start);
     rt::poke32(fi + 0x34, g_fst[n].size);
     rt::poke32(fi + 0x38, 0);
@@ -293,6 +322,7 @@ void DVDReadPrio(Cpu& c) {  // (fileInfo, addr, length, offset, prio) -> bytes r
 void DVDReadAsyncPrio(Cpu& c) {  // (fileInfo, addr, length, offset, callback, prio) -> TRUE
     const uint32_t fi = c.r[3], callback = c.r[7];
     const int32_t n = read_file(c, rt::peek32(fi + 0x30), c.r[4], c.r[5], c.r[6]);
+    rt::poke32(fi + 0x20, 0);
     rt::poke32(fi + 0x38, callback);
     rt::poke32(fi + 0x0C, 1);  // busy until the "interrupt" says it's done
     const uint64_t id = ++g_next_read_id;
@@ -317,7 +347,7 @@ void DVDGetCommandBlockStatus(Cpu& c) {
 
 void DVDGetDriveStatus(Cpu& c) {
     deliver_interrupts(c);
-    c.r[3] = 0;  // idle (nothing stays in flight past a safe point with interrupts on)
+    c.r[3] = g_pending_reads.empty() ? 0u : 1u;
 }
 
 void DVDSetAutoInvalidation(Cpu& c) {

@@ -102,9 +102,11 @@ void vreport(Cpu* c, const char* format, va_list args);
 // cache is 16 KB of memory of its own; hardware registers go to the MMIO
 // handlers; anything else stops the runtime.
 uint8_t* slow_ptr(Cpu& c, uint32_t a, unsigned size) {
-    if ((a >= 0xC0000000u && a + size <= 0xC0000000u + kMem1Size) || (a >= 0xD0000000u && a + size <= 0xD0000000u + kMem2Size))
+    const uint64_t end = uint64_t{a} + size;
+    if ((a >= 0xC0000000u && end <= 0xC0000000u + kMem1Size) ||
+        (a >= 0xD0000000u && end <= 0xD0000000u + kMem2Size))
         return c.mem + (a - 0x40000000u);
-    if (a >= kLockedCache && a + size <= kLockedCache + kLockedCacheSize) return c.mem + a;
+    if (a >= kLockedCache && end <= kLockedCache + kLockedCacheSize) return c.mem + a;
     return nullptr;
 }
 bool is_hardware(uint32_t a) { return a >= 0xCC000000u && a < 0xCD010000u; }

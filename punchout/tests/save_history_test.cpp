@@ -53,6 +53,8 @@ int main() {
     const auto selected = backups.back().file; // oldest retained: exercises pruning during restore
     const std::string selected_data = read(selected);
     write("current save");
+    const fs::path old_temporary = folder / "restore-save.txt.tmp";
+    fs::create_directory(old_temporary);
     check(punchout::request_save_restore(folder, selected, error), "restore request queued");
     check(read(save) == "current save", "queued restore leaves running game's save untouched");
     check(punchout::apply_save_restore(folder, error) && read(save) == selected_data, "restore applied before next boot");
@@ -60,6 +62,7 @@ int main() {
     for (const auto& item : punchout::save_backups(folder)) current_preserved |= read(item.file) == "current save";
     check(current_preserved, "pre-restore save can be recovered");
     check(!fs::exists(folder / "restore-save.txt"), "completed restore request removed");
+    check(fs::is_directory(old_temporary), "queueing a restore leaves a pre-existing staging path alone");
     check(!punchout::request_save_restore(folder, folder / "../outside.bak", error), "outside path rejected");
     { std::ofstream invalid(folder / "restore-save.txt"); invalid << "../../outside.bak\n"; }
     check(!punchout::apply_save_restore(folder, error) && read(save) == selected_data, "bad request cannot modify current save");
@@ -79,6 +82,11 @@ int main() {
     check(punchout::apply_save_restore(folder, error) && read(save) == second_data, "request with a byte-order mark and CR LF applied");
     { std::ofstream huge(folder / "restore-save.txt", std::ios::binary); huge << std::string(2000, 'a') << '\n'; }
     check(!punchout::apply_save_restore(folder, error), "oversized request refused");
+#if defined(_WIN32)
+    { std::ofstream malformed(folder / "restore-save.txt", std::ios::binary); malformed << "\xC3\x28\n"; }
+    check(!punchout::apply_save_restore(folder, error) && !fs::exists(folder / "restore-save.txt"),
+          "a restore request with an invalid UTF-8 path is set aside");
+#endif
     fs::remove(folder / "restore-save.txt");
     // A stale staging file from an interrupted operation is never offered as a backup.
     { fs::path tmp = backups.front().file; tmp += ".tmp"; std::ofstream partial(tmp); partial << "partial"; }
