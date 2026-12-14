@@ -69,13 +69,25 @@ bool fst_host_name(std::string_view name) {
     return !(stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1' && stem[3] <= '9');
 }
 
+constexpr uintmax_t kMaxFstSize = (24ull + 64ull) << 20;  // Wii MEM1 and MEM2 combined.
+
 void load_fst() {
     if (!g_fst.empty()) return;
     const auto path = game_folder() / "sys" / "fst.bin";
+    std::error_code size_error;
+    const uintmax_t size = std::filesystem::file_size(path, size_error);
+    if (!size_error && size > kMaxFstSize)
+        rt::fatal(nullptr, "the disc's file table %s is larger than Wii memory", qilin::utf8_path(path).c_str());
     std::vector<uint8_t> d;
     if (FILE* f = rt::open_file(path, "rb")) {
         uint8_t buf[65536];
-        for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) d.insert(d.end(), buf, buf + n);
+        for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) {
+            if (n > kMaxFstSize - d.size()) {
+                std::fclose(f);
+                rt::fatal(nullptr, "the disc's file table %s is larger than Wii memory", qilin::utf8_path(path).c_str());
+            }
+            d.insert(d.end(), buf, buf + n);
+        }
         const bool complete = std::feof(f) != 0 && std::ferror(f) == 0;
         std::fclose(f);
         if (!complete) rt::fatal(nullptr, "cannot finish reading the disc's file table %s", qilin::utf8_path(path).c_str());
@@ -199,25 +211,32 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     const Entry& e = g_fst[it->second];
     if (uint64_t{offset} + length > ((uint64_t{e.size} + 31) & ~uint64_t{31}))
         rt::fatal(&c, "DVD read past the end of %s (%u bytes at %u)", e.path.c_str(), length, offset);
+    if (length == 0) return 0;
     const auto host = game_folder() / "files" / e.path;
-    // One try at the read: false (with why) if the file can't be opened or gives less than it holds.
+    const uint32_t data_size = offset < e.size ? std::min(length, e.size - offset) : 0;
+    const auto read_tail = [&] {
+        if (data_size < length)
+            read_following((uint64_t{e.start} << 2) + offset + data_size, rt::guest_ptr(addr + data_size), length - data_size);
+    };
+    if (data_size == 0) {
+        read_tail();
+        return static_cast<int32_t>(length);
+    }
+    // Read only the bytes owned by this file. Sector padding comes from the
+    // following disc ranges and must not depend on bytes outside this file.
     const auto read = [&](const char*& why) {
         FILE* f = rt::open_file(host, "rb");
         if (!f) {
             why = "it can't be opened";
             return false;
         }
-        std::memset(rt::guest_ptr(addr), 0, length);
         const bool sought = rt::seek_file(f, offset, SEEK_SET);
-        const size_t got = sought ? rt::read_file_to_guest(f, rt::guest_ptr(addr), length) : 0;
+        const size_t got = sought ? rt::read_file_to_guest(f, rt::guest_ptr(addr), data_size) : 0;
+        const bool complete = got == data_size && std::ferror(f) == 0;
         std::fclose(f);
-        why = "a short read";
-        if (!sought || (got < length && offset + got < e.size)) return false;
-        // Past the end of the file, up to the 32-byte unit: what follows it on the disc.
-        if (uint64_t{offset} + length > e.size) {
-            const uint32_t from = std::max(offset, e.size);
-            read_following((uint64_t{e.start} << 2) + from, rt::guest_ptr(addr + (from - offset)), offset + length - from);
-        }
+        why = sought ? "a short read" : "it can't be seeked";
+        if (!complete) return false;
+        read_tail();
         return true;
     };
     const char* why = "";
