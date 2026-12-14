@@ -19,6 +19,8 @@
 // the main thread. Runtime code: no std::format.
 #pragma once
 
+#include "qilin/host/menu_shortcut.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -76,6 +78,7 @@ public:
     void frame_shown();
 
 private:
+    qilin::MenuShortcut menu_shortcut_;
     bool handle(const void* sdl_event);
     void toggle();
     void close();
