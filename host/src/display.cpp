@@ -416,6 +416,7 @@ struct Display::Impl {
     uint32_t last_w = 0, last_h = 0, last_lines = 0;
     float last_aspect = 16.0f / 9.0f;
     bool shown_any = false;
+    bool headless_pixels_ready = false;
     FrameTimes times;
     std::string mode_note;  // what fullscreen chose, and why (even_mode)
     std::chrono::steady_clock::time_point last_new{};  // when the last new picture was presented
@@ -1429,6 +1430,7 @@ bool Display::Impl::show(VkImage src, VkImageView view, uint32_t sw, uint32_t sh
         si.pSignalSemaphoreInfos = &signal;
     }
     check(vkQueueSubmit2(d.gpu.queue, 1, &si, d.done), "vkQueueSubmit2");
+    if (!d.window) d.headless_pixels_ready = true;
     if (d.window) {
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         pi.waitSemaphoreCount = 1;
@@ -1545,7 +1547,7 @@ bool Display::fsr_available() const { return impl_->post.fsr_available(); }
 std::vector<uint8_t> Display::read_back() {
     Impl& d = *impl_;
     if (d.window) die("read_back is for headless displays");
-    if (!d.shown_any) return {};
+    if (!d.headless_pixels_ready) return {};
     check(vkWaitForFences(d.gpu.device, 1, &d.done, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     Buffer out = Buffer::host_visible(d.gpu, VkDeviceSize{d.target.width} * d.target.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     check(vkResetFences(d.gpu.device, 1, &d.done), "vkResetFences");
