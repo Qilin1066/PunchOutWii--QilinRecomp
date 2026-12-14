@@ -1189,6 +1189,7 @@ int main(int argc, char** argv) {
         // after it came). Not while VI shows nothing or before a frame is held: then, and at the
         // game's own rate, the path below, which shows each frame as VI shows it and nothing else.
         const punchout::gx::Frame* newest = between ? renderer->held() : nullptr;
+        bool presented = false;
         if (newest && vi_xfb) {
             const bool vsynced = display->sdl_window() && display->picture().vsync;
             uint64_t now = clock_ns(), seen = now;
@@ -1225,10 +1226,10 @@ int main(int argc, char** argv) {
             }
             if (!x) continue;  // (no picture of it yet)
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-            const bool presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
+            presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
             shown_image = x;
             if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
-            if (frame_came) steer_to_vblank();
+            if (presented && frame_came) steer_to_vblank();
         } else {
             if (!vi_new) {
                 if (between) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (frames aren't waited for above)
@@ -1237,21 +1238,21 @@ int main(int argc, char** argv) {
             shown_phase = 1.0;
             if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
                 renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-                const bool presented = display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
+                presented = display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
                 shown_image = x;
                 if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
-                steer_to_vblank();
+                if (presented) steer_to_vblank();
             } else {
                 uint64_t s2 = sequence - 1;
                 if (punchout::take_frame(&s2, 0, rgba, w, h)) {
                     if (renderer) renderer->set_shown(nullptr);
-                    const bool presented = display->present(w, h, rgba.data(), console_shape, h);
+                    presented = display->present(w, h, rgba.data(), console_shape, h);
                     shown_image = nullptr, shown_w = w, shown_h = h;
                     if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
                 }
             }
         }
-        if (!dump.empty() && ++shown % every == 0) {
+        if (presented && !dump.empty() && ++shown % every == 0) {
             const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
                 const auto path = dump / name;
                 if (!rt::write_ppm(path, px, 1280, 720, 1280, 720))
@@ -1280,8 +1281,8 @@ int main(int argc, char** argv) {
                     }
                     if (!x) break;
                     renderer->set_shown(x);
-                    display->present_image(x->image, x->view, x->width, x->height, console_shape * kept->widening,
-                                           vi_h ? vi_h : x->height / renderer_scale);
+                    if (!display->present_image(x->image, x->view, x->width, x->height, console_shape * kept->widening,
+                                                vi_h ? vi_h : x->height / renderer_scale)) continue;
                     std::snprintf(name, sizeof name, "frame%05llu_%uof%u%s.ppm", static_cast<unsigned long long>(shown / every), k,
                                   dump_burst, blended || k == dump_burst ? "" : "_unblended");
                     write(name, display->read_back(), phase);
