@@ -14,10 +14,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace punchout {
 
@@ -54,56 +54,80 @@ public:
     // 6.7 ms by its own alarm, and the DMA's buffers take them at their own pace.
     static constexpr size_t kBlock = 40, kMost = 4 * kBlock;
 
-    void reset() { decoder_.reset(), queue_.clear(), at_ = 0, last_ = 0, playing_ = false; }
+    void reset() {
+        decoder_.reset();
+        discard_playback();
+    }
+
+    // Dropping late audio must not change the ADPCM state for the next packet.
+    void discard_playback() {
+        first_ = size_ = 0;
+        at_ = 0;
+        last_ = 0;
+        playing_ = false;
+    }
     void set_volume(unsigned v) { volume_ = std::min(v, 127u); }  // the remote's own, 0 to 127
     void set_muted(bool m) { muted_ = m; }
 
     // A block from the game (WPADSendStreamData).
     void send(const uint8_t* bytes, size_t n) {
+        if (n == 0) return;
         ++blocks_, loud_ += std::any_of(bytes, bytes + n, [](uint8_t b) { return b != 0x00 && b != 0x88 && b != 0x80 && b != 0x08; });
-        const size_t had = queue_.size();
-        queue_.resize(had + 2 * n);
-        decoder_.decode(bytes, n, queue_.data() + had);
-        if (queue_.size() > kMost) queue_.erase(queue_.begin(), queue_.end() - static_cast<std::ptrdiff_t>(kMost));  // (the game ran ahead: the oldest goes)
+        for (size_t i = 0; i < n; ++i) {
+            enqueue(decoder_.code(bytes[i] >> 4));
+            enqueue(decoder_.code(bytes[i] & 15));
+        }
     }
 
-    // Add `frames` of sound at `rate` to interleaved stereo, saturating. Linear between samples
-    // (the remote's own speaker is far cruder than that).
-    void mix(int16_t* left_right, size_t frames, unsigned rate, bool on) {
+    // Add a mono contribution; the DMA mixer clips after combining all speakers.
+    void mix(int32_t* mono, size_t frames, unsigned rate, bool on) {
+        if (frames == 0 || rate == 0) return;
         if (!playing_) {
-            if (queue_.size() < 2 * kBlock) return;  // a block in hand before it starts, so the next arrives in time
+            if (size_ < 2 * kBlock) return;  // a block in hand before it starts, so the next arrives in time
             playing_ = true;
         }
-        const uint32_t step = static_cast<uint32_t>((uint64_t{kRate} << 16) / rate);  // 16.16 samples a frame
+        constexpr uint32_t one = 0x10000;
+        const uint32_t step = static_cast<uint32_t>((uint64_t{kRate} << 16) / rate);
         for (size_t i = 0; i < frames; ++i) {
-            if (queue_.empty()) {  // ran out: silence until there's a cushion again
-                playing_ = false;
-                last_ = 0;
+            const int32_t a = last_, b = queue_[first_];
+            const int32_t s = a + (((b - a) * static_cast<int32_t>(at_ >> 4)) >> 12);
+            if (on && !muted_) mono[i] += s * static_cast<int32_t>(volume_) / 127;
+            at_ += step;
+            const size_t played = at_ / one;
+            if (played >= size_) {
+                // Rearm buffering even when the last frame in this call drains the queue.
+                discard_playback();
                 return;
             }
-            const int32_t a = last_, b = queue_.front();
-            const int32_t s = a + (((b - a) * static_cast<int32_t>(at_ >> 4)) >> 12);
-            if (on && !muted_) {
-                const int32_t v = s * static_cast<int32_t>(volume_) / 127;
-                left_right[2 * i] = static_cast<int16_t>(std::clamp(left_right[2 * i] + v, -32768, 32767));
-                left_right[2 * i + 1] = static_cast<int16_t>(std::clamp(left_right[2 * i + 1] + v, -32768, 32767));
-            }
-            at_ += step;
-            while (at_ >= 0x10000 && !queue_.empty()) {
-                at_ -= 0x10000;
-                last_ = queue_.front();
-                queue_.erase(queue_.begin());
+            if (played != 0) {
+                last_ = queue_[(first_ + played - 1) % kMost];
+                first_ = (first_ + played) % kMost;
+                size_ -= played;
+                at_ %= one;
             }
         }
     }
 
-    size_t queued() const { return queue_.size(); }
+    size_t queued() const { return size_; }
     // Blocks sent since the last call, and how many of them weren't silence (for the log).
     void take_counts(uint64_t& blocks, uint64_t& loud) { blocks = blocks_, loud = loud_, blocks_ = loud_ = 0; }
 
 private:
+    void enqueue(int16_t sample) {
+        if (size_ == kMost) {
+            // Keep the preceding sample for interpolation into the retained audio.
+            if (playing_) last_ = queue_[first_];
+            queue_[first_] = sample;
+            first_ = (first_ + 1) % kMost;
+        } else {
+            queue_[(first_ + size_) % kMost] = sample;
+            ++size_;
+        }
+    }
+
     SpeakerDecoder decoder_;
-    std::vector<int16_t> queue_;
+    std::array<int16_t, kMost> queue_{};
+    size_t first_ = 0, size_ = 0;
     uint32_t at_ = 0;      // 16.16 of the way from last_ to the queue's front
     int16_t last_ = 0;
     unsigned volume_ = 64;

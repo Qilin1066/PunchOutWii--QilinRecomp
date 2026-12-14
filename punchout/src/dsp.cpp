@@ -210,23 +210,34 @@ uint16_t microcode_control_read() {
 
 // --- audio DMA ---
 
+void discard_speaker_audio() {
+    for (Speaker& speaker : g_speakers) speaker.discard_playback();
+}
+
 void play(Cpu* c, uint32_t source, uint32_t blocks) {
     ++g_stats.dma_periods;
     const uint32_t frames = blocks * 8;
     g_stats.frames += frames;
-    if (!g_sink) return;
-    const uint8_t* p = dsp::physical(c, source, blocks * 32);
-    static thread_local std::vector<int16_t> out;
-    out.resize(size_t(frames) * 2);
-    for (uint32_t i = 0; i < frames; ++i) {  // right, left in the buffer
-        const auto s = [&](uint32_t k) { return static_cast<int16_t>((p[k] << 8) | p[k + 1]); };
-        out[2 * i] = s(4 * i + 2);
-        out[2 * i + 1] = s(4 * i);
+    if (!g_sink) {
+        discard_speaker_audio();
+        return;
     }
-    // The Wii Remotes' speakers, which the console plays from the remotes in the player's hands:
-    // here from the PC's speakers, with the rest.
+    const uint8_t* p = dsp::physical(c, source, blocks * 32);
+    static thread_local std::vector<int32_t> mono;
+    static thread_local std::vector<int16_t> out;
+    mono.assign(frames, 0);
+    out.resize(size_t(frames) * 2);
+
     const bool speakers = g_speakers_on.load(std::memory_order_relaxed);
-    for (Speaker& sp : g_speakers) sp.mix(out.data(), frames, g_dma_rate, speakers);
+    for (Speaker& speaker : g_speakers) speaker.mix(mono.data(), frames, g_dma_rate, speakers);
+    for (uint32_t i = 0; i < frames; ++i) {  // right, left in the buffer
+        const auto sample = [&](uint32_t k) {
+            const auto dma = static_cast<int16_t>((p[k] << 8) | p[k + 1]);
+            return static_cast<int16_t>(std::clamp(int32_t{dma} + mono[i], -32768, 32767));
+        };
+        out[2 * i] = sample(4 * i + 2);
+        out[2 * i + 1] = sample(4 * i);
+    }
     g_sink(out.data(), frames, g_dma_rate, g_sink_user);
 }
 
@@ -249,8 +260,12 @@ void poll() {
     // asks AX for a fresh one now. (Leaving without either played the stale buffer a period late
     // and put off the interrupt that queues the next.)
     const bool stalled = now - end >= kTimerHz / 10;
-    if (stalled) rt::log("audio: %llu ms behind, skipping ahead", static_cast<unsigned long long>((now - end) * 1000 / kTimerHz));
-    else play(nullptr, g_dma_current, g_dma_blocks);
+    if (stalled) {
+        rt::log("audio: %llu ms behind, skipping ahead", static_cast<unsigned long long>((now - end) * 1000 / kTimerHz));
+        discard_speaker_audio();
+    } else {
+        play(nullptr, g_dma_current, g_dma_blocks);
+    }
     g_dma_t0 = stalled ? now : end;
     g_dma_current = g_dma_source;
     g_dma_blocks = g_dma_control & 0x7FFF;
