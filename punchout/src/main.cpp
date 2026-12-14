@@ -685,6 +685,7 @@ int main(int argc, char** argv) {
         qilin::host::Display::Options o;
         o.title = "Punch-Out!!";
         o.headless = offscreen;
+        if (!offscreen) o.controller_history = data / "controller-paths";
         o.fullscreen = settings.fullscreen;
         o.monitor = settings.monitor;
         o.picture = punchout::picture_of(settings);
