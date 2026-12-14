@@ -634,16 +634,17 @@ void replay_due(uint64_t now) {
     g_replay_stale.store(now + kTimerHz / 250, std::memory_order_relaxed);
     rt::g_poll_due.store(true, std::memory_order_relaxed);
 }
-void publish_deadline(uint64_t t, uint64_t now) {
+void publish_deadline(uint64_t t) {
     const uint64_t was = g_due_at.exchange(t, std::memory_order_relaxed);
-    g_published_at.store(now, std::memory_order_relaxed);
+    // In replay, reading the clock itself checks the published deadline.
+    g_published_at.store(time_base(), std::memory_order_relaxed);
     // The wake stays set even if the clock is about to start an older wait.
     if (t < was && g_clock_running.load(std::memory_order_relaxed)) wake_clock();
 }
 }  // namespace
 
 void note_deadline(uint64_t t) {
-    if (t < g_due_at.load(std::memory_order_relaxed)) publish_deadline(t, time_base());
+    if (t < g_due_at.load(std::memory_order_relaxed)) publish_deadline(t);
 }
 
 uint64_t next_timer_deadline(bool& exact) {
@@ -656,7 +657,7 @@ uint64_t next_timer_deadline(bool& exact) {
     // An inexact one just before an exact one is met on time too: a wake as late as the OS's
     // slack (up to a couple of milliseconds) would make the exact one late with it.
     exact = t_exact != UINT64_MAX && t_exact - t <= kTimerHz / 500;
-    publish_deadline(t, time_base());
+    publish_deadline(t);
     return t;
 }
 uint64_t next_timer_deadline() {
