@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.25.2] - 2026-12-14
+
+### Fixed
+
+- Fixed Windows launchers reporting a complete player kit as incomplete when opening the icon object or another file with an extended-length path. [Issue #4](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/issues/4)
+
 ## [0.25.1] - 2026-12-13
 
 ### Added
