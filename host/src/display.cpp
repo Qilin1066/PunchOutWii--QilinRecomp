@@ -210,10 +210,12 @@ struct Display::Impl {
         uint32_t buttons = 0;
         float stick_x = 0, stick_y = 0;
         bool rumbling = false;
+        bool awaiting_release = false;
         bool pressed = false;  // a button seen since it was opened (said once; it has joined)
     };
     std::vector<Pad> pads;                // every controller, as opened
     uint64_t next_pad_scan = 0;
+    bool pad_topology_changed = false;
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
     std::array<std::string, 2> selected;
     std::vector<std::string> joined;   // in the order each first had a button pressed
@@ -247,11 +249,13 @@ struct Display::Impl {
         if (path && *path) last_paths[key] = path;
         Pad entry;
         entry.pad = pad; entry.id = id; entry.key = key;
+        entry.pressed = std::find(joined.begin(), joined.end(), key) != joined.end();
         pads.push_back(std::move(entry));
+        pad_topology_changed = true;
         const char* name = SDL_GetGamepadName(pad);
         say("controllers: \"%s\" connected (press a button to check it)", name ? name : "a controller");
     }
-    void close_pad(SDL_JoystickID id, bool reassign = true) {
+    void close_pad(SDL_JoystickID id) {
         for (size_t i = 0; i < pads.size(); ++i)
             if (pads[i].id == id) {
                 const char* name = SDL_GetGamepadName(pads[i].pad);
@@ -259,27 +263,27 @@ struct Display::Impl {
                 SDL_RumbleGamepad(pads[i].pad, 0, 0, 0);
                 SDL_CloseGamepad(pads[i].pad);
                 pads.erase(pads.begin() + static_cast<std::ptrdiff_t>(i));
-                if (reassign) {
-                    fill_automatic_places();
-                }
+                pad_topology_changed = true;
                 return;
             }
     }
     void close_disconnected_pads() {
-        bool removed = false;
         for (size_t i = pads.size(); i > 0;) {
             --i;
-            if (SDL_GamepadConnected(pads[i].pad)) continue;
-            close_pad(pads[i].id, false);
-            removed = true;
+            if (!SDL_GamepadConnected(pads[i].pad)) close_pad(pads[i].id);
         }
-        if (!removed) return;
-        fill_automatic_places();
     }
+
     void refresh_gamepads(bool force_scan) {
         close_disconnected_pads();
         if (force_scan || SDL_GetTicks() >= next_pad_scan) open_all_pads();
+        // A remove and add can describe the same controller changing modes.
+        // Give it a chance to reclaim its identity before filling vacancies.
+        if (!pad_topology_changed) return;
+        pad_topology_changed = false;
+        fill_automatic_places();
     }
+
     void open_all_pads() {
         next_pad_scan = SDL_GetTicks() + 1000;
         int n = 0;
@@ -1064,7 +1068,9 @@ bool Display::poll() {
             d.stick_x = pad.stick_x, d.stick_y = pad.stick_y;
         pad.buttons = held;
         b |= held;
-        if (!pad.pressed && held) {
+        const bool join_pressed = held;
+        if (!join_pressed) pad.awaiting_release = false;
+        if (!pad.pressed && !pad.awaiting_release && join_pressed) {
             pad.pressed = true;
             d.join_pad(pad);
             say("controllers: \"%s\" works (buttons 0x%x)", SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "the controller", held);
@@ -1125,7 +1131,14 @@ void Display::set_player_controllers(const std::string& first, const std::string
     impl_->selected = {first, second};
     impl_->fill_automatic_places();
 }
-void Display::reset_player_order() { rumble(false); impl_->joined.clear(); for (auto& pad : impl_->pads) pad.pressed = false; }
+void Display::reset_player_order() {
+    rumble(false);
+    impl_->joined.clear();
+    for (auto& pad : impl_->pads) {
+        pad.pressed = false;
+        pad.awaiting_release = pad.buttons != 0;
+    }
+}
 bool Display::pad_connected(int place) const { return impl_->pad_at(place) != nullptr; }
 std::string Display::player_controller_name(int place) const {
     const Impl::Pad* pad = impl_->pad_at(place);
