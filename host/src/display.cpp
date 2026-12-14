@@ -1002,7 +1002,9 @@ bool Display::poll() {
     SDL_Event e;
     d.moved = false;
     const SDL_WindowID window_id = SDL_GetWindowID(d.window);
+    SDL_MouseButtonFlags mouse_pressed = 0;
     const auto clear_focus_input = [&] {
+        mouse_pressed = 0;
         d.buttons = 0; d.stick_x = d.stick_y = 0;
         for (Impl::Pad& pad : d.pads) { pad.buttons = pad.analog_held = 0; pad.stick_x = pad.stick_y = 0; }
         rumble(false);
@@ -1071,12 +1073,22 @@ bool Display::poll() {
         if (d.hook && d.hook(&e)) continue;
         if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.windowID == window_id) {
             update_mouse(e.motion.x, e.motion.y);
+        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            const SDL_MouseButtonFlags button = e.button.button == SDL_BUTTON_LEFT ? SDL_BUTTON_LMASK : 0;
+            if (button) {
+                // A button event includes its own aim even without motion.
+                // Keep a press that is already released when we read the
+                // held buttons at the end of the event queue.
+                update_mouse(e.button.x, e.button.y);
+                mouse_pressed |= button;
+            }
         } else if (e.type == SDL_EVENT_WINDOW_MOUSE_ENTER && SDL_GetMouseFocus() == d.window) {
             float x = 0, y = 0;
             SDL_GetMouseState(&x, &y);
             update_mouse(x, y);
         }
-        if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {  // (its motion stopped at the edge: the pointer would stay on there)
+        if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            mouse_pressed = 0;  // (its motion stopped at the edge: the pointer would stay on there)
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(d.window, &w, &h);
             mouse_off_window(d.mouse_x, d.mouse_y, float(w), float(h), d.pic_w, d.pic_h);
@@ -1148,7 +1160,7 @@ bool Display::poll() {
             say("controllers: \"%s\" works (buttons 0x%x)", SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "the controller", held);
         }
     }
-    if (SDL_GetMouseFocus() == d.window && (SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_LMASK)) b |= kPadClick;
+    if (SDL_GetMouseFocus() == d.window && ((SDL_GetMouseState(nullptr, nullptr) | mouse_pressed) & SDL_BUTTON_LMASK)) b |= kPadClick;
     if (d.log_input && b != d.logged) say("input: buttons 0x%05x", b);
     d.logged = b;
     d.buttons = b;
