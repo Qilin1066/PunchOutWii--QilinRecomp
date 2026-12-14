@@ -40,17 +40,24 @@ enum : uint16_t {
 };
 constexpr int16_t kOneG = 104;  // the accelerometer's 1 g, as Dolphin's default calibration gives it
 constexpr uint64_t kSampleTicks = kTimerHz / 200;  // the remote reports at 200 Hz
+constexpr uint64_t kQueuedSamples = 8;  // At most 40 ms of reports await guest interrupt delivery.
 
 uint32_t g_connect_cb[4] = {}, g_extension_cb[4] = {}, g_sampling_cb[4] = {};
 uint32_t g_format[4] = {};
 constexpr uint32_t kRemotes = 2;
 bool g_connected[kRemotes] = {};  // once the channel's connect callback has run
+bool g_connecting[kRemotes] = {}, g_disconnecting[kRemotes] = {};
+uint64_t g_pending_samples[kRemotes] = {}, g_sample_epoch[kRemotes] = {};
 bool g_motor_enabled = true, g_dpd[4] = {}, g_speaker[4] = {};
 uint8_t g_speaker_volume = 0x40;
 uint64_t g_next_sample[kRemotes] = {};
 uint64_t g_next_look = 0;  // when to look again for the second player's controller coming or going
 
 bool here(uint32_t ch) { return ch < kRemotes && g_connected[ch]; }
+
+bool present(uint32_t ch) {
+    return ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed));
+}
 
 uint16_t wii_buttons(uint32_t ch) {
     static constexpr uint16_t kBits[kControlCount] = {
@@ -73,7 +80,11 @@ void later(uint32_t cb, uint32_t a0, uint32_t a1) {
 // when a callback is set on a remote that is already on: the console's remotes take seconds to
 // connect, after everything has set its callback, so each one set learns of the remote.
 void connect(uint32_t ch) {
+    if (g_connecting[ch]) return;
+    g_connecting[ch] = true;
     post_interrupt([ch](Cpu& c) {
+        g_connecting[ch] = false;
+        if (!g_connect_cb[ch] || !present(ch)) return;
         if (!g_connected[ch]) g_next_sample[ch] = 0;
         g_connected[ch] = true;
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNone);
@@ -81,10 +92,18 @@ void connect(uint32_t ch) {
     });
 }
 void disconnect(uint32_t ch) {
+    if (g_disconnecting[ch]) return;
+    g_disconnecting[ch] = true;
     post_interrupt([ch](Cpu& c) {
-        if (!g_connected[ch]) return;
+        g_disconnecting[ch] = false;
+        if (!g_connected[ch] || present(ch)) return;
         g_connected[ch] = false;
+        ++g_sample_epoch[ch];
+        g_pending_samples[ch] = 0;
         g_dpd[ch] = g_speaker[ch] = false;
+        g_speakers[ch].reset();
+        g_speakers[ch].set_muted(false);
+        if (ch == 1) g_rumble2.store(false, std::memory_order_relaxed);
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNoController);
     });
 }
@@ -94,19 +113,24 @@ void poll_remotes() {
     // The second player's controller, coming or going (looked for 20 times a second).
     if (now >= g_next_look) {
         g_next_look = now + kTimerHz / 20;
-        const bool there = g_player2.load(std::memory_order_relaxed);
+        const bool there = present(1);
         if (there && !g_connected[1] && g_connect_cb[1]) connect(1);
-        if (!there && g_connected[1]) {
-            g_rumble2.store(false, std::memory_order_relaxed);
-            disconnect(1);
-        }
+        if (!there && g_connected[1]) disconnect(1);
     }
     for (uint32_t ch = 0; ch < kRemotes; ++ch) {
         if (!g_connected[ch] || !g_sampling_cb[ch]) continue;
         if (g_next_sample[ch] == 0) g_next_sample[ch] = now;
-        while (now >= g_next_sample[ch]) {
-            g_next_sample[ch] += kSampleTicks;
-            later(g_sampling_cb[ch], ch, 0);
+        if (now < g_next_sample[ch]) continue;
+        const uint64_t elapsed = (now - g_next_sample[ch]) / kSampleTicks + 1;
+        g_next_sample[ch] += elapsed * kSampleTicks;
+        const uint64_t count = std::min(elapsed, kQueuedSamples - g_pending_samples[ch]);
+        g_pending_samples[ch] += count;
+        for (uint64_t i = 0; i < count; ++i) {
+            post_interrupt([ch, epoch = g_sample_epoch[ch]](Cpu& c) {
+                if (g_sample_epoch[ch] != epoch) return;
+                --g_pending_samples[ch];
+                if (g_connected[ch] && g_sampling_cb[ch]) guest_callback(c, g_sampling_cb[ch], ch, 0);
+            });
         }
     }
 }
@@ -142,7 +166,7 @@ void WPADSetConnectCallback(Cpu& c) {  // (chan, cb) -> the previous one
     g_connect_cb[ch] = c.r[4];
     c.r[3] = was;
     // A remote that is already on connects: the first always is, the second while its player's controller is there.
-    if (g_connect_cb[ch] && (ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed)))) connect(ch);
+    if (g_connect_cb[ch] && present(ch)) connect(ch);
 }
 void WPADSetExtensionCallback(Cpu& c) {
     const uint32_t ch = c.r[3] & 3, was = g_extension_cb[ch];
