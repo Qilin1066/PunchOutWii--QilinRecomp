@@ -1,11 +1,9 @@
-# The experimental Android download, as Mario Kart: Double Dash's: the ARM64
-# runtime (lib/libpunchout_android_kit.a) with the Gradle app, and a Windows
-# setup that builds a personal APK from the player's own extracted disc. Nothing here holds game
-# code: the APK assembled below has empty stand-in tables and isn't kept.
-name: Experimental Android download
+name: Legacy Android kit validation
+
+# Build and smoke-test the older PC-assisted Android kit on demand.
+# GitHub Actions stores the validation artifacts. Players can download
+# the on-device APK from the dedicated Android preview release.
 on:
-  push:
-    branches: ['**']
   workflow_dispatch:
     inputs:
       source_ref:
@@ -14,7 +12,7 @@ on:
         type: string
         default: ''
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -93,28 +91,6 @@ jobs:
           name: android-arm64-experimental
           path: ${{ env.ASSET }}
           retention-days: 14
-      - name: Attach experimental kit to versioned release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          notes='Experimental Android kit: Android 13+, ARM64 and a Vulkan 1.3 GPU driver are required. On a Windows PC, the android-setup-windows-x64.zip builds a personal app from your own extracted disc (Europe/Australia, R7PP01, revision 1), which you copy to your phone with the disc folder; android-arm64.zip builds the same by hand (its README.txt). Touch controls (the remote held sideways) can be switched off in the app; Settings opens the settings menu, which takes touch. The maintainer has not tested a physical Android device. No game code or playable app is distributed.'
-          # The other systems' workflows may create the release first; retry while they do.
-          for attempt in 1 2 3 4 5; do
-            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
-              gh release view "$GITHUB_REF_NAME" --json body --jq .body > android-release-notes.txt
-              if ! grep -Fq 'Experimental Android kit' android-release-notes.txt; then
-                printf '\n\n%s\n' "$notes" >> android-release-notes.txt
-                gh release edit "$GITHUB_REF_NAME" --notes-file android-release-notes.txt
-              fi
-              exit 0
-            fi
-            sleep 20
-          done
-          gh release create "$GITHUB_REF_NAME" "$ASSET" --title "Punch-Out!! QilinRecomp $VERSION" \
-            --notes "$notes Changes: CHANGELOG.md."
-
   windows-builder:
     needs: android
     runs-on: windows-2022
@@ -162,11 +138,3 @@ jobs:
           name: android-windows-builder
           path: ${{ env.WINDOWS_ASSET }}
           retention-days: 14
-      - name: Attach Windows Android builder
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "$env:GITHUB_REF_NAME" "$env:WINDOWS_ASSET" --clobber
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
