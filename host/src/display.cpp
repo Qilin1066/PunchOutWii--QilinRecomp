@@ -911,6 +911,14 @@ bool Display::poll() {
         rumble(false);
         d.moved = false;
     };
+    const auto update_mouse = [&](float x, float y) {
+        const float density = SDL_GetWindowPixelDensity(d.window);
+        const float pixel_x = x * density, pixel_y = y * density;
+        if (!std::isfinite(pixel_x) || !std::isfinite(pixel_y)) return;
+        d.mouse_x = pixel_x;
+        d.mouse_y = pixel_y;
+        d.moved = true;
+    };
     while (SDL_PollEvent(&e)) {
         if (!accepts_event(e, window_id)) continue;
         // Clear input even when focus returns before this poll drains the queue.
@@ -952,15 +960,18 @@ bool Display::poll() {
         }
         if (d.hook && d.hook(&e)) continue;
         if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.windowID == window_id) {
-            const float density = SDL_GetWindowPixelDensity(d.window);
-            d.mouse_x = e.motion.x * density;
-            d.mouse_y = e.motion.y * density;
-            d.moved = true;
+            update_mouse(e.motion.x, e.motion.y);
+        } else if (e.type == SDL_EVENT_WINDOW_MOUSE_ENTER && SDL_GetMouseFocus() == d.window) {
+            float x = 0, y = 0;
+            SDL_GetMouseState(&x, &y);
+            update_mouse(x, y);
         }
         if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {  // (its motion stopped at the edge: the pointer would stay on there)
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(d.window, &w, &h);
             mouse_off_window(d.mouse_x, d.mouse_y, float(w), float(h), d.pic_w, d.pic_h);
+            // A queued focus-lost event can clear ordinary motion before the leave is reported.
+            d.moved_unfocused = true;
             d.moved = true;
         }
     }
