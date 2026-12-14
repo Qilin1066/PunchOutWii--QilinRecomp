@@ -774,13 +774,18 @@ int main(int argc, char** argv) {
     };
     look_up_controls();
 
-    const auto dump = offscreen ? rt::environment_path("PUNCHOUT_DUMP") : std::filesystem::path{};
+    const auto dump_root = offscreen ? rt::environment_path("PUNCHOUT_DUMP") : std::filesystem::path{};
+    std::filesystem::path dump;
     std::ofstream dump_index;
-    if (!dump.empty()) {
-        std::filesystem::create_directories(dump);
-        dump_index.open(dump / "frames.csv", std::ios::trunc);
-        if (!dump_index) rt::fatal(nullptr, "cannot write capture frame index");
-        dump_index << "file,vi_retrace\n";
+    if (!dump_root.empty()) {
+        std::error_code error;
+        dump = rt::open_frame_dump(dump_root, error);
+        if (error) rt::fatal(nullptr, "cannot prepare capture folder %s: %s", qilin::utf8_path(dump_root).c_str(),
+                             error.message().c_str());
+        const auto index = dump / "frames.csv";
+        dump_index.open(index, std::ios::app);
+        if (!dump_index) rt::fatal(nullptr, "cannot open capture frame index %s", qilin::utf8_path(index).c_str());
+        rt::log("writing frame dumps to %s", qilin::utf8_path(dump).c_str());
     }
     const uint64_t every = std::max<uint64_t>(1, rt::env_integer<uint64_t>("PUNCHOUT_DUMP_EVERY").value_or(60));
     const std::vector<Press> presses = scripted_input(std::getenv("PUNCHOUT_INPUT"));
