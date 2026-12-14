@@ -271,6 +271,9 @@ struct Display::Impl {
     Pad* pad_at(int place) {
         if (place < 0 || place > 1) return nullptr;
         const std::string* key = &selected[static_cast<size_t>(place)];  // (not a copy: a pass asks for each place twice)
+        // Saved bindings can contain duplicates. The first explicit port owns the pad.
+        if (!key->empty() && std::find(selected.begin(), selected.begin() + place, *key) != selected.begin() + place)
+            return nullptr;
         if (key->empty()) {
             int automatic = place == 1 && selected[0].empty() ? 1 : 0;
             for (const std::string& joined_key : joined) {
@@ -726,9 +729,22 @@ std::string controller_key(const std::string& family, const char* path, const st
     if (path && *path)
         for (const auto& [key, last] : last_paths)
             if (last == path && key.starts_with(numbered) && unused(key)) return key;
+    // A known anonymous device is identified by its transport path. Do not give
+    // its key to a controller arriving on an unknown path. A unique serial can
+    // follow the same controller to another port.
+    bool reserve_paths = family.find(":n:") != std::string::npos;
+    if (!reserve_paths) {
+        unsigned remembered = 0;
+        for (const auto& [key, last] : last_paths) {
+            if (key.starts_with(numbered) && ++remembered == 2) {
+                reserve_paths = true;
+                break;
+            }
+        }
+    }
     for (unsigned index = 0;; ++index) {
         std::string key = numbered + std::to_string(index);
-        if (unused(key)) return key;
+        if (unused(key) && (!reserve_paths || !last_paths.contains(key))) return key;
     }
 }
 
