@@ -745,6 +745,7 @@ std::string settings_text(const Settings& s) {
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "punchout.ini"; }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
+    if (!s.save_allowed) return false;
     return qilin::rt::write_file_atomically(settings_file(folder), settings_text(s));
 }
 
@@ -752,9 +753,9 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::filesystem::path file = settings_file(folder), old = folder / "settings.ini";
     // A mistake in a file (an edit, a setting from another version) needn't stop the game: the
     // lines that read are kept, the others go back to their defaults, and the caller is told.
-    const auto keep_going = [&](const std::filesystem::path& from, const std::string& text, bool legacy, const std::filesystem::path& backup, bool repaired = true) {
-        std::vector<std::string> errors;
-        Settings s = parse_settings_keeping_going(text, errors, legacy);
+    const auto report_recovery = [&](const std::filesystem::path& from, Settings s,
+                                     const std::vector<std::string>& errors, const std::filesystem::path& backup,
+                                     bool repaired) {
         const std::string name = qilin::utf8_path(from.filename());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", qilin::utf8_path(from).c_str(), e.c_str());
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", qilin::utf8_path(from).c_str(),
@@ -764,6 +765,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
             problems->push_back(name + ": " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
                                 " didn't read and went back to the default" + (!backup.empty() ? " (the old file is " + qilin::utf8_path(backup.filename()) + ")" : "") + ":");
             if (!repaired) problems->push_back("  The settings file could not be repaired on disk.");
+            if (!s.save_allowed) problems->push_back("  Settings changes won't be saved this run.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
         }
@@ -782,8 +784,10 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         const auto bad = qilin::settings_io::keep_bad_copy(file, text);
         const bool backed_up = !bad.empty();
         std::vector<std::string> errors;
-        const bool kept = backed_up && save_settings(folder, parse_settings_keeping_going(text, errors, false));
-        return keep_going(file, text, false, bad, kept);
+        s = parse_settings_keeping_going(text, errors, false);
+        s.save_allowed = backed_up;
+        const bool kept = save_settings(folder, s);
+        return report_recovery(file, std::move(s), errors, bad, kept);
     }
     if (!missing)
         qilin::rt::fatal(nullptr, "cannot read %s (the existing settings have been kept)", qilin::utf8_path(file).c_str());
@@ -791,7 +795,11 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     bool legacy_missing = false;
     if (qilin::settings_io::read_text(old, text, legacy_missing)) {  // v0.17.0's: its controls and scale carry over
         std::string error;
-        if (!parse_settings(text, s, error, true)) s = keep_going(old, text, true, {});
+        if (!parse_settings(text, s, error, true)) {
+            std::vector<std::string> errors;
+            auto recovered = parse_settings_keeping_going(text, errors, true);
+            s = report_recovery(old, std::move(recovered), errors, {}, true);
+        }
     } else if (!legacy_missing) {
         qilin::rt::fatal(nullptr, "cannot read the legacy settings %s (the existing settings have been kept)",
                          qilin::utf8_path(old).c_str());

@@ -128,6 +128,10 @@ struct Settings {
     unsigned language = 1;   // 1 English, 2 German, 3 French, 4 Spanish, 5 Italian (the PAL disc's)
     bool widescreen = true;  // 16:9 rather than 4:3
     unsigned sound = 1;      // 0 mono, 1 stereo
+
+    // Session state, never written to the INI. A failed recovery must not
+    // let a later menu save or autosave discard the original file.
+    bool save_allowed = true;
 };
 
 Settings default_settings();
