@@ -11,6 +11,34 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-14
+
+- Fix Windows launchers reporting a complete player kit as incomplete
+- Fix a compiler error in the desktop launcher build
+- Keep guest clock readings consistent across pauses
+- Preserve Wii audio DMA timing across rate changes
+- Keep Wii Remote speaker playback synchronized
+- Guard deferred Wii Remote interrupts across disconnects
+- Keep Nintendo save restores verifiable and retryable
+- Handle long Windows launcher input and tool paths
+- Fix Windows launcher reopening player kit files
+- Publish display state only after a successful present
+- Recover playback across audio device and queue changes
+- Keep Nintendo save restores from replaying after a committed replacement
+- Keep the active Android game intact until its replacement is ready
+- Recover Android on-device builds and serialize game imports
+- Preserve offscreen frame dump runs and validate capture output
+- Record diagnostics only for successfully presented frames
+- Preserve pending F9 reports on exit and track accepted presents
+- Finish F9 reports with the readable frames collected
+- Keep settings navigation in focus and consume picture preview presses
+- Route Escape to active settings widgets and reset menu state between visits
+- Track settings shortcuts in event order and honor binding deadlines
+- Keep settings menus usable after resizing, reopening and controller changes
+- Fix Vulkan settings menu initialization and format recovery
+- Select a compute-capable Vulkan queue from complete device lists
+- Use FSR only for supported viewport upscaling
+
 ## [0.25.2] - 2026-12-14
 
 ### Fixed
