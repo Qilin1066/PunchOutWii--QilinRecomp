@@ -95,7 +95,7 @@ private:
     void end_capture(uint32_t release_buttons);
     bool capture_ready();
     void bind(const Binding& b);
-    void take_capture_frame();
+    bool take_capture_frame();
     void finish_capture();
 
     qilin::host::Display& display_;
@@ -130,7 +130,7 @@ private:
     std::vector<std::vector<uint8_t>> frames_;
     // When F9 was pressed, and the frames shown by then: with no new frame a
     // second later (the game stuck), the picture as it is, once.
-    uint64_t capture_last_frame_ms_ = 0, frames_shown_ = 0;
+    uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
 };
 
