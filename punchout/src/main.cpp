@@ -1034,8 +1034,20 @@ int main(int argc, char** argv) {
 #if defined(QILIN_ANDROID)
             controls |= punchout::android_touch::held();  // the touch controls (android_touch.hpp): player one's, as the keyboard's keys
 #endif
-            if (wait_control_release) {
-                if (!(controls | controls2)) wait_control_release = false;
+            float sx = 0, sy = 0, sx2 = 0, sy2 = 0;
+            if (display) {
+                if (place1 == -1) display->right_stick(sx, sy);
+                else display->pad_right_stick(place1, sx, sy);
+                display->pad_right_stick(place2, sx2, sy2);
+            }
+            const bool input_focused = !display || display->focused();
+            if (!input_focused) wait_control_release = true;
+            const bool block_controls = wait_control_release;
+            const auto moved = [](float x, float y) { return x * x + y * y > 0.10f * 0.10f; };
+            if (block_controls) {
+                if (input_focused && !(controls | controls2) && !moved(sx, sy) && !moved(sx2, sy2))
+                    wait_control_release = false;
+                sx = sy = sx2 = sy2 = 0;
                 controls = controls2 = 0;
             }
             punchout::g_controls.store(controls, std::memory_order_relaxed);
@@ -1045,19 +1057,15 @@ int main(int argc, char** argv) {
             const auto tick = std::chrono::steady_clock::now();
             const float dt = std::clamp(std::chrono::duration<float>(tick - last).count(), 0.0f, 0.05f);
             last = tick;
-            float mx, my, sx = 0, sy = 0;
-            if (display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
+            float mx, my;
+            if (!block_controls && display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
             for (const Point& p : points)
                 if (now >= p.at && now < p.at + 0.2) cursor_x = p.x, cursor_y = p.y;
             // (With two players each controller's stick moves its own player's pointer; the mouse is player one's.)
-            if (display && place1 == -1) display->right_stick(sx, sy);
-            else if (display) display->pad_right_stick(place1, sx, sy);
             cursor_x = std::clamp(cursor_x + sx * dt * 2.0f, -1.2f, 1.2f);
             cursor_y = std::clamp(cursor_y + sy * dt * 2.0f, -1.2f, 1.2f);
             punchout::g_pointer_x.store(int32_t(cursor_x * 1000), std::memory_order_relaxed);
             punchout::g_pointer_y.store(int32_t(cursor_y * 1000), std::memory_order_relaxed);
-            float sx2 = 0, sy2 = 0;
-            if (display) display->pad_right_stick(place2, sx2, sy2);
             for (const Point& p : points2)
                 if (now >= p.at && now < p.at + 0.2) cursor2_x = p.x, cursor2_y = p.y;
             cursor2_x = std::clamp(cursor2_x + sx2 * dt * 2.0f, -1.0f, 1.0f);  // (kept on the screen: it has no mouse to bring it back)
@@ -1066,8 +1074,8 @@ int main(int argc, char** argv) {
             punchout::g_pointer2_y.store(int32_t(cursor2_y * 1000), std::memory_order_relaxed);
             punchout::g_pointer_on.store((!display || !display->sdl_window() || display->focused()) && std::fabs(cursor_x) <= 1.1f && std::fabs(cursor_y) <= 1.1f, std::memory_order_relaxed);
             if (display) {
-                const bool r1 = settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
-                const bool r2 = settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
+                const bool r1 = !block_controls && settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
+                const bool r2 = !block_controls && settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
                 if (place1 == -1) {
                     display->rumble(r1);
                 } else {
