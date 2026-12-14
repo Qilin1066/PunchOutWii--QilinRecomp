@@ -6,11 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.FeatureInfo;
 import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -33,12 +31,15 @@ public final class LauncherActivity extends Activity {
     // The copied disc: <the app's external files>/disc, holding sys and files
     // (or the DATA folder Dolphin's "Extract Entire Disc" makes, inside it).
     static File discRoot(Context c) {
+        return DeviceBuild.importedImage(c, importDestination(c));
+    }
+    private static File importDestination(Context c) {
         File dir = c.getExternalFilesDir(null);
         return new File(dir != null ? dir : c.getFilesDir(), "disc");
     }
     static File gameFolder(Context c) {
         File data = new File(discRoot(c), "DATA");
-        return new File(data, "sys/main.dol").isFile() ? data : discRoot(c);
+        return complete(data) ? data : discRoot(c);
     }
     private static boolean complete(File folder) {
         return new File(folder, "sys/main.dol").isFile() && new File(folder, "sys/boot.bin").isFile()
@@ -139,40 +140,9 @@ public final class LauncherActivity extends Activity {
     private void message(String title, String text) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
-    private static void delete(File file) {
-        File[] children = file.isDirectory() ? file.listFiles() : null;
-        if (children != null) for (File child : children) delete(child);
-        file.delete();
-    }
-    // One folder of the chosen tree, into `into`: its files and folders by their own names
-    // (none starting with a dot, as a Mac's "._" files, and none that could leave the folder).
     private long copyTree(Uri tree, String id, File into, long copied) throws IOException {
-        if (!into.isDirectory() && !into.mkdirs()) throw new IOException("Cannot create " + into);
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
-        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE };
-        try (Cursor c = getContentResolver().query(children, columns, null, null, null)) {
-            if (c == null) throw new IOException("Cannot read the chosen folder.");
-            while (c.moveToNext()) {
-                String child = c.getString(0), name = c.getString(1), mime = c.getString(2);
-                if (name == null || name.isEmpty() || name.startsWith(".") || name.contains("/")) continue;
-                File target = new File(into, name);
-                if (Document.MIME_TYPE_DIR.equals(mime)) { copied = copyTree(tree, child, target, copied); continue; }
-                try (InputStream in = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, child));
-                     OutputStream out = new FileOutputStream(target)) {
-                    if (in == null) throw new IOException("Cannot open " + name);
-                    byte[] buffer = new byte[1024 * 1024]; int n; long shown = copied / (64L << 20);
-                    while ((n = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, n); copied += n;
-                        if (copied / (64L << 20) != shown) {
-                            shown = copied / (64L << 20);
-                            long mb = copied >> 20;
-                            runOnUiThread(() -> status.setText("Preparing your game… " + mb + " MB copied"));
-                        }
-                    }
-                }
-            }
-        }
-        return copied;
+        return DocumentTree.copy(getContentResolver(), tree, id, into, copied, true, 64L << 20,
+            total -> runOnUiThread(() -> status.setText("Preparing your game… " + (total >> 20) + " MB copied")));
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
@@ -184,20 +154,14 @@ public final class LauncherActivity extends Activity {
         new Thread(() -> {
             try {
                 if (request == IMPORT) {
-                    DeviceBuild.importImage(this, () -> {
-                        File temporary = new File(discRoot(this).getParentFile(), "disc.importing");
-                        try {
-                            delete(temporary);
-                            copyTree(uri, DocumentsContract.getTreeDocumentId(uri), temporary, 0);
-                            File inside = new File(temporary, "DATA");
-                            if (!complete(temporary) && !complete(inside))
-                                throw new IOException("This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, "
-                                    + "sys/fst.bin and files (or the DATA folder holding them). Extract the entire disc with Dolphin.");
-                            delete(discRoot(this));
-                            if (!temporary.renameTo(discRoot(this))) throw new IOException("Cannot keep the copied game.");
-                        } finally {
-                            delete(temporary);
-                        }
+                    DeviceBuild.importImage(this, importDestination(this), "disc.importing", temporary -> {
+                        copyTree(uri, DocumentsContract.getTreeDocumentId(uri), temporary, 0);
+                        File inside = new File(temporary, "DATA");
+                        if (!complete(temporary) && !complete(inside))
+                            throw new IOException("This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, "
+                                + "sys/fst.bin and files (or the DATA folder holding them). Extract the entire disc with Dolphin.");
+                        if (DeviceBuild.installed(this))
+                            DeviceBuild.checkDisc(this, complete(inside) ? inside : temporary);
                     });
                 } else if (request == EXPORT_LOG) {
                     try (InputStream in = new FileInputStream(logFile());
