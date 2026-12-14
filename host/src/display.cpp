@@ -185,6 +185,7 @@ SDL_DisplayID display_named(const std::string& name) {
 struct Display::Impl {
     std::array<bool, SDL_SCANCODE_COUNT> tapped_keys{};
     std::array<bool, SDL_SCANCODE_COUNT> consumed_keys{};
+    SDL_MouseButtonFlags consumed_mouse = 0;
     std::array<bool, SDL_SCANCODE_COUNT> game_keys{};
 
     Options options;
@@ -1149,8 +1150,21 @@ bool Display::poll() {
             set_fullscreen(!fullscreen());
             continue;
         }
+        const SDL_MouseButtonFlags mouse_button = [&] {
+            if ((e.type != SDL_EVENT_MOUSE_BUTTON_DOWN && e.type != SDL_EVENT_MOUSE_BUTTON_UP) ||
+                e.button.windowID != keyboard_window) return SDL_MouseButtonFlags{0};
+            switch (e.button.button) {
+            case SDL_BUTTON_LEFT: return SDL_BUTTON_LMASK;
+            case SDL_BUTTON_RIGHT: return SDL_BUTTON_RMASK;
+            case SDL_BUTTON_MIDDLE: return SDL_BUTTON_MMASK;
+            default: return SDL_MouseButtonFlags{0};
+            }
+        }();
+        // A press starts fresh, and a release clears any menu ownership.
+        d.consumed_mouse &= ~mouse_button;
         if (d.hook && d.hook(&e)) {
             if (local_key && e.type == SDL_EVENT_KEY_DOWN) d.consumed_keys[e.key.scancode] = true;
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) d.consumed_mouse |= mouse_button;
             continue;
         }
         // SDL's held state is already up for a press and release in this poll.
@@ -1251,7 +1265,7 @@ bool Display::poll() {
             say("controllers: \"%s\" works (buttons 0x%x)", SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "the controller", held);
         }
     }
-    if (SDL_GetMouseFocus() == d.window && ((SDL_GetMouseState(nullptr, nullptr) | mouse_pressed) & SDL_BUTTON_LMASK)) b |= kPadClick;
+    if (SDL_GetMouseFocus() == d.window && (((SDL_GetMouseState(nullptr, nullptr) & ~d.consumed_mouse) | mouse_pressed) & SDL_BUTTON_LMASK)) b |= kPadClick;
     if (d.log_input && b != d.logged) say("input: buttons 0x%05x", b);
     d.logged = b;
     d.buttons = b;
