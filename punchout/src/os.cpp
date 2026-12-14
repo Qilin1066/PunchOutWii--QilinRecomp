@@ -422,7 +422,7 @@ namespace {
 // PUNCHOUT_REPLAY's clock (os.hpp): ticks since boot, moved on by the guest's
 // threads alone (one runs at a time), and the safe points it brings due.
 std::atomic<uint64_t> g_replay_ticks{0};
-void replay_due(uint64_t t);
+void replay_due(uint64_t now);
 }  // namespace
 
 uint64_t replay_clock() { return g_replay_ticks.load(std::memory_order_relaxed); }
@@ -430,8 +430,9 @@ uint64_t replay_clock() { return g_replay_ticks.load(std::memory_order_relaxed);
 uint64_t time_base() {
     if (replay()) {
         const uint64_t t = g_replay_ticks.fetch_add(kReplayReadTicks, std::memory_order_relaxed) + kReplayReadTicks;
-        replay_due(t);
-        return g_epoch + t;
+        const uint64_t now = g_epoch + t;
+        replay_due(now);
+        return now;
     }
     return g_epoch + static_cast<uint64_t>(g_clock.read(host_ns)) * 243u / 4000u;  // 60.75 MHz
 }
@@ -628,9 +629,9 @@ void wake_clock() {
 // readings: a safe point when the published deadline has come, and every 4 ms
 // of guest time in case a timer was set without a word (as clock_main's kStale).
 std::atomic<uint64_t> g_replay_stale{0};
-void replay_due(uint64_t t) {
-    if (t < g_due_at.load(std::memory_order_relaxed) && t < g_replay_stale.load(std::memory_order_relaxed)) return;
-    g_replay_stale.store(t + kTimerHz / 250, std::memory_order_relaxed);
+void replay_due(uint64_t now) {
+    if (now < g_due_at.load(std::memory_order_relaxed) && now < g_replay_stale.load(std::memory_order_relaxed)) return;
+    g_replay_stale.store(now + kTimerHz / 250, std::memory_order_relaxed);
     rt::g_poll_due.store(true, std::memory_order_relaxed);
 }
 void publish_deadline(uint64_t t, uint64_t now) {
