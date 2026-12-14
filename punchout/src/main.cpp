@@ -925,6 +925,7 @@ int main(int argc, char** argv) {
         if (audio) audio->set_volume(settings.volume, settings.mute_unfocused && display && display->sdl_window() && !display->focused());
         if (display && !display->poll()) {
             rt::log("window closed");
+            if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
@@ -971,6 +972,7 @@ int main(int argc, char** argv) {
 #endif
             if (menu->quit_requested()) {
                 rt::log("quit from the settings menu");
+                if (menu) menu->finish_pending_capture();
                 punchout::before_exit();
                 std::fflush(nullptr);
                 std::_Exit(0);
@@ -1163,6 +1165,7 @@ int main(int argc, char** argv) {
         if (replay_ended.load(std::memory_order_acquire)) {  // the frames drawn before the end, then out
             if ((waiting_frame = punchout::gx::next_frame(500))) continue;
             rt::log("PUNCHOUT_REPLAY_RETRACES: every frame shown");
+            if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
             std::_Exit(0);
@@ -1222,9 +1225,9 @@ int main(int argc, char** argv) {
             }
             if (!x) continue;  // (no picture of it yet)
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-            display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
+            const bool presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
             shown_image = x;
-            if (menu) menu->frame_shown();  // (F9: a capture takes it)
+            if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
             if (frame_came) steer_to_vblank();
         } else {
             if (!vi_new) {
@@ -1234,17 +1237,17 @@ int main(int argc, char** argv) {
             shown_phase = 1.0;
             if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
                 renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-                display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
+                const bool presented = display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
                 shown_image = x;
-                if (menu) menu->frame_shown();  // (F9: a capture takes it)
+                if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
                 steer_to_vblank();
             } else {
                 uint64_t s2 = sequence - 1;
                 if (punchout::take_frame(&s2, 0, rgba, w, h)) {
                     if (renderer) renderer->set_shown(nullptr);
-                    display->present(w, h, rgba.data(), console_shape, h);
+                    const bool presented = display->present(w, h, rgba.data(), console_shape, h);
                     shown_image = nullptr, shown_w = w, shown_h = h;
-                    if (menu) menu->frame_shown();  // (F9: a capture takes it)
+                    if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
                 }
             }
         }
