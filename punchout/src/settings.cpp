@@ -1,4 +1,5 @@
 #include "settings.hpp"
+#include "qilin/host/settings_storage.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -751,17 +752,17 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     const std::filesystem::path file = settings_file(folder), old = folder / "settings.ini";
     // A mistake in a file (an edit, a setting from another version) needn't stop the game: the
     // lines that read are kept, the others go back to their defaults, and the caller is told.
-    const auto keep_going = [&](const std::filesystem::path& from, const std::string& text, bool legacy, bool kept_aside, bool repaired = true) {
+    const auto keep_going = [&](const std::filesystem::path& from, const std::string& text, bool legacy, const std::filesystem::path& backup, bool repaired = true) {
         std::vector<std::string> errors;
         Settings s = parse_settings_keeping_going(text, errors, legacy);
         const std::string name = qilin::utf8_path(from.filename());
         for (const std::string& e : errors) qilin::rt::log("settings: %s, %s: left at its default", qilin::utf8_path(from).c_str(), e.c_str());
         qilin::rt::log("settings: %zu line%s of %s didn't read%s", errors.size(), errors.size() == 1 ? "" : "s", qilin::utf8_path(from).c_str(),
-                       kept_aside ? " (the original is kept beside it)" : "");
+                       !backup.empty() ? " (the original is kept beside it)" : "");
         if (!repaired) qilin::rt::log("settings: could not repair %s on disk", qilin::utf8_path(from).c_str());
         if (problems) {
             problems->push_back(name + ": " + std::to_string(errors.size()) + (errors.size() == 1 ? " line" : " lines") +
-                                " didn't read and went back to the default" + (kept_aside ? " (the old file is " + name + ".bad)" : "") + ":");
+                                " didn't read and went back to the default" + (!backup.empty() ? " (the old file is " + qilin::utf8_path(backup.filename()) + ")" : "") + ":");
             if (!repaired) problems->push_back("  The settings file could not be repaired on disk.");
             for (size_t i = 0; i < errors.size() && i < 3; ++i) problems->push_back("  " + errors[i]);
             if (errors.size() > 3) problems->push_back("  ... (the log has the rest)");
@@ -769,7 +770,8 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         return s;
     };
     std::string text;
-    if (qilin::rt::read_file(file, text)) {
+    bool missing = false;
+    if (qilin::settings_io::read_text(file, text, missing)) {
         Settings s;
         std::string error;
         if (parse_settings(text, s, error)) {
@@ -777,20 +779,22 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
             return s;
         }
         // The file as it was is kept beside it as punchout.ini.bad, and a clean one written.
-        std::filesystem::path bad = file;
-        bad += ".bad";
-        const bool backed_up = qilin::rt::write_file_atomically(bad, text);
+        const auto bad = qilin::settings_io::keep_bad_copy(file, text);
+        const bool backed_up = !bad.empty();
         std::vector<std::string> errors;
         const bool kept = backed_up && save_settings(folder, parse_settings_keeping_going(text, errors, false));
-        return keep_going(file, text, false, backed_up, kept);
+        return keep_going(file, text, false, bad, kept);
     }
-    std::error_code read_ec;
-    if (std::filesystem::exists(file, read_ec) || read_ec)
+    if (!missing)
         qilin::rt::fatal(nullptr, "cannot read %s (the existing settings have been kept)", qilin::utf8_path(file).c_str());
     Settings s = default_settings();
-    if (qilin::rt::read_file(old, text)) {  // v0.17.0's: its controls and scale carry over
+    bool legacy_missing = false;
+    if (qilin::settings_io::read_text(old, text, legacy_missing)) {  // v0.17.0's: its controls and scale carry over
         std::string error;
-        if (!parse_settings(text, s, error, true)) s = keep_going(old, text, true, false);
+        if (!parse_settings(text, s, error, true)) s = keep_going(old, text, true, {});
+    } else if (!legacy_missing) {
+        qilin::rt::fatal(nullptr, "cannot read the legacy settings %s (the existing settings have been kept)",
+                         qilin::utf8_path(old).c_str());
     }
     // A folder that can't be written (read-only, full) needn't stop the game: the defaults, said so.
     if (!save_settings(folder, s)) {
