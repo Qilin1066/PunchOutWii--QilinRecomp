@@ -111,6 +111,7 @@ private:
     uint32_t capture_held_ = 0;  // held inputs to ignore during capture, or wait for after it
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     std::string note_;           // said under the table (what moved where)
+    bool restore_pending_ = false;
     std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)
     bool history_loaded_ = false;
     std::vector<std::string> sound_devices_;  // the playback devices, asked once when the page is first shown
