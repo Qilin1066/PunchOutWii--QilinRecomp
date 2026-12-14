@@ -270,6 +270,9 @@ bool Menu::handle(const void* event) {
     const bool shown = open_ || opening_;
     switch (e.type) {
         case SDL_EVENT_KEY_DOWN:
+            // Give an active editor or popup the first chance to handle Escape.
+            if (e.key.key == SDLK_ESCAPE && open_ &&
+                (ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))) break;
             if (!e.key.repeat && (e.key.key == SDLK_F1 || e.key.key == SDLK_ESCAPE)) {
                 toggle();
                 return true;
@@ -330,6 +333,7 @@ void Menu::toggle() {
 
 void Menu::close() {
     if (open_) save();
+    if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = false;
     capture_ = -1;
     drawn_ = false;
@@ -388,6 +392,7 @@ void Menu::tick() {
     if (!ok_) return;
     if (opening_ && game_parked()) {
         opening_ = false, open_ = true, hint_ = false;
+        ImGui::GetIO().ClearEventsQueue();
         ImGui::GetIO().ClearInputKeys();
         ImGui::GetIO().ClearInputMouse();
     }
