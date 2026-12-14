@@ -422,7 +422,7 @@ namespace {
 // PUNCHOUT_REPLAY's clock (os.hpp): ticks since boot, moved on by the guest's
 // threads alone (one runs at a time), and the safe points it brings due.
 std::atomic<uint64_t> g_replay_ticks{0};
-void replay_due(uint64_t t);
+void replay_due(uint64_t now);
 }  // namespace
 
 uint64_t replay_clock() { return g_replay_ticks.load(std::memory_order_relaxed); }
@@ -430,8 +430,9 @@ uint64_t replay_clock() { return g_replay_ticks.load(std::memory_order_relaxed);
 uint64_t time_base() {
     if (replay()) {
         const uint64_t t = g_replay_ticks.fetch_add(kReplayReadTicks, std::memory_order_relaxed) + kReplayReadTicks;
-        replay_due(t);
-        return g_epoch + t;
+        const uint64_t now = g_epoch + t;
+        replay_due(now);
+        return now;
     }
     return g_epoch + static_cast<uint64_t>(g_clock.read(host_ns)) * 243u / 4000u;  // 60.75 MHz
 }
@@ -601,7 +602,6 @@ namespace {
 std::atomic<uint64_t> g_poll_points{0}, g_clock_sets{0};
 std::atomic<uint64_t> g_due_at{UINT64_MAX};  // the next deadline, as the guest's thread last published it
 std::atomic<uint64_t> g_published_at{0};     // when (time base)
-std::atomic<uint64_t> g_clock_until{0};      // what the clock waits for
 std::atomic<bool> g_clock_running{false};
 #if defined(_WIN32)
 HANDLE clock_event() {
@@ -629,20 +629,22 @@ void wake_clock() {
 // readings: a safe point when the published deadline has come, and every 4 ms
 // of guest time in case a timer was set without a word (as clock_main's kStale).
 std::atomic<uint64_t> g_replay_stale{0};
-void replay_due(uint64_t t) {
-    if (t < g_due_at.load(std::memory_order_relaxed) && t < g_replay_stale.load(std::memory_order_relaxed)) return;
-    g_replay_stale.store(t + kTimerHz / 250, std::memory_order_relaxed);
+void replay_due(uint64_t now) {
+    if (now < g_due_at.load(std::memory_order_relaxed) && now < g_replay_stale.load(std::memory_order_relaxed)) return;
+    g_replay_stale.store(now + kTimerHz / 250, std::memory_order_relaxed);
     rt::g_poll_due.store(true, std::memory_order_relaxed);
 }
-void publish_deadline(uint64_t t, uint64_t now) {
+void publish_deadline(uint64_t t) {
     const uint64_t was = g_due_at.exchange(t, std::memory_order_relaxed);
-    g_published_at.store(now, std::memory_order_relaxed);
-    if (t < was && t < g_clock_until.load(std::memory_order_relaxed) && g_clock_running.load(std::memory_order_relaxed)) wake_clock();
+    // In replay, reading the clock itself checks the published deadline.
+    g_published_at.store(time_base(), std::memory_order_relaxed);
+    // The wake stays set even if the clock is about to start an older wait.
+    if (t < was && g_clock_running.load(std::memory_order_relaxed)) wake_clock();
 }
 }  // namespace
 
 void note_deadline(uint64_t t) {
-    if (t < g_due_at.load(std::memory_order_relaxed)) publish_deadline(t, time_base());
+    if (t < g_due_at.load(std::memory_order_relaxed)) publish_deadline(t);
 }
 
 uint64_t next_timer_deadline(bool& exact) {
@@ -655,7 +657,7 @@ uint64_t next_timer_deadline(bool& exact) {
     // An inexact one just before an exact one is met on time too: a wake as late as the OS's
     // slack (up to a couple of milliseconds) would make the exact one late with it.
     exact = t_exact != UINT64_MAX && t_exact - t <= kTimerHz / 500;
-    publish_deadline(t, time_base());
+    publish_deadline(t);
     return t;
 }
 uint64_t next_timer_deadline() {
@@ -667,8 +669,12 @@ void set_interrupts_enabled(bool on) { g_enabled = on; }
 bool in_interrupt() { return g_in_interrupt; }
 
 namespace {
-bool run_pending(Cpu& c) {
+void poll_timers() {
     for (const auto& timer : g_timers) timer.poll();
+}
+
+bool run_pending(Cpu& c) {
+    poll_timers();
     bool ran = false;
     while (!g_pending.empty()) {
         auto work = std::move(g_pending.front());
@@ -697,7 +703,7 @@ void poll_loop(Cpu& c) {
             return;
         }
     } else {
-        for (const auto& timer : g_timers) timer.poll();  // the hardware's state moves on; delivery waits
+        poll_timers();  // the hardware's state moves on; delivery waits
     }
     // Nothing came: wait for the next timed event, a millisecond at most, rather than spin.
     // Only a timer's own deadline needs meeting on time; the millisecond is a bound. Every
@@ -718,7 +724,8 @@ uint64_t poll_clock_count() { return g_clock_sets.load(std::memory_order_relaxed
 void poll_point(Cpu& c) {
     rt::g_poll_due.store(false, std::memory_order_relaxed);
     g_poll_points.fetch_add(1, std::memory_order_relaxed);
-    deliver_interrupts(c);
+    if (g_enabled && !g_in_interrupt) deliver_interrupts(c);
+    else poll_timers();
     next_timer_deadline();  // published: the clock's next wait
 }
 
@@ -735,12 +742,14 @@ void clock_wait(uint64_t until) {
     const HANDLE event = clock_event();
     LARGE_INTEGER due;
     due.QuadPart = -std::max<int64_t>(1, ns / 100);
-    if (!timer.h || !event || !SetWaitableTimer(timer.h, &due, 0, nullptr, nullptr, FALSE)) {
-        std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
-        return;
+    if (timer.h && event && SetWaitableTimer(timer.h, &due, 0, nullptr, nullptr, FALSE)) {
+        const HANDLE both[2] = {event, timer.h};
+        if (WaitForMultipleObjects(2, both, FALSE, INFINITE) != WAIT_FAILED) return;
     }
-    const HANDLE both[2] = {event, timer.h};
-    WaitForMultipleObjects(2, both, FALSE, INFINITE);
+    // A normal event wait still notices a new deadline if the timer is unavailable.
+    const auto milliseconds = static_cast<DWORD>((ns + 999999) / 1000000);
+    if (event && WaitForSingleObject(event, milliseconds) != WAIT_FAILED) return;
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 #else
     std::unique_lock l(g_clock_lock);
     g_clock_cv.wait_for(l, std::chrono::nanoseconds(ns), [] { return g_clock_woken; });
@@ -779,7 +788,6 @@ void clock_main() {
         } else {
             until = flagged_stale == published ? due : std::min(due, published + kStale);
         }
-        g_clock_until.store(until, std::memory_order_relaxed);
         clock_wait(until);
     }
 }

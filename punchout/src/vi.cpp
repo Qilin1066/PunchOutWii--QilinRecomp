@@ -33,6 +33,7 @@ constexpr uint32_t kRetraceQueue = 0x00000100u;  // threads in VIWaitForRetrace 
 uint32_t g_pre_cb = 0, g_post_cb = 0;
 uint32_t g_retraces = 0;       // VIGetRetraceCount
 uint64_t g_next_retrace = 0;   // time base of the next retrace
+bool g_retrace_pending = false;
 // What the game has set, what VIFlush has passed on for the next retrace, and what is on the
 // screen: as the SDK's shadow registers, which VIFlush copies and the retrace interrupt applies.
 struct Picture {
@@ -166,6 +167,9 @@ void poll_retrace() {
         } else {
             g_next_retrace += period;
         }
+        // Keep counting deadlines while a masked retrace waits for delivery.
+        if (g_retrace_pending) return;
+        g_retrace_pending = true;
         post_interrupt([](Cpu& c) {
             park_if_requested();  // the settings menu's pause: here, between frames
             ++g_retraces;
@@ -176,6 +180,7 @@ void poll_retrace() {
             if (g_flush_pending) g_shown = g_flushed, g_flush_pending = false;  // VIFlush'd settings take effect at the retrace
             show_frame(g_shown.black ? 0 : g_shown.fb, g_shown.width, g_shown.height);
             if (g_post_cb) guest_callback(c, g_post_cb, g_retraces, 0);
+            g_retrace_pending = false;
             wake_all(c, kRetraceQueue);
         });
     }
