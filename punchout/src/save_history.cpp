@@ -481,14 +481,22 @@ bool apply_request(const fs::path& folder, const fs::path& request, bool& restor
 
     const auto finish_request = [&] {
         restored = true;
-        // Clear the superseded request before discarding the in-progress proof.
+        // Where the claim's exclusive rename falls back to link() and unlink() (save_history's
+        // rename_save_exclusively), a crash between the two leaves this same request under its
+        // queued name too: remove that copy before discarding the in-progress proof, or the next
+        // start would restore it again. A queued request naming another backup is a selection
+        // made after the claim: it is kept, and apply_save_restore carries it out next.
         const auto queued = folder / "restore-save.txt";
         const auto status = fs::symlink_status(queued, ec);
         if (status.type() != fs::file_type::not_found) {
-            if (ec) return fail(error, "the save was restored, but the older request couldn't be inspected", ec);
-            if (!fs::is_regular_file(status)) return fail(error, "the save was restored, but the older request isn't a regular file");
-            fs::remove(queued, ec);
-            if (ec) return fail(error, "the save was restored, but the older request couldn't be removed", ec);
+            if (ec) return fail(error, "the save was restored, but the queued request couldn't be inspected", ec);
+            if (!fs::is_regular_file(status)) return fail(error, "the save was restored, but the queued request isn't a regular file");
+            fs::path queued_backup;
+            std::string unreadable;
+            if (read_restore_backup(folder, queued, queued_backup, unreadable) && queued_backup == backup) {
+                fs::remove(queued, ec);
+                if (ec) return fail(error, "the save was restored, but the leftover copy of its request couldn't be removed", ec);
+            }
         }
         fs::remove(request, ec);
         if (ec) return fail(error, "save restored but restore request cannot be removed", ec);
@@ -671,21 +679,26 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
                            active_restore(folder, preparation, inspection);
     remove_cut_short_stages(folder / "save-backups", true);
     if (can_clean) remove_cut_short_stages(folder / "nand", false, preparation.stage);
-    fs::path request, stage;
-    bool restored = false, retry = false;
-    if (claim_restore(folder, request, error)) {
-        if (request.empty() || apply_request(folder, request, restored, retry, stage, error)) {
-            error.clear();
-            return true;
-        }
-        if (!restored && !retry) {
-            const auto saved = quarantine_request(request);
-            if (!saved.empty()) {
-                const SaveStage cleanup{std::move(stage)};
-                error += " (the request was set aside as " + saved + ")";
+    // A restore an earlier start claimed is finished first; a selection queued after that claim
+    // (restore-save.txt beside it) is then carried out at this same start, before any guest file
+    // opens, so the backup chosen last is the one played. One request otherwise.
+    for (int pass = 0; pass < 2; ++pass) {
+        fs::path request, stage;
+        bool restored = false, retry = false;
+        if (!claim_restore(folder, request, error)) return false;
+        if (request.empty()) break;
+        if (!apply_request(folder, request, restored, retry, stage, error)) {
+            if (!restored && !retry) {
+                const auto saved = quarantine_request(request);
+                if (!saved.empty()) {
+                    const SaveStage cleanup{std::move(stage)};
+                    error += " (the request was set aside as " + saved + ")";
+                }
             }
+            return false;
         }
     }
-    return false;
+    error.clear();
+    return true;
 }
 }  // namespace punchout

@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
         build) mode=build ;;
         play) mode=play ;;
         --disc) [ $# -ge 2 ] || { echo "--disc needs the extracted disc's folder" >&2; exit 2; }; disc=$2; shift ;;
-        -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1 (see ./punchout.sh --help)" >&2; exit 2 ;;
     esac
     shift

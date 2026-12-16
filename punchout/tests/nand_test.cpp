@@ -74,8 +74,7 @@ int main() {
           "a path with a colon is invalid");
     check(call("NANDOpen", path, info, 3) == 0, "read-write open");
     rt::poke32(result, 0xEEEEEEEE);
-    check(call("NANDOpen", path, info, 3) == -8, "opening the same file-info object twice returns INVALID");
-    check(call("NANDGetLength", info, result) == 0 && rt::peek32(result) == 0, "the open descriptor remains usable");
+    check(call("NANDGetLength", info, result) == 0 && rt::peek32(result) == 0, "the open descriptor is usable");
     check(call("NANDRead", info, 0, 0) == 0 && call("NANDWrite", info, 0, 0) == 0,
           "zero-byte transfers do not touch a guest buffer");
     std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "/");
@@ -167,13 +166,50 @@ int main() {
     check(call("NANDOpen", path, info, 1) == 0, "released descriptor is reusable");
     call("NANDClose", info);
     {
+        // A NANDFileInfo opened again while still open: the SDK writes the new descriptor over the old
+        // one, which stays open out of reach. A safe write left so is never swapped in, and its copy goes.
+        check(call("NANDPrivateSafeOpenAsync", path, info, 3, buffer, 32, 123, block) == 0, "a safe open");
+        for (auto& fn : pending) fn(cpu);
+        pending.clear();
+        const uint32_t safe_fd = rt::peek32(info);
+        std::memcpy(rt::guest_ptr(buffer), "lost-sav", 8);
+        check(call("NANDWrite", info, buffer, 8) == 8, "written to");
+        check(call("NANDOpen", path, info, 3) == 0 && rt::peek32(info) != safe_fd, "the same file info opened again: a new descriptor");
+        check(content() == "new-save" && fs::is_empty(folder / "nand/tmp"), "the safe write left open is never swapped in");
+        check(call("NANDRead", info, buffer, 8) == 8 && std::memcmp(rt::guest_ptr(buffer), "new-save", 8) == 0 &&
+                  call("NANDClose", info) == 0, "the new descriptor reads and closes");
+        // A plain open left so doesn't hold the save open: a safe save onto it still swaps in (Windows
+        // refuses a rename onto an open file).
+        check(call("NANDOpen", path, info, 1) == 0, "a plain open");
+        const uint32_t plain_fd = rt::peek32(info);
+        // An open that fails writes nothing to the info: the descriptor it holds stays its own.
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "missing.dat");
+        check(call("NANDOpen", buffer, info, 1) == -12 && rt::peek32(info) == plain_fd &&
+                  call("NANDGetLength", info, result) == 0 && rt::peek32(result) == 8,
+              "a failed open again leaves the info's descriptor open and usable");
+        check(call("NANDOpen", path, info, 1) == 0 && rt::peek32(info) != plain_fd && call("NANDClose", info) == 0,
+              "a plain open opened again");
+        check(call("NANDPrivateSafeOpenAsync", path, info, 3, buffer, 32, 123, block) == 0, "a safe open after it");
+        for (auto& fn : pending) fn(cpu);
+        pending.clear();
+        std::memcpy(rt::guest_ptr(buffer), "re-saved", 8);
+        check(call("NANDWrite", info, buffer, 8) == 8 && call("NANDSafeCloseAsync", info, 123, block) == 0, "written");
+        for (auto& fn : pending) fn(cpu);
+        pending.clear();
+        check(last_callback_result == 0 && content() == "re-saved", "and swapped in");
+        // The two left open keep their places among the 15.
+        for (uint32_t i = 0; i < 13; ++i) check(call("NANDOpen", path, info + i * 4, 1) == 0, "open beside those left open");
+        check(call("NANDOpen", path, info + 52, 1) == -10, "the fourteenth reports the descriptor limit");
+        for (uint32_t i = 0; i < 13; ++i) call("NANDClose", info + i * 4);
+    }
+    {
         // A save deleted goes to the save history first (a game that deletes it and makes it again).
         const size_t before = punchout::save_backups(folder).size();
         check(call("NANDDelete", path) == 0 && !fs::exists(saved), "a save deleted");
         bool kept = false;
         for (const auto& backup : punchout::save_backups(folder)) kept |= [&] {
             std::ifstream in(backup.file, std::ios::binary);
-            return std::string(std::istreambuf_iterator<char>(in), {}) == "new-save";
+            return std::string(std::istreambuf_iterator<char>(in), {}) == "re-saved";
         }();
         check(punchout::save_backups(folder).size() == before + 1 && kept, "is in the save history");
     }

@@ -103,7 +103,7 @@ git clone https://github.com/Qilin1066/PunchOutWii--QilinRecomp && cd PunchOutWi
 ./punchout.sh --disc "<extracted disc>"
 ```
 
-The first build takes about an hour. Set the internal resolution to 1?, keep vsync on, and play full screen (F11). `tools/check/arm64_build.sh` cross-builds everything, the lifted code included, for its Cortex-A72.
+The first build takes about an hour. Set the internal resolution to 1x, keep vsync on, and play full screen (F11). `tools/check/arm64_build.sh` cross-builds everything, the lifted code included, for its Cortex-A72.
 
 ### By hand
 

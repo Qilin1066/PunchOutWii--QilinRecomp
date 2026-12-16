@@ -1,5 +1,6 @@
 // The settings file (punchout/src/settings.cpp): what it writes reads back
 // the same, edits are read, and mistakes are reported with their line.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <limits>
@@ -144,6 +145,20 @@ int main() {
     }
     check(error_of("[controls]\njab = pad:A\n").rfind("line 2: 'jab' isn't a Wii Remote button", 0) == 0,
           "an unknown control is reported with its line");
+    {
+        // The message lists what [controls] takes: every name in its last parentheses is one.
+        const std::string e = error_of("[controls]\njab = pad:A\n");
+        const size_t open = e.rfind('('), close = e.rfind(')');
+        bool listed = open != std::string::npos && close > open, known = listed;
+        for (size_t at = open + 1; listed && at < close;) {
+            const size_t end = std::min(e.find(' ', at), close);
+            const std::string name = e.substr(at, end - at);
+            known = known && error_of("[controls]\n" + name + " = ?\n").find("isn't a Wii Remote button") == std::string::npos;
+            at = end + 1;
+        }
+        check(listed && known && e.find("sound_latency") != std::string::npos,
+              "an unknown control's message names the [controls] settings, each of them one");
+    }
     check(error_of("[controls]\none = pad:Z\n").rfind("line 2: 'Z' isn't a pad button", 0) == 0, "an unknown pad button");
     check(error_of("[controls]\none = Z\n").rfind("line 2: 'Z' isn't an input", 0) == 0, "an input without its kind");
     check(error_of("[display]\ninternal_scale = 9\n").rfind("line 2: internal_scale is a whole number from 1 to 8", 0) == 0,

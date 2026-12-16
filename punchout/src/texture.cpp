@@ -498,7 +498,8 @@ uint64_t PageWatch::protect(const uint8_t* p, size_t bytes) {
         while (end <= last && end < pages_ && !protected_[end].load(std::memory_order_relaxed))
             protected_[end].store(1, std::memory_order_relaxed), run_[end++] = run;
         if (!os_protect(base_ + i * page_, (end - i) * page_, false))
-            rt::fatal(nullptr, "the texture cache can't write-protect guest memory (pages %zu-%zu): PUNCHOUT_TEXTURE_WATCH=0 hashes instead", i, end - 1);
+            rt::fatal(nullptr, "the texture cache can't write-protect guest memory (pages %zu-%zu): start the game with the environment "
+                      "variable PUNCHOUT_TEXTURE_WATCH=0 set, and textures are hashed instead (docs/runtime.md)", i, end - 1);
         i = end;
     }
     lock_.clear(std::memory_order_release);

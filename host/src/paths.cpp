@@ -52,7 +52,9 @@ std::filesystem::path user_data_base() {
 #elif defined(__APPLE__)
     if (const char* p = std::getenv("HOME"); p && *p) return std::filesystem::path(p) / "Library" / "Application Support";
 #else
-    if (const char* p = std::getenv("XDG_DATA_HOME"); p && *p) return p;
+    // Only an absolute XDG_DATA_HOME counts (the XDG Base Directory spec: a relative one is ignored);
+    // one relative to wherever the game was started from would put the saves somewhere else each time.
+    if (const char* p = std::getenv("XDG_DATA_HOME"); p && *p == '/') return p;
     if (const char* p = std::getenv("HOME"); p && *p) return std::filesystem::path(p) / ".local" / "share";
 #endif
     return {};

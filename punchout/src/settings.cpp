@@ -530,7 +530,9 @@ bool parse_lines(const std::string& text, Settings& out, std::vector<std::string
         unsigned c = 0;
         while (c < kControlCount && name != kControlNames[c]) ++c;
         if (c == kControlCount)
-            return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home), rumble, speaker or second_player");
+            return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home) or a [controls] setting "
+                        "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume "
+                        "mute_unfocused sound_device sound_latency rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -693,6 +695,7 @@ std::string settings_text(const Settings& s) {
         "trigger_threshold = " + std::to_string(s.trigger_threshold) + "\n"
         "# Pointer dead zone, 0-95 percent.\n"
         "pointer_deadzone = " + std::to_string(s.pointer_deadzone) + "\n"
+        "# How strongly the controller rumbles when rumble is on, 0-100 percent.\n"
         "rumble_strength = " + std::to_string(s.rumble_strength) + "\n"
         "# Playback volume and optional muting while another window has focus.\n"
         "volume = " + std::to_string(s.volume) + "\n"

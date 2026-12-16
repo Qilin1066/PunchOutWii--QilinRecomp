@@ -2,8 +2,10 @@
 // process with the original command line replaces this one. The game's state,
 // threads, window and sound go with the old process; saves are already on disk
 // (NAND writes are synchronous).
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -91,7 +93,10 @@ void restart_program() {
     for (std::string& a : g_args) argv.push_back(a.data());
     argv.push_back(nullptr);
     execvp(argv[0], argv.data());  // returns only on failure
-    qilin::rt::fatal(nullptr, "reset: cannot start %s again", argv[0]);
+    // Why (the program moved or deleted while it ran, a folder that no longer lets programs run):
+    // something the player can act on, where "cannot start" alone is not.
+    const int error = errno;
+    qilin::rt::fatal(nullptr, "reset: cannot start %s again (%s): start the game again yourself", argv[0], std::strerror(error));
 #endif
 }
 

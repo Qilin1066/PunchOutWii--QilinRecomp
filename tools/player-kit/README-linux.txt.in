@@ -67,8 +67,8 @@ Raspberry Pi
   while: much longer than on a desktop PC (about an hour on a Pi 4), and
   longer on a 2 GB Pi, which compiles one file at a time. Leave it running.
   Later builds take compiled files from the cache.
-- In the settings menu, use the "low-end" or "original" preset (both draw
-  the console's own 640x528 picture), keep vsync on, and play full screen
+- In the settings menu's Display page, set "Internal resolution" to 1x
+  (the console's own 640x528 picture), keep vsync on, and play full screen
   (F11).
 - "Add to the applications menu" (once the game is built) puts @TITLE@ in
   the Raspberry Pi menu, under Games.

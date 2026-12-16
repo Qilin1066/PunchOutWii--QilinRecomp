@@ -469,6 +469,10 @@ static int run(int argc, char** argv) {  // (main is at the end: iOS's disc from
 int main(int argc, char** argv) {
 #endif
     namespace rt = qilin::rt;
+    // The build (rt::build: the game, its version and the platform), before a usage error's message,
+    // first in the log and named in a fatal error's or a crash's report (which may be sent on its own,
+    // or be all that is left of a log past its 64 MiB).
+    rt::set_build("Punch-Out!! QilinRecomp " PUNCHOUT_VERSION);
     // Windows: the arguments in UTF-8 from the UTF-16 command line, not the
     // ANSI code page (a disc folder named in Japanese, or one with accents on a Japanese system).
     const qilin::CommandLine command_line(argc, argv);
@@ -495,7 +499,7 @@ int main(int argc, char** argv) {
         if (argc >= 4) {
             const auto times = rt::parse_integer<int>(argv[3]);
             if (!times) {
-                std::fprintf(stderr, "--bench-record: invalid count: %s\n", argv[3]);
+                std::fprintf(stderr, "%s\n--bench-record: invalid count: %s\n", rt::build(), argv[3]);
                 return 2;
             }
             bench_times = static_cast<unsigned>(std::max(1, *times));
@@ -512,7 +516,7 @@ int main(int argc, char** argv) {
         if (argc >= 5) {
             const auto loops = rt::parse_integer<int>(argv[4]);
             if (!loops) {
-                std::fprintf(stderr, "--render-dff: invalid count: %s\n", argv[4]);
+                std::fprintf(stderr, "%s\n--render-dff: invalid count: %s\n", rt::build(), argv[4]);
                 return 2;
             }
             render_loops = static_cast<unsigned>(std::max(1, *loops));
@@ -530,6 +534,7 @@ int main(int argc, char** argv) {
         else folder = nullptr, i = argc;  // too many: usage
     }
     if (!folder) {
+        std::fprintf(stderr, "%s\n", rt::build());
         std::fprintf(stderr, "usage: punchout [--headless | --offscreen] <folder with the extracted disc: sys/main.dol, sys/boot.bin, files/>\n"
                              "       punchout --bench-record <file.dff> [times] | --render-dff <file.dff> <out.ppm> [loops]\n"
                              "       punchout --check-speaker <folder>\n");
@@ -542,7 +547,7 @@ int main(int argc, char** argv) {
     if (!bench_dff && !render_dff && !check_speaker && !qilin::host::lock_user_folder(3000)) {
         const std::string text = "Punch-Out!! is already running with the data folder " + qilin::utf8_path(qilin::host::user_folder()) +
                                  ". Close it first: two copies would overwrite each other's saves and settings.";
-        std::fprintf(stderr, "punchout: %s\n", text.c_str());
+        std::fprintf(stderr, "%s\npunchout: %s\n", rt::build(), text.c_str());
         if (!headless && !offscreen) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Punch-Out!!", text.c_str(), nullptr);
         return 3;
     }
@@ -579,10 +584,7 @@ int main(int argc, char** argv) {
         }
     }
 #endif
-    // The build, first in the log and named again in a fatal error's or a crash's report (which may
-    // be sent on its own, or be all that is left of a log past its 64 MiB).
-    rt::set_build("Punch-Out!! QilinRecomp " PUNCHOUT_VERSION);
-    rt::log("Punch-Out!! QilinRecomp %s", PUNCHOUT_VERSION);
+    rt::log("%s", rt::build());  // (the build, first in the log)
     rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
     rt::provide(punchout::os_replacements());
@@ -964,7 +966,10 @@ int main(int argc, char** argv) {
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
-            if (!punchout::save_settings(data, settings)) rt::log("the settings can't be saved");
+            if (!punchout::save_settings(data, settings))
+                rt::log("settings: full screen not kept for the next start: %s %s", qilin::utf8_path(punchout::settings_file(data)).c_str(),
+                        settings.save_allowed ? "can't be written (a read-only or full folder?)"
+                                              : "is left as it was this run (it couldn't be read or backed up at the start)");
         }
         if (menu) {
 #if defined(QILIN_ANDROID)
@@ -1264,7 +1269,7 @@ int main(int argc, char** argv) {
                     rt::fatal(nullptr, "cannot write capture frame %s", qilin::utf8_path(path).c_str());
                 dump_index << name << ',' << sequence << '\n';
                 dump_index.flush();
-                if (!dump_index) rt::fatal(nullptr, "capture frame index write failed");
+                if (!dump_index) rt::fatal(nullptr, "cannot write capture frame index %s (a full disk?)", qilin::utf8_path(dump / "frames.csv").c_str());
                 rt::log("dumped %s at %.1f s of game time (phase %.3f)", name, punchout::frame_count() / 60.0, phase);
             };
             char name[80];

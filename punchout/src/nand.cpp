@@ -45,10 +45,11 @@ fs::path g_root;
 std::string g_current = kHomeDir;
 std::vector<bool> g_write_failed, g_dirty;
 std::vector<FILE*> g_files;  // by descriptor
-std::array<uint32_t, 15> g_owners{};  // guest NANDFileInfo addresses for active slots
+std::array<uint32_t, 15> g_owners{};  // by descriptor: the guest NANDFileInfo it was opened with (0: free)
 std::vector<fs::path> g_paths;
 std::vector<uint32_t> g_modes;  // by descriptor: NANDOpen's access, 1 read, 2 write, 3 both
 std::vector<fs::path> g_safe_targets;  // by descriptor: for a safe open's copy, the file it replaces on close
+std::vector<bool> g_leaked;  // by descriptor: left open when its NANDFileInfo was opened again (leak_descriptor)
 constexpr const char* kSafeSuffix = ".safe";
 
 std::string guest_string(uint32_t a) { return reinterpret_cast<const char*>(rt::guest_ptr(a)); }
@@ -156,17 +157,41 @@ int32_t do_delete(const std::string& path) {
     fs::remove_all(p, ec);
     return ec ? kAccess : kOk;
 }
+// A NANDFileInfo opened again while it is still open. The SDK's NANDOpen (and its private, async
+// and safe opens) never looks at what the info held: on success it writes the new descriptor over
+// the old one, which IOS keeps open, out of the game's reach, holding its place among the 15 until
+// the console restarts (NANDClose closes only the descriptor the info holds now). So here the old
+// descriptor's slot stays taken for good, but its host file is closed: on Windows a file left open
+// would make a later safe close's rename onto that save fail, which IOS's rename doesn't. What a
+// plain open wrote stays written; a safe open's copy is dropped, never swapped in, as its close
+// never comes. Said in the log, as it's the game's leak.
+void leak_descriptor(size_t fd, uint32_t info) {
+    const bool safe = !g_safe_targets[fd].empty();
+    rt::log("saves: NANDFileInfo %08X opened again without a close: its descriptor %u on %s is left open, as the Wii "
+            "leaves it%s", info, static_cast<unsigned>(fd), qilin::utf8_path(g_paths[fd]).c_str(),
+            safe ? " (its safe write is never swapped in)" : "");
+    FILE* f = g_files[fd];
+    const bool dirty = g_dirty[fd] && !safe && !g_write_failed[fd];
+    bool ok = !dirty || rt::sync_file(f);
+    ok = std::fclose(f) == 0 && ok;
+    std::error_code ec;
+    if (safe) fs::remove(safe_copy(g_safe_targets[fd], fd), ec);
+    else if (!ok) rt::log("saves: %s: what the open left behind wrote may not be on the disk", qilin::utf8_path(g_paths[fd]).c_str());
+    g_safe_targets[fd].clear();
+    g_files[fd] = nullptr;
+    g_owners[fd] = 0;
+    g_leaked[fd] = true;
+}
 // mode: 1 read, 2 write, 3 both. `safe` (and writing): through a copy, swapped in on close.
 int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe = false) {
-    if (!info || mode < 1 || mode > 3 || odd_path(path) ||
-        std::find(g_owners.begin(), g_owners.end(), info) != g_owners.end()) return kInvalid;
+    if (!info || mode < 1 || mode > 3 || odd_path(path)) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (!fs::is_regular_file(p, ec)) return fs::exists(p, ec) ? kInvalid : kNoExists;
     size_t fd = 0;
-    while (fd < g_files.size() && g_files[fd]) ++fd;
+    while (fd < g_files.size() && (g_files[fd] || g_leaked[fd])) ++fd;
     if (fd >= g_owners.size()) return kMaxFd;  // the Wii's limit on open files
-    if (fd == g_files.size()) { g_files.push_back(nullptr); g_safe_targets.emplace_back(); g_paths.emplace_back(); g_modes.push_back(0); g_write_failed.push_back(false); g_dirty.push_back(false); }
+    if (fd == g_files.size()) { g_files.push_back(nullptr); g_safe_targets.emplace_back(); g_paths.emplace_back(); g_modes.push_back(0); g_write_failed.push_back(false); g_dirty.push_back(false); g_leaked.push_back(false); }
     g_write_failed[fd] = g_dirty[fd] = false;
     safe = safe && mode != 1;
     fs::path open_path = p;
@@ -184,6 +209,9 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
         if (safe) fs::remove(open_path, ec);
         return kAccess;
     }
+    // (Only an open that succeeds writes the info: one that fails leaves its open descriptor usable.)
+    if (const auto before = std::find(g_owners.begin(), g_owners.end(), info); before != g_owners.end())
+        leak_descriptor(static_cast<size_t>(before - g_owners.begin()), info);
     g_files[fd] = f;
     g_owners[fd] = info;
     g_paths[fd] = p;

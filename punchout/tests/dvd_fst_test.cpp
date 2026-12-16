@@ -65,6 +65,43 @@ int main(int argc, char** argv) {
     data = Bytes(4*12+6); data[0]=1; put(data,8,4); data[12]=1; put(data,20,3); data[24]=1; put(data,28,1); put(data,32,4);
     put(data,36,4); data[48]='a'; data[50]='b'; data[52]='c'; check(data,false,"child directory escapes parent");
 
+    // The SDK's path lookup (DVDConvertPathToEntrynum), which every file the game opens goes
+    // through: names without case, "." and "..", a leading '/' for the root, and -1 for a name
+    // that isn't there or a file used as a directory. Root -> Sub/ -> Inner.bin, then top.dat.
+    data = Bytes(4*12 + 22); data[0] = 1; put(data,8,4);
+    put(data,12,0x01000000); put(data,16,0); put(data,20,3);  // Sub/, in the root, up to entry 3
+    put(data,24,4); put(data,28,0x10); put(data,32,4);         // Sub/Inner.bin
+    put(data,36,14); put(data,40,0x20); put(data,44,4);        // top.dat
+    std::memcpy(data.data()+48, "Sub\0Inner.bin\0top.dat", 22);
+    check(data,true,"a folder and two files");
+    const auto lookup = [](uint32_t from, const char* path) {
+        punchout::g_current_dir = from;
+        const int32_t found = punchout::path_to_entry(path);
+        punchout::g_current_dir = 0;
+        return found;
+    };
+    const struct { uint32_t from; const char* path; int32_t want; } lookups[] = {
+        {0, "/sub/INNER.BIN", 2}, {0, "Sub/./Inner.bin", 2}, {0, "Sub//Inner.bin", 2}, {0, "Sub/../top.dat", 3},
+        {0, "/", 0}, {0, "..", 0}, {0, "TOP.DAT", 3}, {0, "/top.dat/x", -1}, {0, "missing.bin", -1}, {0, "Sub/top.dat", -1},
+        {1, "inner.bin", 2}, {1, "../top.dat", 3}, {1, "/top.dat", 3}, {1, "top.dat", -1}, {1, ".", 1},
+    };
+    for (const auto& l : lookups)
+        if (lookup(l.from, l.path) != l.want) {
+            std::fprintf(stderr, "FAIL path lookup of \"%s\" from entry %u: %d, not %d\n", l.path, l.from, lookup(l.from, l.path), l.want);
+            ++failures;
+        }
+    {
+        constexpr uint32_t path_at = 0x300;
+        std::memcpy(qilin::rt::guest_ptr(path_at), "/SUB/inner.bin", 15);
+        qilin::rt::Cpu lookup_cpu;
+        lookup_cpu.r[3] = path_at;
+        punchout::DVDConvertPathToEntrynum(lookup_cpu);
+        if (lookup_cpu.r[3] != 2) {
+            std::fprintf(stderr, "FAIL DVDConvertPathToEntrynum: entry %d, not 2\n", static_cast<int32_t>(lookup_cpu.r[3]));
+            ++failures;
+        }
+    }
+
     // A read rounded up to the drive's 32 bytes past a file's end gets what follows it on the
     // disc: the gap after a.dat's five bytes (zeros), then b.dat, 4-byte aligned after it.
     data = Bytes(4*12 + 24); data[0] = 1; put(data,8,4);

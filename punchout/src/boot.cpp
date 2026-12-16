@@ -4,8 +4,9 @@
 #include "qilin/rt/report.hpp"
 #include "boot.hpp"
 
+#include <array>
 #include <cstdio>
-#include <vector>
+#include <cstring>
 
 #include "build.hpp"
 #include "dol.hpp"
@@ -20,16 +21,22 @@ namespace rt = qilin::rt;
 
 namespace {
 
-std::vector<uint8_t> read_file(const std::filesystem::path& p) {
-    std::vector<uint8_t> out;
-    if (FILE* f = rt::open_file(p, "rb")) {
-        uint8_t buf[65536];
-        for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) out.insert(out.end(), buf, buf + n);
-        std::fclose(f);
-    } else {
-        rt::fatal(nullptr, "cannot read %s", qilin::utf8_path(p).c_str());
-    }
-    return out;
+// The disc header's first 0x20 bytes (its ID, version and magic): all the boot information needs
+// of sys/boot.bin. Only those are read, so a wrong or damaged file there is neither loaded whole
+// nor taken for the header when a read fails part way.
+std::array<uint8_t, 0x20> read_disc_header(const std::filesystem::path& p) {
+    std::array<uint8_t, 0x20> header{};
+    FILE* f = rt::open_file(p, "rb");
+    if (!f)
+        rt::fatal(nullptr, "cannot open %s: the game folder needs the whole extracted disc (sys/ and files/)",
+                  qilin::utf8_path(p).c_str());
+    const size_t got = std::fread(header.data(), 1, header.size(), f);
+    const bool failed = std::ferror(f) != 0;
+    std::fclose(f);
+    if (failed) rt::fatal(nullptr, "cannot read %s (the drive it is on stopped answering?)", qilin::utf8_path(p).c_str());
+    if (got < header.size() || std::memcmp(header.data(), "R7PP01", 6) != 0)
+        rt::fatal(nullptr, "%s isn't Punch-Out!!'s PAL disc header (R7PP01): extract the disc again", qilin::utf8_path(p).c_str());
+    return header;
 }
 
 // Low memory as the Wii's boot program, IOS53 and the disc's apploader leave
@@ -93,10 +100,8 @@ void load_game(const std::filesystem::path& folder) {
     // The image covers every section and the BSS; bytes outside the sections are zero.
     std::memcpy(rt::guest_ptr(dol->base()), dol->image().data(), dol->image().size());
 
-    const std::vector<uint8_t> boot = read_file(folder / "sys" / "boot.bin");
-    if (boot.size() < 0x20 || std::memcmp(boot.data(), "R7PP01", 6) != 0)
-        rt::fatal(nullptr, "%s isn't Punch-Out!!'s PAL disc header", qilin::utf8_path(folder / "sys" / "boot.bin").c_str());
-    write_boot_info(std::span(boot).first(0x20));
+    const auto header = read_disc_header(folder / "sys" / "boot.bin");
+    write_boot_info(header);
 }
 
 [[noreturn]] void start_game() {

@@ -14,6 +14,7 @@
 #include <system_error>
 #include <thread>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -196,7 +197,10 @@ bool file_missing(const std::filesystem::path& path) {
     if (status.type() != std::filesystem::file_type::not_found) return false;
     if (!ec) return true;
 #if defined(_WIN32)
-    // Windows' generic error condition also labels invalid file names as missing.
+    // MSVC's library and libc++ (llvm-mingw's, zig's) report Windows' own codes, whose generic condition
+    // also labels invalid file names as missing, so only the two "not found" codes are taken. MinGW GCC's
+    // libstdc++ reports the C runtime's errno instead (an invalid name is EINVAL there): its value is compared.
+    if (ec.category() == std::generic_category()) return ec.value() == ENOENT || ec.value() == ENOTDIR;
     return ec == std::error_code(ERROR_FILE_NOT_FOUND, std::system_category()) ||
            ec == std::error_code(ERROR_PATH_NOT_FOUND, std::system_category());
 #else

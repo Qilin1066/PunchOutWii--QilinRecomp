@@ -22,6 +22,7 @@
 #include "qilin/host/audio.hpp"
 #include "qilin/host/capture.hpp"
 #include "qilin/path.hpp"
+#include "qilin/rt/report.hpp"
 #include "qilin/rt/system.hpp"
 
 #ifndef PUNCHOUT_VERSION
@@ -220,7 +221,10 @@ bool Menu::take_reload_textures() {
 
 void Menu::save() {
     s_.fullscreen = display_.fullscreen();
-    if (!save_settings(folder_, s_)) qilin::rt::log("the settings can't be saved to %s", qilin::utf8_path(settings_file(folder_)).c_str());
+    if (!save_settings(folder_, s_))
+        qilin::rt::log("the settings can't be saved to %s: %s", qilin::utf8_path(settings_file(folder_)).c_str(),
+                       s_.save_allowed ? "it can't be written (a read-only or full folder?)"
+                                       : "it is left as it was this run (it couldn't be read or backed up at the start)");
 }
 
 bool Menu::handle(const void* event) {
@@ -523,7 +527,7 @@ void Menu::finish_capture(bool exiting) {
     const std::string settings = settings_text(s_);
     tar.add(name + "/punchout.ini", settings.data(), settings.size());
     tar.add_file(name + "/punchout.log", folder_ / "punchout.log");  // (main.cpp; on iPadOS too, host/src/ios.cpp)
-    std::string info = std::string("Punch-Out!! QilinRecomp ") + PUNCHOUT_VERSION + "\n";
+    std::string info = std::string("Punch-Out!! QilinRecomp ") + PUNCHOUT_VERSION + " (" + qilin::rt::platform() + ")\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "internal resolution: " + std::to_string(running_scale_) + "x\n";
     const host::FrameTimes::Summary ft = display_.frame_times().summary();

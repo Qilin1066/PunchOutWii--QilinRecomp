@@ -133,6 +133,30 @@ int main() {
               "restore reserves a fresh stage without touching old staging paths");
     }
     {
+        // A selection queued after a start claimed an earlier one (not made by the menu, which
+        // refuses while a claimed restore is unfinished): both are carried out at the same start,
+        // the one chosen last winning, and neither request is lost or left behind.
+        const auto fixture = folder / "newer-selection";
+        const auto root = fixture / "nand";
+        const auto live = root / "title/game/newer.dat";
+        fs::create_directories(live.parent_path());
+        std::ofstream(live, std::ios::binary) << "claimed";
+        bool ok = punchout::backup_save(root, live, error);
+        std::ofstream(live, std::ios::binary) << "chosen last";
+        ok = ok && punchout::backup_save(root, live, error);
+        std::ofstream(live, std::ios::binary) << "current";
+        const auto history = punchout::save_backups(fixture);  // newest first
+        const auto queued = fixture / "restore-save.txt";
+        ok = ok && history.size() == 2 && punchout::request_save_restore(fixture, history[0].file, error);
+        const std::string newer = read(queued);
+        ok = ok && punchout::request_save_restore(fixture, history[1].file, error);
+        fs::rename(queued, fixture / "restore-save.applying.txt");
+        std::ofstream(queued, std::ios::binary) << newer;
+        check(ok && punchout::apply_save_restore(fixture, error) && read(live) == "chosen last" &&
+                  !punchout::save_restore_pending(fixture),
+              "a newer selection beside a claimed restore is applied after it, not discarded");
+    }
+    {
         const auto fixture = folder / "failure-records";
         const auto request = fixture / "restore-save.txt";
         const auto first = fixture / "restore-save.failed.txt";
@@ -154,11 +178,10 @@ int main() {
     const fs::path old_temporary = folder / "restore-save.txt.tmp";
     fs::create_directory(old_temporary);
     const auto pending_request_path = folder / "restore-save.txt";
-    check(punchout::request_save_restore(folder, backups.front().file, error), "queue a backup to supersede");
-    const auto superseded_request = read(pending_request_path);
     check(punchout::request_save_restore(folder, selected, error), "restore request queued");
-    fs::rename(pending_request_path, folder / "restore-save.applying.txt");
-    std::ofstream(pending_request_path, std::ios::binary) << superseded_request;
+    // A claim cut short between link() and unlink() (the exclusive rename's fallback): the
+    // request under both names.
+    fs::copy_file(pending_request_path, folder / "restore-save.applying.txt");
     check(read(save) == "current save", "queued restore leaves running game's save untouched");
     fs::path neighboring_save = save;
     neighboring_save += ".restore.tmp";
@@ -171,8 +194,8 @@ int main() {
     occupied_file += ".stage1";
     std::ofstream(occupied_file, std::ios::binary) << "also there";
     check(punchout::apply_save_restore(folder, error) && read(save) == selected_data, "restore applied before next boot");
-    check(!fs::exists(pending_request_path), "a completed restore clears the superseded request");
-    fs::remove(pending_request_path);
+    check(!fs::exists(pending_request_path) && !fs::exists(folder / "restore-save.applying.txt"),
+          "a completed restore clears the leftover copy of its own request");
     fs::path owned_stage = save;
     owned_stage += ".stage2";
     check(read(neighboring_save) == "another save" && read(occupied_stage / "save") == "already there" &&
