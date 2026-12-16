@@ -98,6 +98,17 @@ int main() {
     using punchout::Binding;
     namespace host = qilin::host;
     const punchout::Settings d = punchout::default_settings();
+    {
+        // On a Switch Pro controller (BAYX) the defaults follow the printed letters:
+        // Two (pad:A) is the button labelled A, on the east; One (pad:B) the south one.
+        const auto faces = host::face_buttons({host::FaceLabel::b, host::FaceLabel::a, host::FaceLabel::y, host::FaceLabel::x});
+        const auto bound = [&](unsigned control, uint32_t bit) {
+            for (const Binding& b : d.controls[control]) if (b.kind == Binding::kPad && b.pad == bit) return true;
+            return false;
+        };
+        check(bound(punchout::kCtlTwo, faces[1]) && bound(punchout::kCtlOne, faces[0]),
+              "the defaults put Two on a Switch pad's A (east) and One on its B (south)");
+    }
 
     {
         punchout::Settings s;

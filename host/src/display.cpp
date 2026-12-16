@@ -52,6 +52,23 @@ static constexpr GamepadButton kGamepadButtons[] = {
     {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kPadR3},
 };
 
+// The pad bits of this pad's face buttons (south, east, west, north), by the
+// letters SDL says are printed on them (pad.hpp, face_buttons).
+std::array<uint32_t, 4> face_bits(SDL_Gamepad* pad) {
+    const auto label = [pad](SDL_GamepadButton b) {
+        switch (SDL_GetGamepadButtonLabel(pad, b)) {
+        case SDL_GAMEPAD_BUTTON_LABEL_A: return FaceLabel::a;
+        case SDL_GAMEPAD_BUTTON_LABEL_B: return FaceLabel::b;
+        case SDL_GAMEPAD_BUTTON_LABEL_X: return FaceLabel::x;
+        case SDL_GAMEPAD_BUTTON_LABEL_Y: return FaceLabel::y;
+        case SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN: return FaceLabel::unknown;
+        default: return FaceLabel::other;
+        }
+    };
+    return face_buttons({label(SDL_GAMEPAD_BUTTON_SOUTH), label(SDL_GAMEPAD_BUTTON_EAST),
+                         label(SDL_GAMEPAD_BUTTON_WEST), label(SDL_GAMEPAD_BUTTON_NORTH)});
+}
+
 // Keep a completed squeeze for one update; a trigger still held uses
 // the current pressure instead of the highest pressure seen this poll.
 int sampled_trigger(SDL_Gamepad* pad, SDL_GamepadAxis axis, int peak) {
@@ -247,7 +264,19 @@ struct Display::Impl {
         bool awaiting_release = false;
         bool pressed = false;  // a button seen since it was opened (said once; it has joined)
         uint32_t consumed_buttons = 0, menu_tapped = 0;
+        // kPadA..kPadY for its south, east, west and north buttons (face_bits).
+        std::array<uint32_t, 4> faces{kPadA, kPadB, kPadX, kPadY};
     };
+    // The pad bit of an SDL button on this pad: the face buttons by its labels.
+    static uint32_t bit_for(const Pad& pad, SDL_GamepadButton button, uint32_t bit) {
+        switch (button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: return pad.faces[0];
+        case SDL_GAMEPAD_BUTTON_EAST: return pad.faces[1];
+        case SDL_GAMEPAD_BUTTON_WEST: return pad.faces[2];
+        case SDL_GAMEPAD_BUTTON_NORTH: return pad.faces[3];
+        default: return bit;
+        }
+    }
     std::vector<Pad> pads;                // every controller, as opened
     uint64_t next_pad_scan = 0;
     bool pad_topology_changed = false;
@@ -293,6 +322,7 @@ struct Display::Impl {
         if (!token.empty()) last_paths[key] = token;
         Pad entry;
         entry.pad = pad; entry.id = id; entry.key = key;
+        entry.faces = face_bits(pad);
         entry.pressed = std::find(joined.begin(), joined.end(), key) != joined.end();
         pads.push_back(std::move(entry));
         pad_topology_changed = true;
@@ -1153,6 +1183,7 @@ bool Display::poll() {
                     pad.consumed_buttons = pad.menu_tapped = 0;
                     pad.tapped = pad.trigger_tap_l = pad.trigger_tap_r = 0;
                     pad.analog_held = 0;
+                    pad.faces = face_bits(pad.pad);  // (the labels may have changed with it)
                     break;
                 }
             }
@@ -1193,10 +1224,11 @@ bool Display::poll() {
                 if (pad.id != e.gbutton.which) continue;
                 for (const auto& mapping : kGamepadButtons) {
                     if (mapping.sdl != e.gbutton.button) continue;
-                    pad.consumed_buttons &= ~mapping.bit;
+                    const uint32_t bit = Impl::bit_for(pad, mapping.sdl, mapping.bit);
+                    pad.consumed_buttons &= ~bit;
                     if (handled && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                        pad.consumed_buttons |= mapping.bit;
-                        if (accepts_keys) pad.menu_tapped |= mapping.bit;
+                        pad.consumed_buttons |= bit;
+                        if (accepts_keys) pad.menu_tapped |= bit;
                     }
                 }
                 break;
@@ -1219,7 +1251,7 @@ bool Display::poll() {
             if (pad != d.pads.end()) {
                 if (button_down) {
                     for (const auto& m : kGamepadButtons)
-                        if (m.sdl == e.gbutton.button) pad->tapped |= m.bit;
+                        if (m.sdl == e.gbutton.button) pad->tapped |= Impl::bit_for(*pad, m.sdl, m.bit);
                 } else {
                     int& peak = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? pad->trigger_tap_l : pad->trigger_tap_r;
                     peak = std::max(peak, static_cast<int>(e.gaxis.value));
@@ -1279,7 +1311,7 @@ bool Display::poll() {
         uint32_t held = pad.tapped;
         uint32_t physical_buttons = 0;
         for (const auto& m : kGamepadButtons)
-            if (SDL_GetGamepadButton(p, m.sdl)) physical_buttons |= m.bit;
+            if (SDL_GetGamepadButton(p, m.sdl)) physical_buttons |= Impl::bit_for(pad, m.sdl, m.bit);
         pad.consumed_buttons &= physical_buttons;
         d.menu_pad_buttons |= pad.menu_tapped | pad.consumed_buttons;
         held |= physical_buttons & ~pad.consumed_buttons;

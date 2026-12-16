@@ -125,7 +125,7 @@ build-game\Release\punchout.exe "<extracted disc>"
 
 ### Controls
 
-A gamepad (Xbox names; every one connected works) or the keyboard stands in for a Wii Remote held sideways. There are no motion controls.
+A gamepad (Xbox names; every one connected works) or the keyboard stands in for a Wii Remote held sideways. There are no motion controls. A, B, X and Y are the buttons printed with those letters: on a Nintendo pad (Switch Pro controller, Joy-Con, a GameCube-style pad) A is the button labelled A, not the bottom one. A pad without those letters (PlayStation) uses the Xbox positions: A bottom, B right, X left, Y top.
 
 | Wii Remote | Pad | Keyboard |
 |---|---|---|

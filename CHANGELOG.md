@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Fix A and B (and X and Y) swapped on Nintendo controllers (GitHub issue #7): the pad's A, B, X and Y now follow the letters printed on the buttons, so on a Switch Pro controller or Joy-Con the button labelled A is `pad:A` and the one labelled B is `pad:B`, and a GameCube-style pad's B and X are where they are printed. Xbox and PlayStation controllers are unchanged (PlayStation by position: A bottom, B right, X left, Y top). Saved controls are not changed: if you edited `punchout.ini` to swap A and B back on a Nintendo pad, reset them (Controls page, back to the defaults).
+
 ## [0.25.8] - 2026-12-15
 
 - Include the runtime and player-kit fixes integrated on main since the last release candidate.

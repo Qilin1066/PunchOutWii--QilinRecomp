@@ -1,11 +1,17 @@
 // The player's pad, as the host layer reports it (display.hpp).
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace qilin::host {
 
 // The pad's buttons, by an Xbox pad's names (any SDL gamepad maps onto them).
+// The four face buttons follow the letters printed on them where the pad has
+// A, B, X and Y (face_buttons): on a Switch Pro controller or Joy-Con kPadA is
+// the button labelled A (on the right), not the bottom one. Other pads
+// (PlayStation's shapes, unknown ones) keep the Xbox positions.
 // The left stick counts as the D-pad past half way. The keyboard is read
 // key by key (key_down), for the game's settings to bind.
 enum PadButton : uint32_t {
@@ -17,5 +23,33 @@ enum PadButton : uint32_t {
     kPadLT = 1u << 14, kPadRT = 1u << 15,  // the triggers, past half way
     kPadL3 = 1u << 16, kPadR3 = 1u << 17,  // the sticks, pressed in
 };
+
+// What SDL says is printed on a face button (SDL_GetGamepadButtonLabel).
+enum class FaceLabel : uint8_t { unknown, a, b, x, y, other };
+
+// The pad bits of the face buttons, in the order south, east, west, north,
+// from their labels: each button gives the bit of its letter when all four
+// are the letters A, B, X and Y, each once (Xbox ABXY, Switch BAYX, a
+// GameCube-style AXBY). Anything else keeps the positions: south A, east B,
+// west X, north Y.
+constexpr std::array<uint32_t, 4> face_buttons(const std::array<FaceLabel, 4>& labels) {
+    constexpr std::array<uint32_t, 4> positional{kPadA, kPadB, kPadX, kPadY};
+    std::array<uint32_t, 4> out{};
+    uint32_t seen = 0;
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+        uint32_t bit = 0;
+        switch (labels[i]) {
+        case FaceLabel::a: bit = kPadA; break;
+        case FaceLabel::b: bit = kPadB; break;
+        case FaceLabel::x: bit = kPadX; break;
+        case FaceLabel::y: bit = kPadY; break;
+        default: return positional;
+        }
+        if (seen & bit) return positional;
+        seen |= bit;
+        out[i] = bit;
+    }
+    return out;
+}
 
 }  // namespace qilin::host

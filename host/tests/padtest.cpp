@@ -18,14 +18,14 @@ void check(bool ok, const char* what) {
     if (!ok) ++g_failures;
 }
 
-SDL_JoystickID attach_pad(const char* name) {
+SDL_JoystickID attach_pad(const char* name, Uint16 vendor = 0x045e, Uint16 product = 0x0b12) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    desc.vendor_id = 0x045e;  // Microsoft
-    desc.product_id = 0x0b12; // Xbox Series controller
+    desc.vendor_id = vendor;    // Microsoft by default
+    desc.product_id = product;  // the Xbox Series controller
     desc.name = name;
     const auto id = SDL_AttachVirtualJoystick(&desc);
     if (SDL_Joystick* joystick = SDL_OpenJoystick(id)) {
@@ -131,6 +131,22 @@ int main() {
     check(reaches(d, 0), "hysteresis releases at centre");
     SDL_CloseJoystick(j); SDL_DetachVirtualJoystick(returned);
     SDL_CloseJoystick(j2); SDL_DetachVirtualJoystick(second);
+
+    // A Switch Pro controller: its A is on the east, its B on the south (SDL's
+    // labels, pad.hpp's face_buttons), and A means the button printed A.
+    const SDL_JoystickID nintendo = attach_pad("Virtual Switch Pro controller", 0x057e, 0x2009);
+    SDL_Joystick* jn = SDL_OpenJoystick(nintendo);
+    check(reaches(d, 0), "Switch Pro controller connected: nothing held");
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_EAST, true);
+    check(reaches(d, h::kPadA), "the Switch pad's east button (labelled A) is A");
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_EAST, false);
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_NORTH, true);
+    check(reaches(d, h::kPadB | h::kPadX), "its south button (B) is B and its north one (X) is X");
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_NORTH, false);
+    check(reaches(d, 0), "let go of the Switch pad");
+    SDL_CloseJoystick(jn); SDL_DetachVirtualJoystick(nintendo);
 
     std::printf("padtest: %s\n", g_failures ? "FAILED" : "passed");
     return g_failures ? 1 : 0;
