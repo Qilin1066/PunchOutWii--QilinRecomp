@@ -11,7 +11,16 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.25.9] - 2026-12-16
+
 - Fix A and B (and X and Y) swapped on Nintendo controllers (GitHub issue #7): the pad's A, B, X and Y now follow the letters printed on the buttons, so on a Switch Pro controller or Joy-Con the button labelled A is `pad:A` and the one labelled B is `pad:B`, and a GameCube-style pad's B and X are where they are printed. Xbox and PlayStation controllers are unchanged (PlayStation by position: A bottom, B right, X left, Y top). Saved controls are not changed: if you edited `punchout.ini` to swap A and B back on a Nintendo pad, reset them (Controls page, back to the defaults).
+- The settings menu now takes controller and keyboard input every time it is opened, not only the first time.
+- Fix the launcher's volume slider doing nothing: it wrote a section `punchout.ini` does not have.
+- Fix saves on Linux and macOS: a relative `XDG_DATA_HOME` no longer puts saves in a different place depending on where the game was started, and a save interrupted by a signal is retried instead of failing.
+- Try a chosen sound device that refuses to open less and less often instead of every second, which could make the sound run dry, and say a controller that can't be opened once rather than every second (forgotten once it is unplugged).
+- Fix the Linux and Raspberry Pi player README naming presets that no longer exist and showing a broken resolution value.
+- Clearer messages: a disc header that can't be read, a failed reset on Linux or macOS and a failed settings save say why and what to do; an unknown `[controls]` name lists every `[controls]` setting; `punchout.ini` explains `rumble_strength`, and the docs no longer say a settings mistake stops the game and now cover 16 more `punchout.ini` keys.
+- The build's version and platform are now the first line of every log and crash report.
 
 ## [0.25.8] - 2026-12-15
 
