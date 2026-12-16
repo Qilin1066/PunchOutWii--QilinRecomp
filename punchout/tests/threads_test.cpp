@@ -710,8 +710,13 @@ void test_calendar(Cpu& c) {
         std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", std::localtime(&time));
         return std::string(text);
     };
-    const std::string first = local_minute(before), last = local_minute(after);
-    note(got == first || got == last ? "today" : got + " but it's " + last);
+    // The guest clock starts from a whole second and leaves out stalls (a
+    // slow CI machine can lag it a second or two), so allow two minutes: a
+    // zone mistake is hours out.
+    const std::string last = local_minute(after);
+    bool near = got == last;
+    for (std::time_t back = 0; back <= 120 && !near; back += 30) near = got == local_minute(before - back);
+    note(near ? "today" : got + " but it's " + last);
     expect("OSGetTime is the local date and time", {"today"});
 }
 
