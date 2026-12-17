@@ -16,7 +16,7 @@
 project_licenses() {
     lic=$1
     to_text() { if [ "${crlf:-0}" = 1 ]; then sed 's/$/\r/' "$1"; else cat "$1"; fi; }
-    mkdir -p "$lic/$PACKAGE" "$lic/rhf-decomp" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" \ "$lic/libchdr"
+    mkdir -p "$lic/$PACKAGE" "$lic/rhf-decomp" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" "$lic/libchdr" \
              "$lic/SMAA" "$lic/FidelityFX-FSR" "$lic/FidelityFX-FSR3"
     to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
     to_text "$root/third_party/rhf/LICENSE" > "$lic/rhf-decomp/LICENSE.txt"  # CC0 1.0
