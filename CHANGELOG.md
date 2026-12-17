@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-17
+
 - Tests no longer fail only because other builds are loading the computer: the guest clock's four-reader test waits with atomic wait/notify instead of spinning with yields (10 to 80 s under load, past its 30 s limit; now about 1 s); the thread model's safe-point checks loop until the alarm's thread has run (up to 30 s) instead of a fixed 100 ms; the periodic-backlog check bounds the next firing by times read before and after it instead of one read late; the thread tests' limit is 300 s (0.3 s idle, 107 s measured with every core busy); the GPU test waits up to 30 s for the renderer thread instead of 200 tries of 10 ms (limit 120 s).
 - Groundwork for other regions' discs, the USA's (R7PE01) first: every address the runtime used in the game (about 220: the start-up, the OS, threads, DVD, VI, SC, WPAD and NAND functions it replaces, the arena and thread variables, the matrix-tag sites) is now a named place in a description of the build (`recomp/src/builds.cpp`), not a number in the code. `qilin lift` finds them by their shape in another build's `main.dol`, as the Wii Sports and Wii Play port does, and writes what it found into the lift; a build it doesn't know is lifted as unchecked, or stops naming each place it couldn't find. `qilin sdk <main.dol>` lists them. The European disc's lift is unchanged, byte for byte.
 - The console's region is the disc's: its language (the European disc's five, or the USA disc's English, French and Spanish), its area, NTSC or PAL with EuRGB60, from the disc ID instead of always Europe. The game still runs at 60 Hz.
