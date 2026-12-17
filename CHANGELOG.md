@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone from your own extracted disc, with no PC needed. It's signed with the same key every release, so updates install over it; the earlier on-device preview APK must be uninstalled first. CI builds the APK and runs its on-device toolchain (the recompiler on a tiny program, then zig's compiler and linker with the game's runtime) in an Android emulator before each release. The PC-assisted Android setup stays, as the older way.
+
 ## [0.25.9] - 2026-12-16
 
 - Fix A and B (and X and Y) swapped on Nintendo controllers (GitHub issue #7): the pad's A, B, X and Y now follow the letters printed on the buttons, so on a Switch Pro controller or Joy-Con the button labelled A is `pad:A` and the one labelled B is `pad:B`, and a GameCube-style pad's B and X are where they are printed. Xbox and PlayStation controllers are unchanged (PlayStation by position: A bottom, B right, X left, Y top). Saved controls are not changed: if you edited `punchout.ini` to swap A and B back on a Nintendo pad, reset them (Controls page, back to the defaults).
