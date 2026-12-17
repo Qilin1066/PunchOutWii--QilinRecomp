@@ -35,6 +35,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
 - Choosing the folder Dolphin's Extract Entire Disc was given (the one holding `DATA`) works: the launcher uses the `DATA` folder in it, rather than asking for it.
 - The README describes the starter Miis (8, kept in `qilin/miis` with the Wii Sports ports', or in `miis` in `PUNCHOUT_SAVE_DIR`/`QILIN_SAVE_DIR`), importing a console's `RFL_DB.dat`, how the game's notices take A, and `QILIN_SAVE_DIR`.
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone from your own extracted disc, with no PC needed. It's signed with the same key every release, so updates install over it; the earlier on-device preview APK must be uninstalled first. CI builds the APK and runs its on-device toolchain (the recompiler on a tiny program, then zig's compiler and linker with the game's runtime) in an Android emulator before each release. The PC-assisted Android setup stays, as the older way.
 
 ## [0.25.9] - 2026-12-16
 

@@ -1,8 +1,8 @@
 name: Legacy Android kit validation
 
 # Build and smoke-test the older PC-assisted Android kit on demand.
-# GitHub Actions stores the validation artifacts. Players can download
-# the on-device APK from the dedicated Android preview release.
+# GitHub Actions stores the validation artifacts. Players download the
+# on-device APK from each release (android-apk.yml).
 on:
   workflow_dispatch:
     inputs:
