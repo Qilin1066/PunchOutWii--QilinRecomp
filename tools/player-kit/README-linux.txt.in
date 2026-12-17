@@ -9,18 +9,30 @@ the file isn't found). In a terminal, "getconf LONG_BIT" says 64 on a
 @FULL_TITLE@ (@STUDIO@), recompiled to run natively: the game's own program
 translated into C++ and compiled for your computer, drawn with Vulkan.
 
-No game data is included. You need your own copy of the game: @RELEASE@,
-extracted into a folder with Dolphin.
+No game data is included. You need your own copy of the game: @RELEASE@, as
+a disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso) or extracted into a
+folder. An .rvz or .wia image needs nothing else, and nothing is uploaded
+("Your disc" below).
 
 
-Your game folder
-----------------
-In Dolphin, right-click the game in the list, choose Properties, open the
-Filesystem tab, right-click the disc at the top and choose Extract Entire
-Disc, and pick an empty folder. The folder you need is the one holding
-"sys" and "files": if Dolphin made a DATA folder inside the one you picked,
-it is that DATA folder. (Wiimms ISO Tools' "wit extract" makes the same
-folder.)
+Your disc
+---------
+A disc image is simplest: choose it, and the launcher unpacks it (a minute
+or two, once) into its data folder (or, that drive too full, a "QilinRecomp
+discs" folder beside the image). An .rvz or .wia image is read by this
+download itself. For a .wbfs, .iso, .gcz or .ciso, which hold the encrypted
+disc, it needs a Dolphin installed here (Flatpak, or your distribution's
+package), whose disc tool reads it: Dolphin has no Linux download the
+launcher could fetch. Or convert the image to .rvz once, in Dolphin on any
+computer (right-click the game, Convert File). This download decrypts
+nothing itself.
+
+Or extract the disc yourself: in Dolphin, right-click the game in the list,
+choose Properties, open the Filesystem tab, right-click the disc at the top
+and choose Extract Entire Disc, and pick an empty folder. The folder you
+need is the one holding "sys" and "files": if Dolphin made a DATA folder
+inside the one you picked, it is that DATA folder. (Wiimms ISO Tools' "wit
+extract" makes the same folder.)
 
 
 Playing
@@ -30,8 +42,9 @@ Playing
    "tar xzf @PACKAGE@-*.tar.gz". Building the game needs about 2 GB free.
 2. Open the @PACKAGE@ folder and double-click "Play @TITLE@" (if your file
    manager asks, choose Execute or Run). From a terminal: ./"Play @TITLE@"
-3. Click "Choose your extracted disc" and pick the folder above, or drag it
-   onto the window. (Where the desktop has no folder chooser, type or paste
+3. Click "Choose your disc" and pick your disc image (or "Choose an
+   extracted disc's folder" for a folder), or drag either onto the
+   window. (Where the desktop has no folder chooser, type or paste
    the folder's path.) It tells you straight away if it is the wrong game,
    another region or another revision.
 4. Wait for the first build: a few minutes on a desktop PC. Your game
@@ -101,7 +114,7 @@ cache of compiled files (build-cache).
 
 What's in here
 --------------
-Play @TITLE@        chooses your extracted disc, builds the game (once) and starts it
+Play @TITLE@        chooses your disc, builds the game (once) and starts it
 kit/qilin           the recompiler: turns the disc's @BOOT@ into C++
 kit/plan.tsv        which parts of the game are recompiled, and which run natively
 kit/lib, include    the prebuilt rest of the game: its runtime, the renderer,

@@ -50,6 +50,8 @@ def package_device_builder(kit, build, compiler, ndk):
                 if path.is_file():
                     archive.write(path, prefix + "/" + path.relative_to(source).as_posix())
         archive.write(kit / "plan.tsv", "plan.tsv")
+        for plan in sorted((kit / "plans").glob("*.tsv")):
+            archive.write(plan, "plans/" + plan.name)
         archive.write(kit / "lib/libpunchout_android_kit.a", "runtime.a")
         archive.write(clang / "lib/linux/libclang_rt.builtins-aarch64-android.a", "builtins.a")
         prefix = f"sysroot/usr/lib/{triple}"
@@ -82,6 +84,10 @@ def main():
         shutil.copytree(a.build / "android-kit/lib", kit / "lib")
         shutil.copytree(root / "runtime/include", kit / "include")
         shutil.copy2(root / "data/R7PP01/plan.tsv", kit / "plan.tsv")
+        # Every build's plan, as `qilin lift --plans {kit}/plans` takes it (game.txt's step.1).
+        (kit / "plans").mkdir()
+        for plan in sorted((root / "data").glob("*/plan.tsv")):
+            shutil.copy2(plan, kit / "plans" / f"{plan.parent.name}.tsv")
         shutil.copy2(a.game_txt, kit / "game.txt")
         shutil.copytree(a.sdl / "android-project/app/src/main/java/org", kit / "app/src/main/java/org")
         for name in ("gradlew", "gradlew.bat", "gradle"):

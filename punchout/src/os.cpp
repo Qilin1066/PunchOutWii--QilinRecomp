@@ -46,14 +46,16 @@ void OSInit(Cpu&) {  // once: the game's constructors call it again
     static bool done = false;
     if (done) return;
     done = true;
-    namespace b = build;
-    rt::poke32(b::kArenaLoMem1, b::kArenaLoMem1Value);
-    rt::poke32(b::kArenaHiMem1, rt::peek32(0x80003110u));  // MEM1 arena end, from IOS
-    rt::poke32(b::kArenaLoMem2, rt::peek32(0x80003124u));
-    rt::poke32(b::kArenaHiMem2, rt::peek32(0x80003128u));
-    rt::log("OSInit: MEM1 arena %08X-%08X, MEM2 arena %08X-%08X", rt::peek32(b::kArenaLoMem1), rt::peek32(b::kArenaHiMem1),
-            rt::peek32(b::kArenaLoMem2), rt::peek32(b::kArenaHiMem2));
-    set_interrupts_enabled(true);  // as OSInit ends (801FF504: OSEnableInterrupts)
+    // OSArena's globals (small data). MEM1's arena starts after the main stack, 32-byte aligned,
+    // when no debugger is attached (as OSInit picks it); MEM2's comes from IOS, in low memory.
+    const uint32_t lo1 = build::at("__OSArenaLo"), hi1 = build::at("__OSArenaHi");
+    const uint32_t lo2 = build::at("s_mem2ArenaLo"), hi2 = build::at("s_mem2ArenaHi");
+    rt::poke32(lo1, (build::at("_stack_addr") + 31) & ~31u);
+    rt::poke32(hi1, rt::peek32(0x80003110u));  // MEM1 arena end, from IOS
+    rt::poke32(lo2, rt::peek32(0x80003124u));
+    rt::poke32(hi2, rt::peek32(0x80003128u));
+    rt::log("OSInit: MEM1 arena %08X-%08X, MEM2 arena %08X-%08X", rt::peek32(lo1), rt::peek32(hi1), rt::peek32(lo2), rt::peek32(hi2));
+    set_interrupts_enabled(true);  // as OSInit ends (with OSEnableInterrupts)
 }
 
 void returns_zero(Cpu& c) { c.r[3] = 0; }
@@ -268,74 +270,77 @@ void OSRestart(Cpu&) {  // (reset code): the game starts again
     restart_program();
 }
 
-const rt::Provided kReplacements[] = {
-    {0x801E17F8u, "DBInit", DBInit},
-    {0x801FF230u, "OSInit", OSInit},
-    {0x801FFBD8u, "OSRegisterVersion", OSRegisterVersion},
-    {0x801FE904u, "OSGetConsoleType", OSGetConsoleType},
-    {0x801EB3E0u, "InitializeUART", InitializeUART},
-    {0x801EB428u, "WriteUARTN", WriteUARTN},
-    {0x801C93D8u, "__TRK_write_console (no debugger)", returns_zero},
-    {0x801C9070u, "MetroTRK's host-file open behind fopen (no debugger: fails)", returns_one},
+const build::Native kNatives[] = {
+    {"DBInit", DBInit},
+    {"OSInit", OSInit},
+    {"OSRegisterVersion", OSRegisterVersion},
+    {"OSGetConsoleType", OSGetConsoleType},
+    {"InitializeUART", InitializeUART},
+    {"WriteUARTN", WriteUARTN},
+    {"__TRK_write_console", returns_zero, "__TRK_write_console (no debugger)"},
+    {"__open_file", returns_one, "MetroTRK's host-file open behind fopen (no debugger: fails)"},
     // MSL's FILE procedures on the debugger's host: an I/O error (1) with no debugger, as
     // each returns on a retail console. exit's __close_all calls __close_console.
-    {0x801C8F10u, "MetroTRK host file: position (no debugger: I/O error)", returns_one},
-    {0x801C8FECu, "MetroTRK host file: close (no debugger: I/O error)", returns_one},
-    {0x801C91ECu, "MetroTRK host file: write (no debugger: I/O error)", returns_one},
-    {0x801C92A0u, "MetroTRK host file: read (no debugger: I/O error)", returns_one},
-    {0x801C9354u, "__close_console (no debugger: I/O error)", returns_one},
-    {0x801C9494u, "__read_console (no debugger: I/O error)", returns_one},
-    {0x80201CDCu, "OSPanic", OSPanic},
-    {0x80201E08u, "OSSetErrorHandler", OSSetErrorHandler},
-    {0x801E16C0u, "PPCSync", PPCSync},
-    {0x801E16C8u, "PPCHalt", PPCHalt},
-    {0x801E1754u, "PPCMfhid2", PPCMfhid2},
-    {0x801E175Cu, "PPCMthid2", PPCMthid2},
-    {0x802052FCu, "OSDisableInterrupts", OSDisableInterrupts},
-    {0x80205310u, "OSEnableInterrupts", OSEnableInterrupts},
-    {0x80205324u, "OSRestoreInterrupts", OSRestoreInterrupts},
-    {0x80200DA4u, "DCEnable", nothing},
-    {0x80200DB8u, "DCInvalidateRange", nothing},
-    {0x80200DE4u, "DCFlushRange", nothing},
-    {0x80200E14u, "DCStoreRange", nothing},
-    {0x80200E44u, "DCFlushRange without a sync (a dcbf loop)", nothing},
-    {0x80200E70u, "DCFlushRangeNoSync", nothing},
-    {0x80200E9Cu, "DCZeroRange", DCZeroRange},
-    {0x80200EC8u, "ICInvalidateRange", nothing},
-    {0x80200EFCu, "ICFlashInvalidate", nothing},
-    {0x80200F0Cu, "ICEnable", nothing},
-    {0x80205D6Cu, "OSGetPhysicalMem2Size", OSGetPhysicalMem2Size},
-    {0x80205D78u, "OSGetConsoleSimulatedMem1Size", OSGetConsoleSimulatedMem1Size},
-    {0x80205D84u, "OSGetConsoleSimulatedMem2Size", OSGetConsoleSimulatedMem2Size},
-    {0x802099E4u, "OSSetResetCallback", OSSetResetCallback},
-    {0x80209AD0u, "OSSetPowerCallback", OSSetPowerCallback},
-    {0x80200FECu, "LCEnable", nothing},
-    {0x80201024u, "LCDisable", nothing},
-    {0x8020104Cu, "LCLoadBlocks", LCLoadBlocks},
-    {0x80201070u, "LCStoreBlocks", LCStoreBlocks},
-    {0x80201094u, "LCStore", LCStore},
-    {0x80201134u, "LCQueueWait", nothing},
-    {0x80205348u, "__OSSetInterruptHandler", __OSSetInterruptHandler},
-    {0x8020535Cu, "__OSGetInterruptHandler", __OSGetInterruptHandler},
-    {0x8020568Cu, "__OSMaskInterrupts", __OSMaskInterrupts},
-    {0x8020570Cu, "__OSUnmaskInterrupts", __OSUnmaskInterrupts},
-    {0x8020161Cu, "OSSetCurrentContext", OSSetCurrentContext},
-    {0x80201844u, "OSClearContext", OSClearContext},
-    {0x80206850u, "OSRegisterShutdownFunction", OSRegisterShutdownFunction},
-    {0x801E1764u, "PPCMfwpar", PPCMfwpar},
-    {0x801E1770u, "PPCMtwpar", PPCMtwpar},
-    {0x80209370u, "OSGetTime", OSGetTime},
-    {0x802095BCu, "OSTicksToCalendarTime", OSTicksToCalendarTime},
-    {0x80206FFCu, "OSReturnToMenu", OSReturnToMenu},
-    {0x8020703Cu, "OSReturnToDataManager", OSReturnToDataManager},
-    {0x80206B84u, "OSShutdownSystem", OSShutdownSystem},
-    {0x80206CA0u, "OSRestart", OSRestart},
-    {0x80209388u, "OSGetTick", OSGetTick},
+    {"__position_file", returns_one, "MetroTRK host file: position (no debugger: I/O error)"},
+    {"__close_file", returns_one, "MetroTRK host file: close (no debugger: I/O error)"},
+    {"__write_file", returns_one, "MetroTRK host file: write (no debugger: I/O error)"},
+    {"__read_file", returns_one, "MetroTRK host file: read (no debugger: I/O error)"},
+    {"__close_console", returns_one, "__close_console (no debugger: I/O error)"},
+    {"__read_console", returns_one, "__read_console (no debugger: I/O error)"},
+    {"OSPanic", OSPanic},
+    {"OSSetErrorHandler", OSSetErrorHandler},
+    {"PPCSync", PPCSync},
+    {"PPCHalt", PPCHalt},
+    {"PPCMfhid2", PPCMfhid2},
+    {"PPCMthid2", PPCMthid2},
+    {"OSDisableInterrupts", OSDisableInterrupts},
+    {"OSEnableInterrupts", OSEnableInterrupts},
+    {"OSRestoreInterrupts", OSRestoreInterrupts},
+    {"DCEnable", nothing},
+    {"DCInvalidateRange", nothing},
+    {"DCFlushRange", nothing},
+    {"DCStoreRange", nothing},
+    {"DCFlushRangeNoSync", nothing},
+    {"DCStoreRangeNoSync", nothing},
+    {"DCZeroRange", DCZeroRange},
+    {"ICInvalidateRange", nothing},
+    {"ICFlashInvalidate", nothing},
+    {"ICEnable", nothing},
+    {"OSGetPhysicalMem2Size", OSGetPhysicalMem2Size},
+    {"OSGetConsoleSimulatedMem1Size", OSGetConsoleSimulatedMem1Size},
+    {"OSGetConsoleSimulatedMem2Size", OSGetConsoleSimulatedMem2Size},
+    {"OSSetResetCallback", OSSetResetCallback},
+    {"OSSetPowerCallback", OSSetPowerCallback},
+    {"LCEnable", nothing},
+    {"LCDisable", nothing},
+    {"LCLoadBlocks", LCLoadBlocks},
+    {"LCStoreBlocks", LCStoreBlocks},
+    {"LCStoreData", LCStore},
+    {"LCQueueWait", nothing},
+    {"__OSSetInterruptHandler", __OSSetInterruptHandler},
+    {"__OSGetInterruptHandler", __OSGetInterruptHandler},
+    {"__OSMaskInterrupts", __OSMaskInterrupts},
+    {"__OSUnmaskInterrupts", __OSUnmaskInterrupts},
+    {"OSSetCurrentContext", OSSetCurrentContext},
+    {"OSClearContext", OSClearContext},
+    {"OSRegisterShutdownFunction", OSRegisterShutdownFunction},
+    {"PPCMfwpar", PPCMfwpar},
+    {"PPCMtwpar", PPCMtwpar},
+    {"OSGetTime", OSGetTime},
+    {"OSTicksToCalendarTime", OSTicksToCalendarTime},
+    {"OSReturnToMenu", OSReturnToMenu},
+    {"OSReturnToDataManager", OSReturnToDataManager},
+    {"OSShutdownSystem", OSShutdownSystem},
+    {"OSRestart", OSRestart},
+    {"OSGetTick", OSGetTick},
 };
 
 }  // namespace
 
-std::span<const rt::Provided> os_replacements() { return kReplacements; }
+std::span<const rt::Provided> os_replacements() {
+    static std::vector<rt::Provided> resolved;
+    return build::resolve(kNatives, resolved);
+}
 
 void post_interrupt(std::function<void(Cpu&)> work) { g_pending.push_back(std::move(work)); }
 
@@ -370,7 +375,11 @@ const auto g_boot = std::chrono::steady_clock::now();
 const uint64_t g_epoch = [] {
     if (replay()) return static_cast<uint64_t>(days_from_civil(2026, 1, 1) - days_from_civil(2000, 1, 1)) * 86400 * kTimerHz;
     const std::time_t now = std::time(nullptr);
-    const std::tm local = *std::localtime(&now);  // before any other thread
+    // (Null for a time it can't convert: a clock that failed (time_t -1, which MSVC's localtime
+    // refuses) or one set far outside its range. The console's clock starts at 2000 then.)
+    const std::tm* const converted = now == std::time_t(-1) ? nullptr : std::localtime(&now);  // before any other thread
+    if (!converted) return uint64_t{0};
+    const std::tm local = *converted;
     const int64_t days = days_from_civil(local.tm_year + 1900, unsigned(local.tm_mon + 1), unsigned(local.tm_mday)) -
                          days_from_civil(2000, 1, 1);
     const int64_t seconds = days * 86400 + local.tm_hour * 3600 + local.tm_min * 60 + std::min(local.tm_sec, 59);

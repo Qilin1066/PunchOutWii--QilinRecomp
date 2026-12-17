@@ -1,7 +1,10 @@
 // Real NAND replacements over synthetic guest memory and a temporary save tree.
 #include "boot.hpp"
+#include "build.hpp"
 #include "os.hpp"
 #include "save_history.hpp"
+#include "mii_db.hpp"
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -36,7 +39,14 @@ int main() {
     // as a player's own %LOCALAPPDATA% can be: every save goes through it.
     folder = fs::temp_directory_path() / u8"punchout-nand-セーブ-Ærøskøbing-";
     folder += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(std::random_device{}());
+    // The shared Mii database in the test's own folder (<PUNCHOUT_SAVE_DIR>/miis), not beside it.
+#if defined(_WIN32)
+    _wputenv_s(L"PUNCHOUT_SAVE_DIR", folder.c_str());
+#else
+    setenv("PUNCHOUT_SAVE_DIR", folder.c_str(), 1);
+#endif
     rt::init({{}, {}});
+    punchout::build::run_supported();  // R7PP01: its home is /title/00010000/52375050/data
     auto cpu = rt::new_cpu();
     constexpr uint32_t path = 0x80100000, info = path + 0x100, buffer = path + 0x200, result = path + 0x300, block = path + 0x400;
     int failures = 0;
@@ -54,6 +64,31 @@ int main() {
         return int32_t(-999);
     };
     check(call("NANDInit") == 0, "NAND starts in temporary tree");
+    {
+        // The Mii database: NANDInit made the shared one, with the starter Miis, and copied it into the
+        // flash, where RFL looks (without it the game said "There are no Mii characters available").
+        namespace mii = punchout::mii;
+        std::vector<uint8_t> db, shared_db;
+        std::string why;
+        check(mii::read_all(folder / "nand/shared2/menu/FaceLib/RFL_DB.dat", db) && mii::valid_database(db, why) &&
+                  mii::count_miis(db) == mii::starter_miis().size() && mii::read_all(folder / "miis/database/RFL_DB.dat", shared_db) &&
+                  shared_db == db,
+              "a valid Mii database with the starter Miis is made at start, shared, and copied into the flash");
+        // RFL writing it (NANDPrivateOpen, write, close): its hidden part reaches the shared one.
+        std::vector<uint8_t> written = db;
+        written[mii::kHiddenAt + 8] = 0x80, written[mii::kHiddenAt + 15] = 0x42;  // a hidden entry's create ID
+        mii::seal(written);
+        constexpr uint32_t whole_db = 0x80200000;
+        std::memcpy(rt::guest_ptr(whole_db), written.data(), mii::kDatabaseSize);
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/shared2/menu/FaceLib/RFL_DB.dat");
+        check(call("NANDPrivateOpen", path, info, 2) == 0 &&
+                  call("NANDWrite", info, whole_db, mii::kDatabaseSize) == int32_t(mii::kDatabaseSize) && call("NANDClose", info) == 0,
+              "the game writes the Mii database");
+        std::vector<uint8_t> now;
+        check(mii::read_all(mii::shared_file(folder / "miis"), now) && mii::valid_database(now, why) &&
+                  now[mii::kHiddenAt + 8] == 0x80 && now[mii::kHiddenAt + 15] == 0x42 && mii::count_miis(now) == mii::starter_miis().size(),
+              "the game's write of the Mii database is shared, its Miis kept");
+    }
     // Whether a save would fit: by the disk's free space. One block fits; 0xFFFFFFFF blocks (64 TiB)
     // doesn't, and is said so (NAND_CHECK_SYS_INSSPACE) rather than "fits" (as it was, whatever the disk).
     rt::poke32(result, 0xEEEEEEEEu);
@@ -123,6 +158,7 @@ int main() {
     check(call("NANDWrite", info, buffer, 8) == 8 && content() == "old-save", "safe write keeps old save until close");
     check(call("NANDSafeCloseAsync", info, 123, block) == 0 && content() == "new-save", "safe close commits complete replacement");
     check(fs::is_empty(folder / "nand/tmp"), "successful safe save leaves no temporary copies");
+    check(punchout::take_save_warning().empty(), "a save that is written leaves nothing to tell the player");
     check(call("NANDOpen", path, info, 1) == 0 && call("NANDRead", info, buffer, 32) == 8 &&
           std::memcmp(rt::guest_ptr(buffer), "new-save", 8) == 0, "short read at EOF returns bytes, not an error");
     call("NANDClose", info);
@@ -144,6 +180,12 @@ int main() {
             for (auto& fn : pending) fn(cpu);
             pending.clear();
             check(int32_t(last_callback_result) == -1, "failed safe close reaches its callback");
+            {
+                const std::string said = punchout::take_save_warning();
+                check(said.find("save.dat") != std::string::npos && said.find("disk space") != std::string::npos,
+                      "a failed write is told to the player, naming the save and what to do");
+                check(punchout::take_save_warning().empty(), "and told once");
+            }
         } else { call("NANDClose", info); }
         std::signal(SIGXFSZ, signal_before);
     } else { call("NANDClose", info); }
@@ -158,6 +200,7 @@ int main() {
     for (auto& fn : pending) fn(cpu);
     pending.clear();
     check(int32_t(last_callback_result) == -1 && content() == "new-save", "backup failure aborts save replacement");
+    check(punchout::take_save_warning().find("save.dat") != std::string::npos, "a save that can't be swapped in is told to the player");
     fs::remove(folder / "save-backups"); fs::rename(folder / "saved-history", folder / "save-backups");
     // Descriptor limit, followed by reuse of a released slot.
     for (uint32_t i = 0; i < 15; ++i) check(call("NANDOpen", path, info + i * 4, 1) == 0, "open within descriptor limit");
@@ -230,6 +273,28 @@ int main() {
         std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/folder");
         check(call("NANDMove", path, buffer) == 0 && read(home / "folder/inside.dat") == "inside" && !fs::exists(folder / "nand/tmp/folder"),
               "a folder is moved with what it holds");
+    }
+    {
+        // Another region's disc (the USA's, an unchecked build): told its own home, its files kept in
+        // the one folder every region's disc of the game shares, the European disc's (builds.hpp).
+        punchout::build::Running usa = punchout::build::running();
+        usa.build = nullptr;
+        std::memcpy(usa.disc_id, "R7PE01", 6);
+        usa.region = &qilin::region_of("R7PE01");
+        punchout::build::set_running(usa);
+        check(call("NANDGetHomeDir", buffer) == 0 &&
+                  std::string(reinterpret_cast<const char*>(rt::guest_ptr(buffer))) == "/title/00010000/52375045/data",
+              "another region's disc is told its own home (R7PE: 52375045)");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/title/00010000/52375045/data/region.dat");
+        check(call("NANDCreate", path, 0x30, 0) == 0 && fs::exists(saved.parent_path() / "region.dat"),
+              "and its files are kept in the shared folder (52375050), where the European disc's save is");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/title/00010000/52375050/data/region.dat");
+        check(call("NANDOpen", path, info, 1) == 0 && call("NANDClose", info) == 0,
+              "the European disc's path to it is the same file");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/title/00010000/52535045/data/other.dat");
+        check(call("NANDCreate", path, 0x30, 0) != 0 || !fs::exists(saved.parent_path() / "other.dat"),
+              "another game's title folder (Wii Sports, RSPE) isn't this game's");
+        punchout::build::run_supported();
     }
     fs::remove_all(folder);
     return failures ? 1 : 0;

@@ -18,6 +18,7 @@
 
 #include "audio.hpp"
 #include "boot.hpp"
+#include "build.hpp"
 #include "os.hpp"
 #include "threads.hpp"
 
@@ -30,18 +31,41 @@ void dsp_interrupt_enables(uint32_t) {}  // no DSP here
 
 namespace {
 
-// The OS functions, at their addresses in the supported build (threads.cpp).
-constexpr uint32_t kCreateThread = 0x802085CCu, kResumeThread = 0x80208C3Cu, kSuspendThread = 0x80208ED4u,
-                   kCancelThread = 0x8020891Cu, kYieldThread = 0x80208590u, kExitThread = 0x80208838u, kJoinThread = 0x80208AFCu,
-                   kGetCurrentThread = 0x80208024u, kInitMutex = 0x802064A4u, kLockMutex = 0x802064DCu,
-                   kUnlockMutex = 0x802065B8u, kInitCond = 0x802066ECu, kWaitCond = 0x802066F0u,
-                   kSignalCond = 0x802067CCu, kInitMessageQueue = 0x80205A98u, kSendMessage = 0x80205AF8u,
-                   kReceiveMessage = 0x80205BC0u, kJamMessage = 0x80205C9Cu, kCreateAlarm = 0x801FFCE4u,
-                   kSetAlarm = 0x801FFF44u, kSleepTicks = 0x802092C8u, kGetTime = 0x80209370u,
-                   kTicksToCalendarTime = 0x802095BCu, kShutdownSystem = 0x80206B84u, kRestart = 0x80206CA0u,
-                   kDisableInterrupts = 0x802052FCu, kRestoreInterrupts = 0x80205324u;
-constexpr uint32_t kSetPeriodicAlarm = 0x801FFFB4u, kCancelAlarm = 0x80200038u, kSetInterruptHandler = 0x80205348u,
-                   kMaskInterrupts = 0x8020568Cu, kUnmaskInterrupts = 0x8020570Cu;
+// The OS functions, at their places in the supported build (recomp/src/builds.cpp), which the
+// tests run (build.hpp): chosen first, as the game's start-up chooses its build.
+[[maybe_unused]] const bool g_build_chosen = (punchout::build::run_supported(), true);
+const uint32_t kCreateThread = punchout::build::at("OSCreateThread");
+const uint32_t kResumeThread = punchout::build::at("OSResumeThread");
+const uint32_t kSuspendThread = punchout::build::at("OSSuspendThread");
+const uint32_t kCancelThread = punchout::build::at("OSCancelThread");
+const uint32_t kYieldThread = punchout::build::at("OSYieldThread");
+const uint32_t kExitThread = punchout::build::at("OSExitThread");
+const uint32_t kJoinThread = punchout::build::at("OSJoinThread");
+const uint32_t kGetCurrentThread = punchout::build::at("OSGetCurrentThread");
+const uint32_t kInitMutex = punchout::build::at("OSInitMutex");
+const uint32_t kLockMutex = punchout::build::at("OSLockMutex");
+const uint32_t kUnlockMutex = punchout::build::at("OSUnlockMutex");
+const uint32_t kInitCond = punchout::build::at("OSInitCond");
+const uint32_t kWaitCond = punchout::build::at("OSWaitCond");
+const uint32_t kSignalCond = punchout::build::at("OSSignalCond");
+const uint32_t kInitMessageQueue = punchout::build::at("OSInitMessageQueue");
+const uint32_t kSendMessage = punchout::build::at("OSSendMessage");
+const uint32_t kReceiveMessage = punchout::build::at("OSReceiveMessage");
+const uint32_t kJamMessage = punchout::build::at("OSJamMessage");
+const uint32_t kCreateAlarm = punchout::build::at("OSCreateAlarm");
+const uint32_t kSetAlarm = punchout::build::at("OSSetAlarm");
+const uint32_t kSleepTicks = punchout::build::at("OSSleepTicks");
+const uint32_t kGetTime = punchout::build::at("OSGetTime");
+const uint32_t kTicksToCalendarTime = punchout::build::at("OSTicksToCalendarTime");
+const uint32_t kShutdownSystem = punchout::build::at("OSShutdownSystem");
+const uint32_t kRestart = punchout::build::at("OSRestart");
+const uint32_t kDisableInterrupts = punchout::build::at("OSDisableInterrupts");
+const uint32_t kRestoreInterrupts = punchout::build::at("OSRestoreInterrupts");
+const uint32_t kSetPeriodicAlarm = punchout::build::at("OSSetPeriodicAlarm");
+const uint32_t kCancelAlarm = punchout::build::at("OSCancelAlarm");
+const uint32_t kSetInterruptHandler = punchout::build::at("__OSSetInterruptHandler");
+const uint32_t kMaskInterrupts = punchout::build::at("__OSMaskInterrupts");
+const uint32_t kUnmaskInterrupts = punchout::build::at("__OSUnmaskInterrupts");
 
 // Guest memory the tests use (MEM1, clear of the addresses the OS fixes).
 constexpr uint32_t kThreadC = 0x80100800u, kStackC = 0x80128000u;
@@ -95,6 +119,15 @@ constexpr uint32_t kFnPeriodic = 0x80004200u, kFnInterrupt = 0x80004210u, kFnWhi
 void lifted_loop(Cpu& c, int ms) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (std::chrono::steady_clock::now() < end)
+        if (rt::poll_due()) c.hooks->poll(c);
+}
+// The same loop until the log holds `awaited` (a thread an alarm readied has run at a safe point).
+// A fixed 100 ms window failed when this thread or the poll clock got no core for that long (a
+// computer busy with builds); 30 s only bounds a hang. The order of the notes is still checked.
+void lifted_loop_until(Cpu& c, const std::string& awaited) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto seen = [&] { return std::find(g_log.begin(), g_log.end(), awaited) != g_log.end(); };
+    while (!seen() && std::chrono::steady_clock::now() < end)
         if (rt::poll_due()) c.hooks->poll(c);
 }
 
@@ -225,11 +258,12 @@ void fn_looping_handler(Cpu& c) {  // one that readies A, then loops: nothing ma
 
 // What qilin lift generates for a replaced function: a stub in the function
 // table that hands the call to the runtime's registry.
-template <uint32_t A>
+// (By the variable holding its address: the build's place, build.hpp.)
+template <const uint32_t* A>
 void replaced(Cpu& c) {
-    c.hooks->replaced(c, A);
+    c.hooks->replaced(c, *A);
 }
-#define STUB(a) {a, replaced<a>}
+#define STUB(a) {a, replaced<&a>}
 
 const rt::FunctionEntry kFunctions[] = {  // sorted by address
     {kFnHigh, fn_high},
@@ -606,13 +640,18 @@ void test_periodic_backlog(Cpu& c) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(6);
     while (std::chrono::steady_clock::now() < until) punchout::poll_loop(c);  // periods pass; delivery waits
     note(g_periodic == 0 ? "held" : "ran with interrupts off");
+    rt::call(c, kGetTime);  // just before the firing: it comes no earlier than this
+    const uint64_t restored = uint64_t{c.r[3]} << 32 | c.r[4];
     os(c, kRestoreInterrupts, was);  // the firing arrives here
     const int fired = g_periodic;
     rt::call(c, kGetTime);
     const uint64_t now = uint64_t{c.r[3]} << 32 | c.r[4];
     const uint64_t next = uint64_t{rt::peek32(kAlarm + 8)} << 32 | rt::peek32(kAlarm + 12);
     note("fired " + std::to_string(fired));
-    note(next > now - period && (next - start) % period == 0 ? "next after then" : "next behind");
+    // Its next time is the first period after the firing: after `restored`, and no more than a period
+    // after `now`. (next > now - period alone failed whenever this thread lost its core for a period
+    // between the firing and reading the time, as on a computer busy with builds.)
+    note(next > restored && next <= now + period && (next - start) % period == 0 ? "next after then" : "next behind");
     os(c, kCancelAlarm, kAlarm);
     expect("a periodic alarm held by interrupts off fires once, then goes on from then",
            {"held", "fired 1", "next after then"});
@@ -651,7 +690,7 @@ void test_safe_points(Cpu& c) {
     create(c, kThreadA, kFnHigh, 7, kStackA, 8);
     alarm_in(3 * ms, kFnResumeA);
     note("looping");
-    lifted_loop(c, 100);
+    lifted_loop_until(c, "high 7");
     note("loop-done");
     os(c, kJoinThread, kThreadA, kOut);
     expect("a loop's back edge is a safe point: an alarm's thread runs inside it", {"looping", "high 7", "loop-done"});
@@ -669,7 +708,7 @@ void test_safe_points(Cpu& c) {
     create(c, kThreadA, kFnHigh, 9, kStackA, 8);
     alarm_in(3 * ms, kFnLoopingHandler);
     note("looping");
-    lifted_loop(c, 100);
+    lifted_loop_until(c, "high 9");
     note("loop-done");
     os(c, kJoinThread, kThreadA, kOut);
     expect("a handler's loop switches nothing: the thread it readied runs after it",

@@ -232,6 +232,32 @@ VkShaderModule module(VkDevice dev, const uint32_t* code, size_t bytes) {
     return m;
 }
 
+// What interrupted cache writes left beside the cache (host/src/cache_file.cpp's temporary,
+// ".qilin.tmp.cache.<pid>.<n>", and "pipelines.bin.tmp.<pid>.<n>" of earlier builds): a whole copy
+// of the pipelines each, tens of MB, that nothing removed (a data folder was found holding twenty,
+// 570 MB). One copy of the game runs on a data folder at a time (main.cpp's lock), and a write
+// takes seconds: one an hour old is no running copy's.
+void remove_stale_cache_temporaries(const std::filesystem::path& folder) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto now = fs::file_time_type::clock::now();
+    unsigned removed = 0;
+    uintmax_t bytes = 0;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = qilin::utf8_path(it->path().filename());
+        if (!name.starts_with(".qilin.tmp.cache.") && !name.starts_with("pipelines.bin.tmp.")) continue;
+        std::error_code e;
+        if (!it->is_regular_file(e) || e) continue;
+        const auto written = it->last_write_time(e);
+        if (e || now - written < std::chrono::hours(1)) continue;
+        const uintmax_t size = it->file_size(e);
+        if (fs::remove(it->path(), e) && !e) ++removed, bytes += size;
+    }
+    if (removed)
+        rt::log("render: removed %u temporary files that interrupted cache writes left in %s (%llu MB)", removed,
+                qilin::utf8_path(folder).c_str(), static_cast<unsigned long long>(bytes >> 20));
+}
+
 }  // namespace
 
 struct Renderer::Impl {
@@ -1256,6 +1282,7 @@ struct Renderer::Impl {
         std::vector<char> data;
         if (specialize != Specialize::kOff) {
             cache_path = host::user_folder() / "pipelines.bin";
+            remove_stale_cache_temporaries(host::user_folder());
             if (FILE* f = rt::open_file(cache_path, "rb")) {
                 char buf[65536];
                 for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);

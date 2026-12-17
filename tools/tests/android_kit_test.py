@@ -18,7 +18,7 @@ with zipfile.ZipFile(a.kit) as z:
     tops = {PurePosixPath(n).parts[0] for n in names}
     assert len(tops) == 1, tops
     top = tops.pop() + '/'
-    for n in ['lib/libpunchout_android_kit.a', 'include/qilin/rt/system.hpp', 'game.txt', 'plan.tsv',
+    for n in ['lib/libpunchout_android_kit.a', 'include/qilin/rt/system.hpp', 'game.txt', 'plan.tsv', 'plans/R7PP01.tsv',
               'app/src/main/java/org/libsdl/app/SDLActivity.java', f'app/src/main/java/{JAVA}/GameActivity.java',
               'gradlew', 'gradlew.bat', 'gradle/wrapper/gradle-wrapper.jar', 'build-apk.py', 'VERSION',
               'README.txt', 'android_setup.py', 'dependencies.json', 'LICENSE.txt']:
@@ -28,9 +28,9 @@ with zipfile.ZipFile(a.kit) as z:
         assert '..' not in path.parts and not path.is_absolute(), n
         assert path.suffix.lower() not in ('.dol', '.rel', '.iso', '.wbfs', '.rvz', '.apk'), n
         assert 'generated' not in path.parts and not path.name.startswith('lifted_'), n
-    # The game's step lifts with this kit's own plan.
+    # The game's step lifts with the build's own plan, from this kit's plans.
     text = z.read(top + 'game.txt').decode()
-    assert re.search(r'^step\.1=\{qilin\} lift .*--plan \{kit\}/plan\.tsv', text, re.M), text
+    assert re.search(r'^step\.1=\{qilin\} lift .*--plans \{kit\}/plans ', text, re.M), text
     ns = '{http://schemas.android.com/apk/res/android}'
     manifest = ET.fromstring(z.read(top + 'app/src/main/AndroidManifest.xml'))
     vulkan = next(x for x in manifest.findall('uses-feature') if x.get(ns+'name') == 'android.hardware.vulkan.version')

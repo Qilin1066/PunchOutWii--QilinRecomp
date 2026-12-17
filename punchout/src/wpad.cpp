@@ -18,7 +18,10 @@
 // is its RIGHT, left its UP, down its LEFT, right its DOWN.
 #include <algorithm>
 
+#include <vector>
+
 #include "boot.hpp"
+#include "build.hpp"
 #include "input.hpp"
 #include "os.hpp"
 #include "settings.hpp"
@@ -326,48 +329,51 @@ void WPADControlDpd(Cpu& c) {  // (chan, cmd, cb)
 // ---- the Balance Board and extensions: none
 void no_controller(Cpu& c) { c.r[3] = kErrNoController; }
 
-const rt::Provided kReplacements[] = {
-    {0x802188D4u, "WPADInit", WPADInit},
+const build::Native kNatives[] = {
+    {"WPADInit", WPADInit},
     // One-instruction branches into WUD, the Bluetooth device layer (their targets name them).
-    {0x80218944u, "WPADStartSimpleSync", returns_zero},
-    {0x80218948u, "WPADStopSimpleSync", returns_zero},
-    {0x8021894Cu, "WPADSetSimpleSyncCallback", WPADSetSimpleSyncCallback},
-    {0x80218950u, "WPADRegisterAllocator", nothing},
-    {0x80218954u, "WPADGetStatus", WPADGetStatus},
-    {0x80218958u, "WPADGetRadioSensitivity", WPADGetRadioSensitivity},
-    {0x8021899Cu, "WPADGetSensorBarPosition", WPADGetSensorBarPosition},
-    {0x80219A94u, "WPADGetAccGravityUnit", WPADGetAccGravityUnit},
-    {0x80219B90u, "WPADDisconnect", WPADDisconnect},
-    {0x80219C50u, "WPADProbe", WPADProbe},
-    {0x80219CDCu, "WPADSetSamplingCallback", WPADSetSamplingCallback},
-    {0x80219D64u, "WPADSetConnectCallback", WPADSetConnectCallback},
-    {0x80219DECu, "WPADSetExtensionCallback", WPADSetExtensionCallback},
-    {0x80219E48u, "WPADGetDataFormat", WPADGetDataFormat},
-    {0x80219E8Cu, "WPADSetDataFormat", WPADSetDataFormat},
-    {0x80219F98u, "WPADGetInfoAsync", WPADGetInfoAsync},
-    {0x8021A1B8u, "WPADControlMotor", WPADControlMotor},
-    {0x8021A284u, "WPADEnableMotor", WPADEnableMotor},
-    {0x8021A2B8u, "WPADIsMotorEnabled", WPADIsMotorEnabled},
-    {0x8021A4D4u, "WPADSaveConfig", WPADSaveConfig},
-    {0x8021A580u, "WPADRead", WPADRead},
-    {0x8021A9D8u, "WPADIsSpeakerEnabled", WPADIsSpeakerEnabled},
-    {0x8021AA1Cu, "WPADControlSpeaker", WPADControlSpeaker},
-    {0x8021C038u, "WPADGetSpeakerVolume", WPADGetSpeakerVolume},
-    {0x8021C06Cu, "WPADSetSpeakerVolume", WPADSetSpeakerVolume},
-    {0x8021C1F4u, "WPADCanSendStreamData", WPADCanSendStreamData},
-    {0x8021C278u, "WPADSendStreamData", WPADSendStreamData},
-    {0x8021C488u, "WPADGetDpdSensitivity", WPADGetDpdSensitivity},
-    {0x8021C4BCu, "WPADIsDpdEnabled", WPADIsDpdEnabled},
-    {0x8021C500u, "WPADGetDpdFormat", WPADGetDpdFormat},
-    {0x8021C590u, "WPADControlDpd", WPADControlDpd},
-    {0x8021D610u, "WPADControlBLC (Balance Board)", no_controller},
-    {0x8021D824u, "WPADWriteExtReg", no_controller},
-    {0x8021D8BCu, "WPADReadExtReg", no_controller},
-    {0x8021E138u, "WPADIsUsedCallbackByKPAD", WPADIsUsedCallbackByKPAD},
+    {"WPADStartSimpleSync", returns_zero},
+    {"WPADStopSimpleSync", returns_zero},
+    {"WPADSetSimpleSyncCallback", WPADSetSimpleSyncCallback},
+    {"WPADRegisterAllocator", nothing},
+    {"WPADGetStatus", WPADGetStatus},
+    {"WPADGetRadioSensitivity", WPADGetRadioSensitivity},
+    {"WPADGetSensorBarPosition", WPADGetSensorBarPosition},
+    {"WPADGetAccGravityUnit", WPADGetAccGravityUnit},
+    {"WPADDisconnect", WPADDisconnect},
+    {"WPADProbe", WPADProbe},
+    {"WPADSetSamplingCallback", WPADSetSamplingCallback},
+    {"WPADSetConnectCallback", WPADSetConnectCallback},
+    {"WPADSetExtensionCallback", WPADSetExtensionCallback},
+    {"WPADGetDataFormat", WPADGetDataFormat},
+    {"WPADSetDataFormat", WPADSetDataFormat},
+    {"WPADGetInfoAsync", WPADGetInfoAsync},
+    {"WPADControlMotor", WPADControlMotor},
+    {"WPADEnableMotor", WPADEnableMotor},
+    {"WPADIsMotorEnabled", WPADIsMotorEnabled},
+    {"WPADSaveConfig", WPADSaveConfig},
+    {"WPADRead", WPADRead},
+    {"WPADIsSpeakerEnabled", WPADIsSpeakerEnabled},
+    {"WPADControlSpeaker", WPADControlSpeaker},
+    {"WPADGetSpeakerVolume", WPADGetSpeakerVolume},
+    {"WPADSetSpeakerVolume", WPADSetSpeakerVolume},
+    {"WPADCanSendStreamData", WPADCanSendStreamData},
+    {"WPADSendStreamData", WPADSendStreamData},
+    {"WPADGetDpdSensitivity", WPADGetDpdSensitivity},
+    {"WPADIsDpdEnabled", WPADIsDpdEnabled},
+    {"WPADGetDpdFormat", WPADGetDpdFormat},
+    {"WPADControlDpd", WPADControlDpd},
+    {"WPADControlBLC", no_controller, "WPADControlBLC (Balance Board)"},
+    {"WPADWriteExtReg", no_controller},
+    {"WPADReadExtReg", no_controller},
+    {"WPADIsUsedCallbackByKPAD", WPADIsUsedCallbackByKPAD},
 };
 
 }  // namespace
 
-std::span<const rt::Provided> wpad_replacements() { return kReplacements; }
+std::span<const rt::Provided> wpad_replacements() {
+    static std::vector<rt::Provided> resolved;
+    return build::resolve(kNatives, resolved);
+}
 
 }  // namespace punchout

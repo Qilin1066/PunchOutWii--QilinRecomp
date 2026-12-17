@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "disc_folder.hpp"
 #include "audio.hpp"
 #include "enhance.hpp"
 #include "interp.hpp"
@@ -103,17 +104,24 @@
 #define PUNCHOUT_VERSION "?"
 #endif
 
-// The lifted code's tables (qilin lift's table.cpp and replaced.cpp), declared
-// here rather than through its functions.hpp, so this file builds without the
+// The lifted code's tables (qilin lift's table.cpp and replaced.cpp) and its
+// record of the build it was lifted from (build_record.cpp), declared here
+// rather than through its functions.hpp, so this file builds without the
 // lifted code (the Windows download's prebuilt part, tools/player-kit).
 namespace qilin::gen {
 extern const ::qilin::rt::FunctionEntry kFunctions[];
 extern const unsigned kFunctionCount;
 extern const ::qilin::rt::ReplacedEntry kReplaced[];
 extern const unsigned kReplacedCount;
+extern const ::qilin::lifted::Build kLiftedBuild;
 }  // namespace qilin::gen
+// Handed over before main runs: boot.cpp chooses the build by it (build.hpp).
+[[maybe_unused]] static const bool g_lifted_build_known = (qilin::lifted::g_build = &qilin::gen::kLiftedBuild, true);
 
 namespace {
+// Where the OK of the game's one-button notices is, as the pointer's y (-1 to 1, up): measured on the
+// save and no-Mii notices, and where the picture checks' scripts point to press it (picture_scenes.json).
+constexpr float kNoticeOkY = -0.55f;
 struct Press {
     double at;
     uint32_t button;
@@ -409,7 +417,11 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
 // there (wherever the SDK keeps them). No game runs: only that one function.
 static int check_speaker_decoder() {
     namespace rt = qilin::rt;
-    constexpr uint32_t kEncode = 0x802166B4u, kState = 0x80F00000u, kPcm = 0x80F00100u, kOut = 0x80F00200u;
+    constexpr uint32_t kState = 0x80F00000u, kPcm = 0x80F00100u, kOut = 0x80F00200u;  // (scratch MEM1)
+    const uint32_t kEncode = punchout::build::find("WENCGetEncodeData");
+    if (!kEncode) rt::fatal(nullptr, "--check-speaker: this build's WENCGetEncodeData wasn't found when it was lifted");
+    const uint32_t stack_top = punchout::build::at("_stack_addr"), sda2 = punchout::build::at("_SDA2_BASE_"),
+                   sda = punchout::build::at("_SDA_BASE_");
     rt::Cpu c = rt::new_cpu();
     rt::set_thread_cpu(&c);
     unsigned blocks = 0, exact = 0;
@@ -432,7 +444,7 @@ static int check_speaker_decoder() {
                 pcm[i] = static_cast<int16_t>(std::clamp(v, -32768.0, 32767.0));
                 rt::poke16(kPcm + 2 * uint32_t(i), static_cast<uint16_t>(pcm[i]));
             }
-            c.r[1] = punchout::build::kStackTop - 0x100, c.r[2] = punchout::build::kSdaBase2, c.r[13] = punchout::build::kSdaBase;
+            c.r[1] = stack_top - 0x100, c.r[2] = sda2, c.r[13] = sda;
             c.r[3] = kState, c.r[4] = block == 0 ? 0 : 1, c.r[5] = kPcm, c.r[6] = 40, c.r[7] = kOut;
             rt::call(c, kEncode);
             int16_t out[40];
@@ -485,7 +497,7 @@ int main(int argc, char** argv) {
     // sleep to a retrace could end a whole frame late. Ended with the process.
     timeBeginPeriod(1);
 #endif
-    punchout::tune_process();  // Windows 11: no throttling when the window is hidden or covered
+    punchout::tune_process();  // Windows: above-normal priority; no throttling when the window is hidden or covered
     // The main loop presents frames: ahead of shader compiles and cache saves.
     punchout::set_this_thread_priority(punchout::Priority::high);
     bool headless = false, offscreen = false;
@@ -584,17 +596,25 @@ int main(int argc, char** argv) {
         }
     }
 #endif
+#if defined(_WIN32)
+    // A fatal error (a disc folder that isn't one, a file that can't be read) in a box too, when
+    // the game has a window and nobody reads its output: started from Explorer, a shortcut or the
+    // Play .bat files, its console closes with it and takes the message along. Not when stderr
+    // goes to a file or a pipe: the launcher shows run-errors.log itself, and the tests read it.
+    // (From Wii Fit QilinRecomp.)
+    if (!headless && !offscreen && !bench_dff && !render_dff && !check_speaker) {
+        const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+        if (err == nullptr || err == INVALID_HANDLE_VALUE || GetFileType(err) == FILE_TYPE_CHAR) {
+            static const std::string where = "\n\nThe log has more: " + qilin::utf8_path(qilin::host::user_folder() / "punchout.log");
+            rt::on_fatal([](const char* message) {
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Punch-Out!!", (message + where).c_str(), nullptr);
+            });
+        }
+    }
+#endif
     rt::log("%s", rt::build());  // (the build, first in the log)
     rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
-    rt::provide(punchout::os_replacements());
-    rt::provide(punchout::dvd_replacements());
-    rt::provide(punchout::vi_replacements());
-    rt::provide(punchout::thread_replacements());
-    rt::provide(punchout::sc_replacements());
-    rt::provide(punchout::wpad_replacements());
-    rt::provide(punchout::nand_replacements());
-    rt::provide(punchout::mtxtag::replacements());  // the tagged matrix loader: pictures between frames (interp.hpp)
     punchout::init_hardware();
     if (bench_dff) {  // then out at once: the GPU thread is waiting, and exit's destructors would wait for it
         const int code = punchout::bench_recording(bench_dff, bench_times);
@@ -653,7 +673,20 @@ int main(int argc, char** argv) {
     std::string restore_error;
     if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error))
         rt::fatal(nullptr, "save recovery: %s", restore_error.c_str());
-    punchout::load_game(qilin::native_path(folder));
+    // The disc's folder as given, its DATA partition's inside it, or the disc around its sys folder;
+    // else what is wrong with it and what to do, before any file of it is opened (disc_folder.hpp).
+    const punchout::DiscFolder disc = punchout::find_disc_folder(qilin::native_path(folder));
+    if (!disc.problem.empty()) rt::fatal(nullptr, "%s", disc.problem.c_str());
+    if (!disc.note.empty()) rt::log("%s", disc.note.c_str());
+    punchout::load_game(disc.folder);  // (which build main.dol is: its natives at its places, from here on)
+    rt::provide(punchout::os_replacements());
+    rt::provide(punchout::dvd_replacements());
+    rt::provide(punchout::vi_replacements());
+    rt::provide(punchout::thread_replacements());
+    rt::provide(punchout::sc_replacements());
+    rt::provide(punchout::wpad_replacements());
+    rt::provide(punchout::nand_replacements());
+    rt::provide(punchout::mtxtag::replacements());  // the tagged matrix loader: pictures between frames (interp.hpp)
     if (check_speaker) std::_Exit(check_speaker_decoder());
 
     const std::filesystem::path data = qilin::host::user_folder();
@@ -795,7 +828,11 @@ int main(int argc, char** argv) {
     const bool scripted_player2 = std::getenv("PUNCHOUT_INPUT2") != nullptr;
     const std::vector<Press> presses2 = scripted_input(std::getenv("PUNCHOUT_INPUT2"));
     const auto t0 = std::chrono::steady_clock::now();
-    float cursor_x = 0, cursor_y = 0, cursor2_x = 0, cursor2_y = 0;  // the second player's: from the middle
+    // Player one's pointer starts on the OK of the game's notices ("Save Data will be created", "There are
+    // no Mii characters available"), the first thing a new player sees, until the mouse or the right stick
+    // moves it: they take only A with the pointer on OK, so from the middle a player on the keyboard or a
+    // controller (A: Space, C, the pad's X or Y) couldn't get past them. The second player's from the middle.
+    float cursor_x = 0, cursor_y = kNoticeOkY, cursor2_x = 0, cursor2_y = 0;
     struct Point {
         double at;
         float x, y;
@@ -976,6 +1013,8 @@ int main(int argc, char** argv) {
             if (punchout::android_touch::take_menu_request()) menu->request_toggle();  // (the app's Settings button)
 #endif
             menu->tick();
+            // A save that couldn't be written (nand.cpp): on screen, with what to do about it.
+            if (const std::string warning = punchout::take_save_warning(); !warning.empty()) menu->notify(warning, 30000);
 #if defined(QILIN_ANDROID)
             // The open menu has every touch: the overlay hides, and holds nothing for the game.
             punchout::android_touch::update_ui(menu->is_active(), menu->is_active());
@@ -1052,7 +1091,8 @@ int main(int argc, char** argv) {
                 else display->pad_right_stick(place1, sx, sy);
                 display->pad_right_stick(place2, sx2, sy2);
             }
-            const bool input_focused = !display || display->focused();
+            // (--offscreen has a display but no window, so nothing to lose focus: its scripted presses count.)
+            const bool input_focused = !display || !display->sdl_window() || display->focused();
             if (!input_focused) wait_control_release = true;
             const bool block_controls = wait_control_release;
             const auto moved = [](float x, float y) { return x * x + y * y > 0.10f * 0.10f; };
@@ -1208,7 +1248,10 @@ int main(int argc, char** argv) {
             } else if (vsynced) {
                 // The present itself waits for the display; the picture is seen at the next vblank.
                 uint64_t vblank = 0, period = 0;
-                if (punchout::display_vblank(vblank, period) && period) seen = vblank + ((now > vblank ? (now - vblank) / period : 0) + 1) * period;
+                // The first vblank from now: DWM's may be one still ahead (priority.cpp), which is that one
+                // itself, not a refresh after it (that put every picture's phase a whole refresh late).
+                if (punchout::display_vblank(vblank, period) && period)
+                    seen = now >= vblank ? vblank + ((now - vblank) / period + 1) * period : vblank - (vblank - now) / period * period;
             } else {
                 // No vsync, or no window: a clock at the display's rate (60 if that isn't known).
                 const uint64_t period = static_cast<uint64_t>(1e9 / (present_hz > 0 ? present_hz : 60.0));

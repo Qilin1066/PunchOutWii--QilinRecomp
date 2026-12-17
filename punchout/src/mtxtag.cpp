@@ -36,7 +36,9 @@
 //
 // The rest (the 2D set-up at 801BF0C4, the HOME Button Menu, the Mii library)
 // are left untagged: their draws are never blended. Pictures between frames are
-// offered only with this replacement in the build (interp::supported()).
+// offered only with this replacement in the build and its call sites found
+// (interp::supported()). (The addresses above are R7PP01's: every one is a
+// place of builds.cpp, found again by its shape in another build.)
 #include <atomic>
 #include <bit>
 #include <cstdint>
@@ -44,7 +46,9 @@
 
 #include <cstdlib>
 #include <unordered_set>
+#include <vector>
 
+#include "build.hpp"
 #include "gpu.hpp"
 #include "interp.hpp"
 #include "video.hpp"
@@ -56,7 +60,7 @@ using rt::Cpu;
 
 namespace {
 
-constexpr uint32_t kView = 0x803AAC50u;  // the renderer's current view, a 4x4 with rows as vectors
+uint32_t g_view = 0;  // the renderer's current view, a 4x4 with rows as vectors (nlg_current_view)
 
 std::atomic<bool> g_installed{false};
 
@@ -73,17 +77,20 @@ void view_of_3x4(uint32_t at, float out[12]) {
 // The call sites, by return address: which thing each load is (Load::id) and where the view is.
 enum class ViewAt : uint8_t { kCurrent, kCallerStack };
 struct Site {
-    uint32_t lr;        // the return address
+    const char* place;  // the return address (builds.cpp)
     uint8_t reg;        // the register that tells which thing (0: none)
     int16_t field;      // the thing is the word at that register plus this (-1: the register itself)
     ViewAt view;
     uint16_t view_offset;  // kCallerStack: the view's place in the caller's frame
 };
 constexpr Site kSites[] = {
-    {0x801C0218u, 0, -1, ViewAt::kCurrent, 0},           // 801C0090: an item of a model, by its order
-    {0x801BED04u, 28, -1, ViewAt::kCallerStack, 104},    // 801BEC9C: the bone matrix's own address
-    {0x801BEC68u, 0, -1, ViewAt::kCurrent, 0},           // 801BEC24: one matrix in every slot
+    {"nlg_draw_model_item+GXLoadPosMtxImm", 0, -1, ViewAt::kCurrent, 0},          // 801C0090: an item of a model, by its order
+    {"nlg_load_bone_matrices+GXLoadPosMtxImm", 28, -1, ViewAt::kCallerStack, 104},  // 801BEC9C: the bone matrix's own address
+    {"nlg_load_matrix_everywhere+GXLoadPosMtxImm", 0, -1, ViewAt::kCurrent, 0},    // 801BEC24: one matrix in every slot
 };
+constexpr size_t kSiteCount = sizeof kSites / sizeof kSites[0];
+// Each site's return address in the running build (replacements()); 0: not in it.
+uint32_t g_site_lr[kSiteCount] = {};
 
 // PUNCHOUT_INTERP_LOG: whether 801C0090's items (r31) would tell objects apart, every 600
 // frames: the share of a frame's items that were items of the frame before too.
@@ -115,12 +122,13 @@ ItemProbe g_items = [] {
 
 void GXLoadPosMtxImm(Cpu& c) {
     const uint32_t matrix = c.r[3], xf_address = c.r[4] << 2;
-    if (g_items.on && c.lr == 0x801C0218u) g_items.note(c.r[31]);
-    for (const Site& s : kSites) {
-        if (s.lr != c.lr) continue;
+    if (g_items.on && g_site_lr[0] && c.lr == g_site_lr[0]) g_items.note(c.r[31]);
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        const Site& s = kSites[i];
+        if (!g_site_lr[i] || g_site_lr[i] != c.lr) continue;
         float view[12];
         if (s.view == ViewAt::kCallerStack) view_of_3x4(c.r[1] + s.view_offset, view);
-        else view_of_4x4(kView, view);
+        else view_of_4x4(g_view, view);
         const uint32_t id = s.reg == 0 ? 0u : s.field < 0 ? c.r[s.reg] : rt::peek32(c.r[s.reg] + uint32_t(s.field));
         // Who called, bit 1 set: one call site is one kind of thing drawn.
         return load_position_matrix(c, matrix, xf_address, (c.lr & ~3u) | 2u, view, id);
@@ -128,15 +136,27 @@ void GXLoadPosMtxImm(Cpu& c) {
     load_position_matrix(c, matrix, xf_address, 0, nullptr);  // untagged: never blended
 }
 
-const rt::Provided kReplacements[] = {
-    {0x801F5AF4u, "GXLoadPosMtxImm", GXLoadPosMtxImm},
+const build::Native kNatives[] = {
+    {"GXLoadPosMtxImm", GXLoadPosMtxImm},
 };
 
 }  // namespace
 
 std::span<const rt::Provided> replacements() {
-    g_installed.store(true, std::memory_order_relaxed);
-    return kReplacements;
+    // The call sites in the running build: those of an unchecked build whose code differs there
+    // weren't found, and are left untagged (and, with none, pictures between frames are off).
+    g_view = build::find("nlg_current_view");
+    unsigned sites = 0;
+    for (size_t i = 0; i < kSiteCount; ++i) {
+        g_site_lr[i] = build::find(kSites[i].place);
+        if (kSites[i].view == ViewAt::kCurrent && !g_view) g_site_lr[i] = 0;
+        sites += g_site_lr[i] != 0;
+    }
+    if (sites < kSiteCount)
+        rt::log("mtxtag: %u of the %u call sites tagged for pictures between frames are in this build", sites, unsigned(kSiteCount));
+    g_installed.store(sites != 0, std::memory_order_relaxed);
+    static std::vector<rt::Provided> resolved;
+    return build::resolve(kNatives, resolved);
 }
 bool installed() { return g_installed.load(std::memory_order_relaxed); }
 

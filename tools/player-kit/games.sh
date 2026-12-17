@@ -6,6 +6,10 @@
 game=punchout
 REPO="Qilin1066/PunchOutWii--QilinRecomp"
 TITLE="Punch-Out"; PACKAGE="PunchOutWii--QilinRecomp"; EXE="Punch-Out.exe"; BOOT="main.dol"
+# BUILD_TITLE, PRODUCT and DISC_VERSION name the supported build (identify --build checks it).
+# identify also takes another region's disc of the game (the USA's R7PE01) once it has a library
+# plan of its own (data/<ID>_<revision>/plan.tsv); until then it is named as recognised, not yet
+# supported. step.1's --plans picks each build's own plan from kit/plans.
 BUILD_TITLE="Punch-Out!! (Europe, Australia)"; PRODUCT="R7PP01"; DISC_VERSION="1"
 RELEASE="the Europe/Australia release, disc R7PP01, revision 1"
 STUDIO="Next Level Games / Nintendo, Wii, 2009"
@@ -52,7 +56,7 @@ fill() (
 # names, the data it builds from (an extracted disc's folder; `build` is
 # recomp/src/dol.cpp's known build's title, which `qilin identify --build`
 # checks), how it is recompiled (one step: qilin lift of sys/main.dol with
-# the library plan, into 32 files, as CMakeLists.txt's punchout target),
+# its build's own library plan, --plans kit/plans/<ID>[_<rev>].tsv, into 32 files, as CMakeLists.txt's punchout target),
 # what a compile needs, how the game starts (punchout <folder>), and where
 # releases are published (tags vX.Y.Z).
 #
@@ -68,10 +72,10 @@ write_game_txt() {
         printf 'game=%s\ntitle=%s\nexe=%s\nboot=%s\n' "$game" "$TITLE" "$2" "$BOOT"
         printf 'build=%s\nproduct=%s\ndisc_version=%s\nrelease=%s\n' "$BUILD_TITLE" "$PRODUCT" "$DISC_VERSION" "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
-        printf 'input=folder\ninput_noun=extracted disc\n'
-        printf 'input_hint=Choose the folder you extracted the disc into with Dolphin (right-click the game, Properties, Filesystem tab, right-click the disc, Extract Entire Disc): the one holding sys and files, or the DATA folder inside it.\n'
+        printf 'input=folder\ninput_noun=disc\ndolphin_images=wbfs;iso;rvz;wia;gcz;ciso\nnative_images=rvz;wia\n'
+        printf 'input_hint=Choose your disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso), or the folder you extracted the disc into (the one holding sys and files, or the DATA folder inside it). Nothing is uploaded: an .rvz or .wia image is read by this download, the others by Dolphin\x27s disc tool, which it downloads once from dolphin-emu.org.\n'
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
-        printf 'step.1={qilin} lift {input}/sys/main.dol -o {gen} --plan {kit}/plan.tsv --files 32\n'
+        printf 'step.1={qilin} lift {input}/sys/main.dol -o {gen} --plans {kit}/plans --files 32\n'
         printf 'compile_memory_mb=1200\nbuild_space_mb=2048\ncache_mb=2048\nrun_args={input}\n'
         # What the downloads before the launcher (Play Punch-Out.bat and
         # kit/play.ps1, up to 0.22.0) left, and where play.ps1 remembered

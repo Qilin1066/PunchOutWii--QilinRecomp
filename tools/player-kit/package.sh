@@ -5,7 +5,7 @@
 # Cross-compiles on Linux with llvm-mingw, then lays out:
 #   PunchOutWii--QilinRecomp/Play Punch-Out.exe, README.txt, LICENSES/
 #   PunchOutWii--QilinRecomp/kit/  qilin.exe, lib/libpunchout_kit.a, lib/icon.o,
-#                                  include/, plan.tsv, build-flags.txt, game.txt,
+#                                  include/, plan.tsv, plans/<ID>[_<rev>].tsv, build-flags.txt, game.txt,
 #                                  files.txt, VERSION, toolchain/ (llvm-mingw, trimmed)
 # Nothing in it is made from the game: the player's PC lifts main.dol from
 # their own extracted disc and compiles that code with the bundled compiler

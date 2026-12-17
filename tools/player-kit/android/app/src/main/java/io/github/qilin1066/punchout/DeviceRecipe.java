@@ -21,7 +21,7 @@ final class DeviceRecipe {
     static void generate(Context context, File disc, Path kit, Path stage, Path output)
             throws IOException, InterruptedException {
         DeviceBuild.run(context, stage, "Game recompiler", List.of(DeviceBuild.tool(context, "qilin_lift").getPath(),
-            "lift", new File(disc, "sys/main.dol").getPath(), "-o", output.toString(), "--plan",
-            kit.resolve("plan.tsv").toString(), "--files", "96"));
+            "lift", new File(disc, "sys/main.dol").getPath(), "-o", output.toString(), "--plans",
+            kit.resolve("plans").toString(), "--files", "96"));
     }
 }

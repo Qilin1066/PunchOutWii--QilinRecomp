@@ -17,6 +17,7 @@
 #include <system_error>
 #include <vector>
 
+#include "build.hpp"
 #include "interp.hpp"
 #include "os.hpp"
 #include "save_history.hpp"
@@ -222,10 +223,15 @@ bool Menu::take_reload_textures() {
 
 void Menu::save() {
     s_.fullscreen = display_.fullscreen();
-    if (!save_settings(folder_, s_))
-        qilin::rt::log("the settings can't be saved to %s: %s", qilin::utf8_path(settings_file(folder_)).c_str(),
-                       s_.save_allowed ? "it can't be written (a read-only or full folder?)"
-                                       : "it is left as it was this run (it couldn't be read or backed up at the start)");
+    if (save_settings(folder_, s_)) return;
+    const std::string file = qilin::utf8_path(settings_file(folder_));
+    qilin::rt::log("the settings can't be saved to %s: %s", file.c_str(),
+                   s_.save_allowed ? "it can't be written (a read-only or full folder?)"
+                                   : "it is left as it was this run (it couldn't be read or backed up at the start)");
+    // (When saving is off for this run, the start said so already: settings.cpp's load_settings.)
+    if (s_.save_allowed)
+        notify("The settings couldn't be saved: they last until the game closes. Check that the data folder can be\n"
+               "written (not read-only, nor held by a sync or backup program, with some disk space free):\n" + file);
 }
 
 bool Menu::handle(const void* event) {
@@ -1049,10 +1055,12 @@ void Menu::game_page() {
     }
     if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
     ImGui::SeparatorText("The Wii's own settings (read the next time the game starts)");
-    const int lang = std::clamp(int(s_.language), 1, 5);  // the PAL disc's languages
-    if (ImGui::BeginCombo("Language", kLanguages[lang])) {
+    // The disc's languages among the settings' (1 to 5: the European disc's); one it hasn't is its default (sc.cpp).
+    const auto offered = [](int i) { return !build::chosen() || build::running().offers_language(unsigned(i)); };
+    const int lang = std::clamp(int(s_.language), 1, 5);
+    if (ImGui::BeginCombo("Language", offered(lang) ? kLanguages[lang] : "(the disc's own)")) {
         for (int i = 1; i <= 5; ++i)
-            if (ImGui::Selectable(kLanguages[i], i == lang)) s_.language = unsigned(i);
+            if (offered(i) && ImGui::Selectable(kLanguages[i], i == lang)) s_.language = unsigned(i);
         ImGui::EndCombo();
     }
     ImGui::Checkbox("Widescreen (16:9; off: 4:3)", &s_.widescreen);

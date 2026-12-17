@@ -36,7 +36,7 @@ ios_kit="$contents/Resources/ios-kit"
 # The layout.
 for f in "$mnt/README.txt" "$contents/Info.plist" "$contents/MacOS/Play $TITLE" "$contents/Frameworks/libMoltenVK.dylib" \
          "$contents/Resources/AppIcon.icns" "$kit/qilin" "$kit/lib/libpunchout_kit.a" "$kit/include/qilin/rt/system.hpp" \
-         "$kit/plan.tsv" "$kit/build-flags.txt" "$kit/game.txt" "$kit/files.txt" "$kit/VERSION" \
+         "$kit/plan.tsv" "$kit/plans/R7PP01.tsv" "$kit/build-flags.txt" "$kit/game.txt" "$kit/files.txt" "$kit/VERSION" \
          "$contents/Resources/LICENSES/$PACKAGE/LICENSE.txt" "$contents/Resources/LICENSES/SDL3/LICENSE.txt" \
          "$contents/Resources/LICENSES/rhf-decomp/LICENSE.txt" \
          "$contents/Resources/LICENSES/MoltenVK/LICENSE.txt" "$contents/Resources/LICENSES/MoltenVK/SPIRV-Cross-LICENSE.txt" \

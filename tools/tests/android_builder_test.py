@@ -203,15 +203,15 @@ class BuildTests(unittest.TestCase):
         for name in ("sys/main.dol", "sys/boot.bin", "sys/fst.bin", "files/readme.txt"):
             (self.disc / name).parent.mkdir(parents=True, exist_ok=True); (self.disc / name).write_bytes(b"synthetic")
         self.work = self.root / "personal project & build"
-        for folder in ("app/src", "gradle/wrapper", "lib", "include"):
+        for folder in ("app/src", "gradle/wrapper", "lib", "include", "plans"):
             (self.kit / folder).mkdir(parents=True)
         for name in ("VERSION", "build.gradle", "settings.gradle", "gradle.properties", "plan.tsv",
-                     "gradle/wrapper/gradle-wrapper.jar", "lib/libpunchout_android_kit.a", "include/example.hpp"):
+                     "gradle/wrapper/gradle-wrapper.jar", "lib/libpunchout_android_kit.a", "include/example.hpp", "plans/R7PP01.tsv"):
             (self.kit / name).write_text("fixture")
         # As games.sh's write_game_txt writes it (the keys build-apk.py reads).
         (self.kit / "game.txt").write_text("game=punchout\ntitle=Punch-Out\nbuild=Punch-Out!! (Europe, Australia)\n"
                                            "identify={qilin} identify {input} --json --build {game:build}\n"
-                                           "step.1={qilin} lift {input}/sys/main.dol -o {gen} --plan {kit}/plan.tsv --files 32\n")
+                                           "step.1={qilin} lift {input}/sys/main.dol -o {gen} --plans {kit}/plans --files 32\n")
         for name in ("VERSION", "qilin"):
             (self.tools / (name + (".exe" if os.name == "nt" and name != "VERSION" else ""))).write_text("fixture")
         java = self.root / "Java 17/bin"; java.mkdir(parents=True)
@@ -234,7 +234,7 @@ class BuildTests(unittest.TestCase):
         if exe == "qilin":
             self.assertEqual(args[1], "lift")
             self.assertEqual(Path(args[2]).resolve(), (self.disc / "sys/main.dol").resolve())  # a folder with spaces, one argument
-            self.assertEqual(Path(args[args.index("--plan") + 1]).resolve(), (self.work / "plan.tsv").resolve())
+            self.assertEqual(Path(args[args.index("--plans") + 1]).resolve(), (self.work / "plans").resolve())
             out = Path(args[args.index("-o") + 1]); (out / "functions.hpp").write_text("fixture"); (out / "lifted.cpp").write_text("fixture")
         else:
             self.assertEqual(exe, "java")

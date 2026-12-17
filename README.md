@@ -6,6 +6,25 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the Europe/Australia release, disc `R7PP01`, **revision 1**. The tools read `main.dol` and the disc files from a path you give them.
 
+## Your disc
+
+| Game | Release | Disc ID | Revision | Standing | `main.dol` SHA-256 |
+|---|---|---|---|---|---|
+| Punch-Out!! | Europe, Australia | `R7PP01` | 1 | **supported**: played and checked | `6ae3388ff644758f030bb28de28f898885dc7c2da76bff082faae9eb60e66137` |
+| Punch-Out!! | USA | `R7PE01` | any | **recognised, unchecked**: not yet buildable | not yet known |
+| Punch-Out!! | another region or revision | `R7P..` | any | **unchecked**: not yet buildable | |
+
+The European release is the one this port is made from and played on. Any other build of the game (the USA's R7PE01, Japan's R7PJ01, another revision) is **unchecked**: `qilin identify` names it with its disc ID, revision and `main.dol`'s SHA-256 and SHA-1, and looks for every place the runtime uses in its `main.dol` by its shape (`qilin sdk main.dol` lists them). It can't be built yet, because it needs a library plan of its own, made from its `main.dol` (`data/<disc ID>_<revision>/plan.tsv`, with `tools/analysis/identify_libraries.py --plan-out`): until someone makes one, such a disc is named as recognised but not yet supported. Once a plan is in `data/`, identify takes the disc (`"checked": false`) and the download lifts it with its own plan (`qilin lift --plans kit/plans`); a place its shape isn't found for stops the lift and names it. Please report a USA or other disc with its SHA-256.
+
+- **Saves are shared:** every region's disc keeps its save in one folder, `nand/title/00010000/52375050` (the European disc's), so a save made with one release is there with another.
+- **Language:** the game's language follows the disc: the European disc's five (English, German, French, Spanish, Italian), the USA disc's English, French and Spanish (the console's language in the settings, when the disc has it). The console's region, video (NTSC, or PAL in EuRGB60) and area come from the disc ID too.
+- **60 Hz everywhere:** every region's disc runs at 60 Hz, a European console in EuRGB60, as a modern television takes it.
+
+- **File types:** a disc image (`.rvz`, `.wia`, `.wbfs`, `.iso`, `.gcz` or `.ciso`), or the folder you extracted the disc into with Dolphin (the one holding `sys` and `files`). Nothing to install, and nothing is uploaded.
+- **How they are read:** `.rvz` and `.wia` images keep the game's data unencrypted, and this download reads them itself; for the encrypted ones (`.wbfs`, `.iso`, `.gcz`, `.ciso`), which this project never decrypts, the launcher downloads Dolphin's disc tool once (Dolphin 2609 from dolphin-emu.org, checked against its SHA-256 and kept in `qilin/tools` in your data folder for every QilinRecomp game) and runs it in the background, Dolphin being free software under the [GPL, version 2 or later](https://github.com/dolphin-emu/dolphin/blob/master/COPYING) ([source](https://github.com/dolphin-emu/dolphin)) and no part of this download. On Linux, which has no Dolphin download to fetch, those four need an installed Dolphin (Flatpak or your distribution's package), or convert the image to `.rvz` once (Dolphin: right-click the game, Convert File).
+- **From your own console:** dump your disc with your Wii as in [Dolphin's guide to ripping games](https://dolphin-emu.org/docs/guides/ripping-games/) (Dolphin's Properties, Info tab, shows the disc's ID and revision).
+- **Checking a dump:** the launcher checks it when you choose it, and so can you, in the download folder: `kit\qilin.exe identify <image or folder> --json --build "Punch-Out!! (Europe, Australia)"` (`kit/qilin` on Linux and macOS). An image is checked by its disc header (ID and revision), the unpacked disc by `sys/main.dol`'s SHA-256 (above). The right disc says `This is Punch-Out!! (Europe, Australia), disc R7PP01 revision 1: the right disc.`; anything else says what it is and what is needed, for example `This is Punch-Out!! (North America), disc R7PE01 revision 0, a WBFS image: a build this project has never checked (this project supports Punch-Out!! (Europe, Australia), disc R7PP01 revision 1). It is recognised, but can't be built yet: it needs a library plan of its own (data/R7PE01_00/plan.tsv, ...)`. An unpacked disc's answer also gives its `main.dol`'s SHA-256 and SHA-1 and whether every place the runtime uses was found in it. The revision is the disc header's (`disc/header.bin` in Dolphin's layout, or the image's header): the European revision 1 disc's partition `sys/boot.bin` says 0.
+
 ## Features
 
 **Picture**
@@ -64,7 +83,7 @@ Each [release](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/releases) h
 | iPad or iPhone, iOS 16 or newer, with a controller | through the Mac download | build the game on the Mac, then **Play on iPad** there (needs Xcode and your Apple ID; a free one works) |
 | Android 13 or newer, ARM64 (experimental) | `PunchOutWii--QilinRecomp-<version>-android-setup-windows-x64.zip` on Windows; `-android-arm64.zip` for manual builds | see **On Android** below |
 
-First extract the whole disc with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*). In the launcher, choose that folder, the one holding `sys` and `files` (or the `DATA` folder inside it, if Dolphin made one), or drop it onto the window: it says at once whether it is the right game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
+In the launcher, choose your disc image (`.wbfs`, `.iso`, `.rvz`, `.wia`, `.gcz` or `.ciso`; the launcher reads an `.rvz` or `.wia` itself, and the others with Dolphin's disc tool, which it downloads once: nothing to install), or a folder you extracted the whole disc into with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*): the one holding `sys` and `files`, or the `DATA` folder inside it. Or drop either onto the window: it says at once whether it is the right game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
 
 The downloads hold everything prebuilt except the game's own code, which is made on your computer from your copy and never distributed. `tools/player-kit/` builds them (`package.sh`, `package-linux.sh`, `package-macos.sh`, with `games.sh`), and `tools/player-kit/launcher/` is the launcher, the same files as in the other QilinRecomp projects (Toy Commander's copy is the master: `ADOPTING.md` there).
 
@@ -136,6 +155,8 @@ A gamepad (Xbox names; every one connected works) or the keyboard stands in for 
 | + / − / HOME | Start / Back / Guide | Enter / Backspace / H |
 | Pointer (menus) | Right stick | Mouse (left button is A) |
 
+The game's notices (the first save's, say) take only A, with the pointer on OK: Space, C, the pad's X or Y, or a click. The pointer starts on the first-save notice's OK.
+
 ### Settings
 
 F1 or Esc (on a controller, Back and Start together) opens the settings menu over the paused game; closing it saves. Close and Quit are at the top of every page.
@@ -144,7 +165,9 @@ F1 or Esc (on a controller, Back and Start together) opens the settings menu ove
 - **Display:** full screen (also F11 or Alt+Enter) and which display; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; internal resolution (auto or 1-8x), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x); the graphics device; texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report. 24-bit colour is enabled by default.
 - **Game:** the Wii settings the game reads: language (English, German, French, Spanish, Italian), widescreen or 4:3, mono or stereo. Previous saves lists up to five earlier copies of each changed save file; *Restore and restart* backs up the current version first ([recovery and controller details](docs/reliability-and-recovery.md)).
 
-The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.
+The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`), or in `PUNCHOUT_SAVE_DIR`, or else `QILIN_SAVE_DIR` (the launcher's). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.
+
+**Miis.** A console's Miis live in its own Mii database, which a game never makes, so the game starts with 8 starter Miis (the Mii screens said "There are no Mii characters available" before). They are kept in `qilin/miis`, shared with the Wii Sports ports' Miis; with `PUNCHOUT_SAVE_DIR` or `QILIN_SAVE_DIR`, in `miis` in that folder. A console's `RFL_DB.dat` dropped into the data folder is imported.
 
 ### Texture packs
 

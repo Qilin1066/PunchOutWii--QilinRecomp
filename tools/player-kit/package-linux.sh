@@ -11,7 +11,7 @@
 # SDL3. Everything is compiled for the processor family's baseline
 # (-mcpu=baseline), not this computer's. Then lays out:
 #   PunchOutWii--QilinRecomp/Play Punch-Out, README.txt, LICENSES/
-#   PunchOutWii--QilinRecomp/kit/  qilin, lib/libpunchout_kit.a, include/, plan.tsv,
+#   PunchOutWii--QilinRecomp/kit/  qilin, lib/libpunchout_kit.a, include/, plan.tsv, plans/<ID>[_<rev>].tsv,
 #                                  build-flags.txt, game.txt, files.txt, VERSION, icon.png,
 #                                  toolchain/zig/ (the zig release, less other systems' C libraries)
 # Nothing in it is made from the game: the player's computer lifts main.dol

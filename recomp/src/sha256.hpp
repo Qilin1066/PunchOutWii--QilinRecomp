@@ -11,5 +11,7 @@ namespace qilin {
 
 std::array<uint8_t, 32> sha256(std::span<const uint8_t> data);
 std::string sha256_hex(std::span<const uint8_t> data);  // lower-case hex
+// SHA-1 (FIPS 180-4), for the builds a decompilation describes by it (its build.sha1).
+std::string sha1_hex(std::span<const uint8_t> data);  // lower-case hex
 
 }  // namespace qilin

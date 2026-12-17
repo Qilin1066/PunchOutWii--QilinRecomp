@@ -9,7 +9,7 @@
 #                           Frameworks/libMoltenVK.dylib   Vulkan over Metal
 #                           Resources/AppIcon.icns, LICENSES/
 #                           Resources/kit/  qilin, lib/libpunchout_kit.a, include/,
-#                                           plan.tsv, build-flags.txt, game.txt,
+#                                           plan.tsv, plans/<ID>[_<rev>].tsv, build-flags.txt, game.txt,
 #                                           files.txt, VERSION
 #                           Resources/ios-kit/  the iOS kit, for "Play on iPad"
 #                                           (package-ios-kit.sh, README-ios.txt)

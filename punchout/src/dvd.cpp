@@ -31,6 +31,7 @@
 #endif
 
 #include "boot.hpp"
+#include "build.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 #include "os.hpp"
@@ -379,20 +380,23 @@ void DVDSetAutoInvalidation(Cpu& c) {
     c.r[3] = was;
 }
 
-const rt::Provided kReplacements[] = {
-    {0x801E2AD4u, "DVDInit", DVDInit},
-    {0x801E2470u, "DVDConvertPathToEntrynum", DVDConvertPathToEntrynum},
-    {0x801E2778u, "DVDFastOpen", DVDFastOpen},
-    {0x801E27E0u, "DVDClose", DVDClose},
-    {0x801E28ECu, "DVDReadPrio", DVDReadPrio},
-    {0x801E2804u, "DVDReadAsyncPrio", DVDReadAsyncPrio},
-    {0x801E6B40u, "DVDGetCommandBlockStatus", DVDGetCommandBlockStatus},
-    {0x801E6C08u, "DVDGetDriveStatus", DVDGetDriveStatus},
-    {0x801E6CA4u, "DVDSetAutoInvalidation", DVDSetAutoInvalidation},
+const build::Native kNatives[] = {
+    {"DVDInit", DVDInit},
+    {"DVDConvertPathToEntrynum", DVDConvertPathToEntrynum},
+    {"DVDFastOpen", DVDFastOpen},
+    {"DVDClose", DVDClose},
+    {"DVDReadPrio", DVDReadPrio},
+    {"DVDReadAsyncPrio", DVDReadAsyncPrio},
+    {"DVDGetCommandBlockStatus", DVDGetCommandBlockStatus},
+    {"DVDGetDriveStatus", DVDGetDriveStatus},
+    {"DVDSetAutoInvalidation", DVDSetAutoInvalidation},
 };
 
 }  // namespace
 
-std::span<const rt::Provided> dvd_replacements() { return kReplacements; }
+std::span<const rt::Provided> dvd_replacements() {
+    static std::vector<rt::Provided> resolved;
+    return build::resolve(kNatives, resolved);
+}
 
 }  // namespace punchout

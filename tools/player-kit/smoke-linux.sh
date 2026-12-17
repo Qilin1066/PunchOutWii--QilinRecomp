@@ -33,7 +33,7 @@ exe=$(smoke_flag_value exe "$kit/game.txt" || true)
 case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
 grep -qx 'compiler=toolchain/zig/zig' "$kit/game.txt" && grep -qx 'compiler_args=c++' "$kit/game.txt" || fail "game.txt doesn't name zig as the compiler"
 grep -qx 'input=folder' "$kit/game.txt" || fail "game.txt's input isn't a folder"
-for f in "Play $title" README.txt kit/qilin kit/plan.tsv kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
+for f in "Play $title" README.txt kit/qilin kit/plan.tsv kit/plans/R7PP01.tsv kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
          kit/include/qilin/rt/system.hpp; do
     [ -f "$top/$f" ] || fail "no $f"
 done

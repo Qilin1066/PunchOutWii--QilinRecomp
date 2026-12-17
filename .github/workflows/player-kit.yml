@@ -66,7 +66,7 @@ jobs:
           zip="$PACKAGE-$VERSION-windows-x64.zip"
           mkdir -p "$RUNNER_TEMP/check" && unzip -q "$zip" -d "$RUNNER_TEMP/check"
           top="$RUNNER_TEMP/check/$PACKAGE"
-          for f in "Play $TITLE.exe" README.txt kit/qilin.exe kit/plan.tsv kit/lib/libpunchout_kit.a kit/lib/icon.o \
+          for f in "Play $TITLE.exe" README.txt kit/qilin.exe kit/plan.tsv kit/plans/R7PP01.tsv kit/lib/libpunchout_kit.a kit/lib/icon.o \
                    kit/include/qilin/rt/system.hpp kit/build-flags.txt kit/game.txt kit/files.txt kit/VERSION \
                    kit/toolchain/bin/x86_64-w64-mingw32-clang++.exe "LICENSES/$PACKAGE/LICENSE.txt" LICENSES/rhf-decomp/LICENSE.txt \
                    LICENSES/llvm-mingw/LLVM-LICENSE.TXT LICENSES/SDL3/LICENSE.txt; do

@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <span>
+#include <string>
 
 #include "qilin/rt/system.hpp"
 
@@ -24,5 +25,8 @@ void set_console(unsigned language, bool widescreen, unsigned sound);
 std::span<const qilin::rt::Provided> sc_replacements();
 std::span<const qilin::rt::Provided> wpad_replacements();
 std::span<const qilin::rt::Provided> nand_replacements();
+// What to tell the player about the last save that couldn't be written (a full disk, a read-only
+// folder), once: empty if none since the last call (nand.cpp; the window's thread asks each frame).
+std::string take_save_warning();
 
 }  // namespace punchout

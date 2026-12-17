@@ -7,11 +7,25 @@
     {
       "id": "game",
       "label": "Punch-Out!! (R7PP01, revision 1) — Europe/Australia",
-      "help": "Select the extracted Wii disc folder containing sys and files. Keep it for play and updates.",
+      "help": "Your disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso), or the folder you extracted the disc into (the one holding sys and files). Read on this computer, nothing uploaded: .rvz and .wia by this setup itself, the others by Dolphin's disc tool, which setup downloads once from dolphin-emu.org. Keep it for updates.",
       "role": "game",
       "formats": [
         {
           "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "wbfs",
+            "rvz",
+            "wia",
+            "gcz",
+            "ciso"
+          ],
+          "requires": [
+            "dolphin"
+          ]
         }
       ],
       "check": {
@@ -19,6 +33,21 @@
           "R7PP01"
         ]
       }
+    },
+    {
+      "id": "dolphin",
+      "label": "Dolphin (optional: only if this computer is offline)",
+      "help": "Not needed: setup reads .rvz and .wia images itself, and downloads Dolphin's disc tool (once, from dolphin-emu.org) for the others. Pick an installed Dolphin here (Dolphin.exe, Dolphin.app or the folder holding it) only if setup can't download it, or on Linux, where Dolphin has no download to fetch.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file"
+        },
+        {
+          "type": "folder"
+        }
+      ]
     }
   ],
   "start": {
@@ -41,7 +70,8 @@
     "args": [
       "--recomplauncher-prepare",
       "--save-env=PUNCHOUT_SAVE_DIR",
-      "--disc=game:{input:game}"
+      "--disc=game:{input:game}",
+      "--dolphin={input:dolphin}"
     ],
     "label": "Build the recomp from your game files",
     "done": [
