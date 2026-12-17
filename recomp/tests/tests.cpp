@@ -706,9 +706,9 @@ void test_identify() {
                 out.insert(out.end(), h.begin(), h.end());
             }
             if (format == "gcz") {
-                std::vector<uint8_t> disc = h;
-                disc.resize(0x48000, 0);  // past the partition table (none)
-                out = compressed::testing::write_gcz(disc, 0x4000);
+                std::vector<uint8_t> padded = h;
+                padded.resize(0x48000, 0);  // past the partition table (none)
+                out = compressed::testing::write_gcz(padded, 0x4000);
             }
             out.resize(out.size() + 0x100, 0);
             return out;
