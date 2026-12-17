@@ -41,7 +41,7 @@ env:
   CEREAL_LICENSE_SHA256: 58604a126af6a671ea390ee3d5b3e42228aa59b2858fb7af1d5b20b31739ccbb
   PACKAGE: PunchOutWii--QilinRecomp
   TITLE: Punch-Out
-  DISC: "the Europe/Australia release (disc R7PP01, revision 1), extracted into a folder with Dolphin (Properties, Filesystem, Extract Entire Disc)"
+  DISC: "Punch-Out!!, the Europe/Australia release (disc R7PP01, revision 1), as a disc image (.rvz, .wia, .wbfs, .iso, .gcz or .ciso) or the folder you extracted it into with Dolphin"
 
 # A newer run replaces older work for the same branch or pull request.
 # Release tags and manually dispatched runs each keep their own group.
@@ -200,7 +200,7 @@ jobs:
               esac
             else
               gh release create "$GITHUB_REF_NAME" "$dmg" "$zip" --title "Punch-Out!! QilinRecomp $VERSION" \
-                --notes "$mac You need your own copy of the game, $DISC: choose its folder in the app (or drag it onto the window), and the first start builds the game from it in a few minutes. Changes: CHANGELOG.md."
+                --notes "$mac You need your own copy of the game, $DISC: choose it in the app (or drag it onto the window), and the first start builds the game from it in a few minutes. Changes: CHANGELOG.md."
             fi
           }
           # One retry: another workflow may have created the release meanwhile.
