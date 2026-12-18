@@ -34,6 +34,7 @@ if "--build" in sys.argv:
             for disc in discs:
                 (disc / "sys").mkdir(parents=True)
                 (disc / "files").mkdir()
+                (disc / "sys" / "boot.bin").touch()
                 (disc / "sys" / "main.dol").touch()
                 (disc / "sys" / "fst.bin").touch()
             def run(*args, fail=False):
