@@ -1038,8 +1038,11 @@ void Menu::game_page() {
             ImGui::TextWrapped("%s", backups[i].label.c_str());
             if (ImGui::Button("Restore and restart")) {
                 s_.fullscreen = display_.fullscreen();
-                if (!save_settings(folder_, s_)) restore_note_ = "Settings could not be saved; restore was not queued.";
-                else if (request_save_restore(folder_, backups[i].file, restore_note_)) {
+                // The settings are saved on the way if they can be; a run whose settings can't be
+                // saved (punchout.ini unreadable, a read-only folder) can still restore a save.
+                const bool settings_saved = save_settings(folder_, s_);
+                if (request_save_restore(folder_, backups[i].file, restore_note_)) {
+                    if (!settings_saved) qilin::rt::log("settings: not saved before the save restore's restart");
                     restore_pending_ = true;
                     restart_program();
                 }

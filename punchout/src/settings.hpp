@@ -144,6 +144,9 @@ float console_aspect(const Settings& s);
 // shape `screen`: the aspect setting's, never narrower than the console's own
 // nor wider than 4:1.
 float aspect_ratio(const Settings& s, float screen);
+// The same against the console shape the game was started with (`console`): Widescreen ticked in
+// the menu is read at the next start, so the picture doesn't widen before the game does.
+float aspect_ratio(const Settings& s, float screen, float console);
 
 // Read settings from text. On a problem: false, with `error` saying what
 // and where ("line 12: ..."). `legacy`: v0.17.0's settings.ini ([video]

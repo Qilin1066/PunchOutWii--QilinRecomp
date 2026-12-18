@@ -1139,7 +1139,8 @@ void viewport_and_scissor(const Registers& r, Draw& d) {
 void bind_textures(const Registers& r, Draw& d) {
     for (auto& t : d.textures) t = -1;
     const uint32_t gen = r.bp[0x00];
-    const unsigned stages = ((gen >> 10) & 15) + 1, ind_stages = (gen >> 16) & 7;
+    // (Four indirect stages at most: a bad count read no stage's bits, or shifted past 31.)
+    const unsigned stages = ((gen >> 10) & 15) + 1, ind_stages = std::min((gen >> 16) & 7, 4u);
     bool used[8] = {};
     for (unsigned s = 0; s < stages; ++s) {
         const uint32_t order = r.bp[0x28 + s / 2] >> ((s & 1) ? 12 : 0);

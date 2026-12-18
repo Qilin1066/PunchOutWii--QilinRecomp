@@ -11,6 +11,19 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- A save restore that can't be carried out (the save locked by a sync or antivirus program, a read-only folder) no longer stops the game at every start: it is said on screen and the game starts with the current save, so the menu that cancels or repeats the restore can be reached.
+- Ticking Widescreen in the settings menu no longer widens the fights and squeezes the HUD at once: the picture keeps the shape the game started with until the next start, when the game reads the setting.
+- Previous saves can be restored when the settings can't be saved this run (an unreadable `punchout.ini`, a read-only folder): before, the restore was refused with "Settings could not be saved".
+- An old `settings.ini` that can't be read no longer stops the game: it plays with the defaults and says so, as for `punchout.ini`.
+- A folder in the save folder's `tmp` that stops answering part way no longer stops the game at start-up.
+- `qilin extract --out <folder>/` (with a trailing slash, as tab completion and folder pickers give it) works: it copied the whole disc, then failed with "Access is denied" and kept nothing. A folder that can't be created says why (it said "The operation completed successfully"), and running out of memory while extracting is an error message rather than a silent end.
+- `qilin identify` answers in JSON, and every command exits 2 with a message, when Windows can't pass a file name on (an unpaired surrogate); a bad number in a plan file names its file and line; `--game` takes only a disc ID's letters and digits.
+- Source builds: `./punchout.sh` and the Play/Update `.bat` take the folder Dolphin's Extract Entire Disc was given (its `DATA` inside), the disc's `sys` folder or `main.dol`, and name a disc image as one; the `.bat` works with folders whose names have [brackets] (such as `Punch-Out!! [R7PP01]`), asks for a remembered disc that moved instead of stopping, and needs Visual Studio 17.10 or newer with its C++ tools (a newer Visual Studio, 2026, is used with its own generator).
+- `tools/check/arm64_build.sh` takes a `main.dol` whose path has spaces or is relative; the picture check's report is written on Windows (its "≤" stopped it at the end).
+- The Android app no longer closes when a disc copy or build fails after you left its window.
+- The game's console output that never ends its line is logged in pieces, and each game thread's Windows timer is let go when the thread ends.
+- The README gives the Mac download's real minimum, macOS 14.5; the runtime notes say every connected controller works; the recovery notes name the "Reset automatic player order" button as the menu does.
+
 ## [0.26.0] - 2026-12-17
 
 - Tests no longer fail only because other builds are loading the computer: the guest clock's four-reader test waits with atomic wait/notify instead of spinning with yields (10 to 80 s under load, past its 30 s limit; now about 1 s); the thread model's safe-point checks loop until the alarm's thread has run (up to 30 s) instead of a fixed 100 ms; the periodic-backlog check bounds the next firing by times read before and after it instead of one read late; the thread tests' limit is 300 s (0.3 s idle, 107 s measured with every core busy); the GPU test waits up to 30 s for the renderer thread instead of 200 tries of 10 ms (limit 120 s).

@@ -670,9 +670,17 @@ int main(int argc, char** argv) {
         std::fflush(nullptr);
         std::_Exit(0);
     }
-    std::string restore_error;
-    if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error))
-        rt::fatal(nullptr, "save recovery: %s", restore_error.c_str());
+    // A restore that can't be carried out (the save locked by a sync or antivirus program, a
+    // read-only folder) is said on screen and the game starts with the save as it is: before, the
+    // game stopped, and a request kept for a retry stopped it at every start, with the menu that
+    // can cancel it out of reach.
+    std::string restore_error, restore_notice;
+    if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error)) {
+        rt::log("save recovery: %s; the game starts with the save as it is", restore_error.c_str());
+        restore_notice = "The save you chose couldn't be restored: " + restore_error +
+                         ". The game starts with the current save; choose the copy again in Game, Previous saves "
+                         "(or cancel it there), and close any program that may hold the save folder open.";
+    }
     // The disc's folder as given, its DATA partition's inside it, or the disc around its sys folder;
     // else what is wrong with it and what to do, before any file of it is opened (disc_folder.hpp).
     const punchout::DiscFolder disc = punchout::find_disc_folder(qilin::native_path(folder));
@@ -759,6 +767,7 @@ int main(int argc, char** argv) {
         if (!offscreen) {
             menu = std::make_unique<punchout::Menu>(*display, settings, data);
             menu->set_running_scale(scale);
+            if (!restore_notice.empty()) settings_problems.push_back(restore_notice);
             if (!settings_problems.empty()) {  // (said on screen: the log is where few players look)
                 std::string text;
                 for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
@@ -1048,7 +1057,7 @@ int main(int argc, char** argv) {
         if (display) {  // the picture's shape and the HUD's place, as they are now (auto: the window's own)
             int ww = 0, wh = 0;
             if (auto* w = static_cast<SDL_Window*>(display->sdl_window())) SDL_GetWindowSizeInPixels(w, &ww, &wh);
-            punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape), console_shape, settings.hud);
+            punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape, console_shape), console_shape, settings.hud);
             punchout::enhance::set_hud_insets(settings);
         }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)

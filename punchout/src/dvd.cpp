@@ -212,7 +212,8 @@ bool file_missing(const std::filesystem::path& path) {
 // Read from the file whose FST start is `start`: what the drive would return.
 int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32_t offset) {
     const auto it = g_by_start.find(start);
-    if (it == g_by_start.end()) rt::fatal(&c, "DVD read from %08X, which starts no file", start << 2);
+    if (it == g_by_start.end()) rt::fatal(&c, "DVD read from %09llX, which starts no file",
+                                             static_cast<unsigned long long>(uint64_t{start} << 2));  // (past 4 GB on a Wii disc)
     const Entry& e = g_fst[it->second];
     if (uint64_t{offset} + length > ((uint64_t{e.size} + 31) & ~uint64_t{31}))
         rt::fatal(&c, "DVD read past the end of %s (%u bytes at %u)", e.path.c_str(), length, offset);

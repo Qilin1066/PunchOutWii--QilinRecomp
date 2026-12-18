@@ -260,8 +260,10 @@ host::Picture picture_of(const Settings& s) {
 
 float console_aspect(const Settings& s) { return s.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f; }
 
-float aspect_ratio(const Settings& s, float screen) {
-    const float console = console_aspect(s);
+float aspect_ratio(const Settings& s, float screen) { return aspect_ratio(s, screen, console_aspect(s)); }
+
+float aspect_ratio(const Settings& s, float screen, float console) {
+    if (!(console > 0.0f)) console = console_aspect(s);
     const float wanted = s.aspect_auto ? screen : s.aspect_w && s.aspect_h ? float(s.aspect_w) / float(s.aspect_h) : console;
     return wanted > console ? (wanted < 4.0f ? wanted : 4.0f) : console;
 }
@@ -814,8 +816,12 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
             s = report_recovery(old, std::move(recovered), errors, {}, true);
         }
     } else if (!legacy_missing) {
-        qilin::rt::fatal(nullptr, "cannot read the legacy settings %s (the existing settings have been kept)",
-                         qilin::utf8_path(old).c_str());
+        // (As an unreadable punchout.ini: the defaults, said so, and the old file left as it is;
+        // before, a locked or stray settings.ini stopped the game.)
+        qilin::rt::log("settings: cannot read the legacy settings %s; using defaults and leaving it as it is",
+                       qilin::utf8_path(old).c_str());
+        if (problems)
+            problems->push_back(qilin::utf8_path(old.filename()) + " (the old settings) can't be read: playing with defaults");
     }
     // A folder that can't be written (read-only, full) needn't stop the game: the defaults, said so.
     if (!save_settings(folder, s)) {

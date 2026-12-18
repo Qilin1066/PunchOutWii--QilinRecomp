@@ -142,10 +142,13 @@ void init_root() {
     if (!ec) fs::create_directories(g_root / "tmp", ec);  // (not over the first's error: it clears ec when it succeeds)
     if (ec) rt::fatal(nullptr, "can't create the save folder %s: %s", qilin::utf8_path(g_root).c_str(), ec.message().c_str());
     // A safe write cut short last time: its copy goes, the save it would have replaced stays.
-    for (const auto& e : fs::directory_iterator(g_root / "tmp", ec))
-        if (e.path().extension() == kSafeSuffix) {
-            rt::log("saves: a save was cut short last time (%s): the one before it is kept", qilin::utf8_path(e.path().filename()).c_str());
-            fs::remove(e.path(), ec);
+    // (Stepped with an error code: a folder that stops answering part way ends the tidy-up, where
+    // the range-for's throwing step ended the game.)
+    for (fs::directory_iterator it(g_root / "tmp", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == kSafeSuffix) {
+            rt::log("saves: a save was cut short last time (%s): the one before it is kept", qilin::utf8_path(it->path().filename()).c_str());
+            std::error_code removed;
+            fs::remove(it->path(), removed);
         }
     rt::log("saves: %s", qilin::utf8_path(g_root).c_str());
     // The Miis: the shared database (with the starter set on a first start) copied into the flash,

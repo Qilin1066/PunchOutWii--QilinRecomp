@@ -316,6 +316,11 @@ int main() {
               "4:3 with the console's widescreen off");
         check(punchout::parse_settings("[display]\naspect = 4:3\n", s, e) && punchout::aspect_ratio(s, 2.0f) == 16.0f / 9.0f,
               "never narrower than the console's own");
+        // Widescreen ticked while the game runs (read at the next start): the picture keeps the
+        // shape the game started with until then.
+        check(punchout::parse_settings("[display]\naspect = auto\n", s, e) && punchout::aspect_ratio(s, 16.0f / 9.0f, 4.0f / 3.0f) == 16.0f / 9.0f &&
+                  punchout::aspect_ratio(s, 1.5f, 4.0f / 3.0f) == 1.5f,
+              "the aspect is measured against the console shape the game started with");
         check(error_of("[display]\naspect = 5:1\n").find("from 4:3 to 4:1") != std::string::npos, "wider than 4:1 is refused");
         check(error_of("[display]\naspect = 1:1\n").find("from 4:3 to 4:1") != std::string::npos, "narrower than 4:3 is refused");
         check(error_of("[display]\naspect = wide\n").find("aspect is console, auto") != std::string::npos, "an aspect that isn't one");
@@ -384,6 +389,19 @@ int main() {
         check(s.scale == 2 && std::filesystem::exists(dir / "punchout.ini") && std::filesystem::exists(dir / "settings.ini.old") &&
                   !std::filesystem::exists(dir / "settings.ini"),
               "v0.17.0's settings.ini becomes punchout.ini");
+        // An old settings.ini that can't be read (here a folder by that name) no longer stops the
+        // game: the defaults, said as a problem, and the thing left where it is.
+        {
+            std::filesystem::path other = dir;
+            other += "-legacy";
+            std::filesystem::create_directories(other / "settings.ini");
+            std::vector<std::string> problems;
+            const punchout::Settings fallback = punchout::load_settings(other, &problems);
+            check(fallback.scale == punchout::default_settings().scale && problems.size() == 1 &&
+                      problems[0].find("settings.ini") != std::string::npos && std::filesystem::is_directory(other / "settings.ini"),
+                  "an unreadable legacy settings.ini: the defaults, said so");
+            std::filesystem::remove_all(other);
+        }
         punchout::Settings changed = s;
         changed.look = qilin::host::Look::crt;
         check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt,

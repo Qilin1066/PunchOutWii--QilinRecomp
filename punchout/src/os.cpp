@@ -71,6 +71,11 @@ void WriteUARTN(Cpu& c) {                    // (buffer, count) -> 0
     g_console.append(reinterpret_cast<const char*>(rt::guest_ptr(c.r[3])), c.r[4]);
     for (size_t nl; (nl = g_console.find('\n')) != std::string::npos; g_console.erase(0, nl + 1))
         rt::log("game: %s", g_console.substr(0, nl).c_str());
+    // Output that never ends its line is logged in pieces, rather than kept for the whole run.
+    if (g_console.size() > 4096) {
+        rt::log("game: %s", g_console.c_str());
+        g_console.clear();
+    }
     c.r[3] = 0;
 }
 
@@ -513,6 +518,12 @@ struct IdleTimer {
         fine = h != nullptr;
         if (!h) h = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);  // older Windows: the 1 ms tick's
     }
+    // (One per host thread that idles: let go with the thread, not kept until the program ends.)
+    ~IdleTimer() {
+        if (h) CloseHandle(h);
+    }
+    IdleTimer(const IdleTimer&) = delete;
+    IdleTimer& operator=(const IdleTimer&) = delete;
 };
 }  // namespace
 static void idle_sleep_for(uint64_t ns, bool on_time) {
