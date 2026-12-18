@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -19,6 +20,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.List;
 
 // The app's first screen: the game's extracted disc copied in from the
 // phone's storage (the folder the player extracted with Dolphin on their PC),
@@ -128,10 +130,18 @@ public final class LauncherActivity extends Activity {
     private File logFile() {
         String game = getString(R.string.qilin_game);
         File gameLog = new File(getFilesDir(), "qilin/" + game + "/" + game + ".log");
-        return !DeviceBuild.installed(this) || gameLog.isFile() && DeviceBuild.ready(this)
-            ? gameLog : DeviceBuild.log(this);
+        if (!DeviceBuild.installed(this)) return gameLog;
+        // The one written last: a failed disc check or build after an earlier game was built is in
+        // the build's log, which the game's (older) log hid.
+        File buildLog = DeviceBuild.log(this);
+        if (!gameLog.isFile()) return buildLog;
+        if (!buildLog.isFile()) return gameLog;
+        return buildLog.lastModified() > gameLog.lastModified() ? buildLog : gameLog;
     }
     private void update() {
+        // A copy of several GB or a build: the screen stays on (a phone asleep stalls them).
+        if (copying) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         choose.setEnabled(!copying); log.setEnabled(!copying);
         if (copying) { play.setEnabled(false); return; }
         boolean supported = hasVulkan13(), imported = complete(gameFolder(this));
@@ -153,10 +163,23 @@ public final class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     copying = false;
                     update();
-                    message("Could not build the game", e.getMessage());
+                    message("Could not build the game", shown(e));
                 });
             }
         }, "device-build").start();
+    }
+    // An error as the player reads it: its message, not "java.io.IOException: ...".
+    private static String shown(Exception e) {
+        String text = e.getMessage();
+        return text != null && !text.isEmpty() ? text : e.toString();
+    }
+    private static boolean discAt(List<DocumentTree.Entry> entries) {
+        boolean sys = false, files = false;
+        for (DocumentTree.Entry entry : entries) {
+            if (entry.folder && entry.name.equals("sys")) sys = true;
+            if (entry.folder && entry.name.equals("files")) files = true;
+        }
+        return sys && files;
     }
     private void message(String title, String text) {
         // A copy or build that ends after the player left the app: no window to show it in (show()
@@ -178,8 +201,28 @@ public final class LauncherActivity extends Activity {
         new Thread(() -> {
             try {
                 if (request == IMPORT) {
+                    // Looked at before anything is copied: a wrong folder (files, Download) was copied
+                    // whole, gigabytes perhaps, before it was found not to be a disc. With Dolphin's
+                    // whole-disc folder, only its DATA partition is copied.
+                    String root = DocumentsContract.getTreeDocumentId(uri);
+                    List<DocumentTree.Entry> top = DocumentTree.children(getContentResolver(), uri, root, true);
+                    String data = null;
+                    if (!discAt(top)) {
+                        for (DocumentTree.Entry entry : top)
+                            if (entry.folder && entry.name.equalsIgnoreCase("DATA")
+                                && discAt(DocumentTree.children(getContentResolver(), uri, entry.id, true))) data = entry.id;
+                        if (data == null)
+                            throw new IOException("This folder isn't a whole extracted disc: it needs sys and files (or the DATA "
+                                + "folder holding them). Extract the entire disc with Dolphin, then choose that folder.");
+                    }
+                    final String partition = data;
                     DeviceBuild.importImage(this, importDestination(this), "disc.importing", temporary -> {
-                        copyTree(uri, DocumentsContract.getTreeDocumentId(uri), temporary, 0);
+                        if (partition == null) {
+                            copyTree(uri, root, temporary, 0);
+                        } else {
+                            java.nio.file.Files.createDirectory(temporary.toPath());
+                            copyTree(uri, partition, new File(temporary, "DATA"), 0);
+                        }
                         File inside = new File(temporary, "DATA");
                         if (!complete(temporary) && !complete(inside))
                             throw new IOException("This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, "
@@ -197,7 +240,8 @@ public final class LauncherActivity extends Activity {
                 }
                 runOnUiThread(() -> { copying = false; update(); });
             } catch (Exception e) {
-                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", e.toString()); });
+                String title = request == IMPORT ? "Could not copy the game's folder" : "Could not export the log";
+                runOnUiThread(() -> { copying = false; update(); message(title, shown(e)); });
             }
         }, "disc-copy").start();
     }
