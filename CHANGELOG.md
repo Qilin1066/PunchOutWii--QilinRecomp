@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-12-18
+
+- Fix Windows downloads built with LLVM-MinGW and Linux ARM64 GCC builds. The save replacement behavior and Unicode filenames remain supported.
+
 ## [0.26.1] - 2026-12-18
 
 - Startup audio initialization can read the Wii sample counter at the expected interval, avoiding repeated retries caused by Windows sleep granularity.
