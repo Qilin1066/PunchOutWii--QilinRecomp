@@ -125,7 +125,24 @@ fs::path host_path(const std::string& guest) { return g_root / one_home(absolute
 // A path with a character a host reads as a separator or a drive ('\\', ':'): `..\..\x` or `C:x`
 // would leave the flash's folder on Windows. The console's own names have neither; the callers
 // answer as for any malformed path (as Rhythm Heaven Fever's NAND does).
-bool odd_path(const std::string& guest) { return guest.find_first_of("\\:") != std::string::npos; }
+// So is a name Windows reads as something else: a device (CON, NUL, COM1, "aux.dat" too) or one
+// ending in a dot or a space, which Windows drops ("save." would be "save"). The console's own
+// names are none of these.
+bool odd_path(const std::string& guest) {
+    if (guest.find_first_of("\\:") != std::string::npos) return true;
+    for (size_t at = 0; at <= guest.size();) {
+        const size_t end = std::min(guest.find('/', at), guest.size());
+        const std::string_view part = std::string_view(guest).substr(at, end - at);
+        at = end + 1;
+        if (part.empty() || part == "." || part == "..") continue;
+        if (part.back() == '.' || part.back() == ' ') return true;
+        std::string stem(part.substr(0, part.find('.')));
+        for (char& ch : stem) ch = ch >= 'a' && ch <= 'z' ? char(ch - 'a' + 'A') : ch;
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") return true;
+        if (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1' && stem[3] <= '9') return true;
+    }
+    return false;
+}
 // The flash's scratch folder (/tmp): its files are no saves, so they have no history (as a
 // delete already skipped them; a write made 'Wii data' entries the menu offered to restore).
 bool in_tmp(const fs::path& file) {

@@ -107,6 +107,13 @@ int main() {
     std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "C:outside.dat");
     check(call("NANDCreate", buffer) == -8 && call("NANDGetType", buffer, result) == -8 && call("NANDChangeDir", buffer) == -8,
           "a path with a colon is invalid");
+    // Names Windows reads as a device, or with a trailing dot or space it drops, never reach the host.
+    for (const char* odd : {"CON", "aux.dat", "nul.txt", "COM1", "lpt9.bin", "save.", "save "}) {
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), odd);
+        check(call("NANDCreate", buffer) == -8 && call("NANDOpen", buffer, info, 1) == -8, odd);
+    }
+    std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "console.dat");
+    check(call("NANDCreate", buffer) == 0 && call("NANDDelete", buffer) == 0, "a name merely starting like a device is fine");
     check(call("NANDOpen", path, info, 3) == 0, "read-write open");
     rt::poke32(result, 0xEEEEEEEE);
     check(call("NANDGetLength", info, result) == 0 && rt::peek32(result) == 0, "the open descriptor is usable");
