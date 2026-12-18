@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.26.4] - 2026-12-18
+
+- Include the required disc boot file in the launcher regression test fixture.
+
 ## [0.26.3] - 2026-12-18
 
 - Fix a GCC build error in the recompiler plan reader.
