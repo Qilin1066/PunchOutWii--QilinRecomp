@@ -282,9 +282,48 @@ std::string lod_text(int quarters) {
 constexpr const char* kFrameRates[] = {"original", "display", "unlimited"};
 
 // Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
-bool parse_lines(const std::string& text, Settings& out, std::vector<std::string>& errors, bool legacy, bool keep_going) {
+// The file as an editor may have saved it, as UTF-8 with \n line ends: UTF-16 with its byte order
+// mark (Notepad's "Unicode", either order) and line ends of a lone CR (old Mac editors) read as the
+// same settings. Before, each was one unreadable line or NULs: the whole file was set aside as
+// .bad and every setting went back to its default.
+std::string plain_text(const std::string& raw) {
+    std::string text;
+    const bool le = raw.starts_with("\xFF\xFE"), be = raw.starts_with("\xFE\xFF");
+    if (le || be) {
+        const auto unit = [&](size_t at) {
+            const auto a = static_cast<unsigned char>(raw[at]), b = static_cast<unsigned char>(raw[at + 1]);
+            return static_cast<char32_t>(le ? (b << 8 | a) : (a << 8 | b));
+        };
+        for (size_t at = 2; at + 1 < raw.size(); at += 2) {
+            char32_t c = unit(at);
+            if (c >= 0xD800 && c <= 0xDBFF && at + 3 < raw.size() && unit(at + 2) >= 0xDC00 && unit(at + 2) <= 0xDFFF) {
+                c = 0x10000 + ((c - 0xD800) << 10) + (unit(at + 2) - 0xDC00);
+                at += 2;
+            } else if (c >= 0xD800 && c <= 0xDFFF) {
+                c = 0xFFFD;
+            }
+            if (c < 0x80) {
+                text += static_cast<char>(c);
+            } else if (c < 0x800) {
+                text += static_cast<char>(0xC0 | c >> 6), text += static_cast<char>(0x80 | (c & 0x3F));
+            } else if (c < 0x10000) {
+                text += static_cast<char>(0xE0 | c >> 12), text += static_cast<char>(0x80 | (c >> 6 & 0x3F)), text += static_cast<char>(0x80 | (c & 0x3F));
+            } else {
+                text += static_cast<char>(0xF0 | c >> 18), text += static_cast<char>(0x80 | (c >> 12 & 0x3F));
+                text += static_cast<char>(0x80 | (c >> 6 & 0x3F)), text += static_cast<char>(0x80 | (c & 0x3F));
+            }
+        }
+    } else {
+        text = raw;
+    }
+    for (size_t at = 0; at < text.size(); ++at)
+        if (text[at] == '\r' && (at + 1 == text.size() || text[at + 1] != '\n')) text[at] = '\n';
+    return text;
+}
+
+bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>& errors, bool legacy, bool keep_going) {
     Settings s = default_settings();
-    std::istringstream in(text);
+    std::istringstream in(plain_text(raw));
     std::string line, section;
     std::set<std::string> seen;
     for (int n = 1; std::getline(in, line); ++n) {
