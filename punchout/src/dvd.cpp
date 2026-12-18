@@ -49,7 +49,36 @@ struct Entry {
     uint32_t start;   // files: offset on the disc / 4; dirs: unused
     uint32_t size;    // files: length; dirs: index after the last entry inside
     std::string path; // relative to files/, with '/'
+    std::filesystem::path host;  // path as an extractor names it, under game_folder()/files
 };
+
+// An FST name as the file an extractor made: the disc's bytes are Windows-1252 (Shift-JIS on a
+// Japanese disc), and Dolphin writes them as Unicode names. The name was given to the host as
+// bytes: read in the ANSI code page on Windows (a Japanese system's Shift-JIS took a European
+// disc's "é" for something else), and as UTF-8 elsewhere, where 0xE9 alone is no character, so a
+// file Dolphin named "café.bin" was "isn't there". ASCII names, as all of the European disc's, are
+// unchanged.
+std::filesystem::path host_name(const std::string& name) {
+    if (std::all_of(name.begin(), name.end(), [](char ch) { return static_cast<unsigned char>(ch) < 0x80; })) return name;
+#if defined(_WIN32)
+    if (build::chosen() && build::running().disc_id[3] == 'J') {
+        const int n = MultiByteToWideChar(932, MB_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()), nullptr, 0);
+        std::wstring wide(static_cast<size_t>(n > 0 ? n : 0), L'\0');
+        if (n > 0 && MultiByteToWideChar(932, MB_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()), wide.data(), n) == n) return wide;
+    }
+#endif
+    // Windows-1252's 0x80 to 0x9F (the five it leaves out kept as their Latin-1 controls), Latin-1 above.
+    static constexpr char16_t kHigh[32] = {u'\u20AC', 0x81, u'\u201A', u'\u0192', u'\u201E', u'\u2026', u'\u2020', u'\u2021',
+                                           u'\u02C6', u'\u2030', u'\u0160', u'\u2039', u'\u0152', 0x8D, u'\u017D', 0x8F,
+                                           0x90, u'\u2018', u'\u2019', u'\u201C', u'\u201D', u'\u2022', u'\u2013', u'\u2014',
+                                           u'\u02DC', u'\u2122', u'\u0161', u'\u203A', u'\u0153', 0x9D, u'\u017E', u'\u0178'};
+    std::u16string wide;
+    for (const char ch : name) {
+        const auto b = static_cast<unsigned char>(ch);
+        wide += b >= 0x80 && b < 0xA0 ? kHigh[b - 0x80] : static_cast<char16_t>(b);
+    }
+    return std::filesystem::path(wide);
+}
 
 std::vector<Entry> g_fst;
 std::map<uint32_t, uint32_t> g_by_start;  // a file's start -> its entry
@@ -108,7 +137,7 @@ void load_fst() {
     g_fst.resize(count);
     // Directories own the entries up to their end index; walk with a stack of them.
     std::vector<uint32_t> dirs{0};
-    g_fst[0] = {true, "", 0, 0, count, ""};
+    g_fst[0] = {true, "", 0, 0, count, "", {}};
     for (uint32_t i = 1; i < count; ++i) {
         while (dirs.size() > 1 && i >= g_fst[dirs.back()].size) dirs.pop_back();
         const size_t e = size_t{i} * 12;
@@ -127,6 +156,7 @@ void load_fst() {
         x.start = be32(d, e + 4);
         x.size = be32(d, e + 8);
         x.path = g_fst[x.parent].path.empty() ? name : g_fst[x.parent].path + "/" + name;
+        x.host = g_fst[x.parent].host / host_name(name);
         if (x.dir) {
             if (be32(d, e + 4) != x.parent || x.size <= i || x.size > g_fst[x.parent].size || dirs.size() >= 128)
                 rt::fatal(nullptr, "%s: entry %u has an invalid directory hierarchy", qilin::utf8_path(path).c_str(), i);
@@ -190,7 +220,7 @@ void read_following(uint64_t at, uint8_t* out, uint32_t count) {
         const Entry& f = g_fst[it->second];
         const uint64_t lo = std::max(at, uint64_t{f.start} << 2), hi = std::min(at + count, (uint64_t{f.start} << 2) + f.size);
         if (lo >= hi) continue;
-        if (FILE* h = rt::open_file(game_folder() / "files" / f.path, "rb")) {
+        if (FILE* h = rt::open_file(game_folder() / "files" / f.host, "rb")) {
             if (rt::seek_file(h, static_cast<int64_t>(lo - (uint64_t{f.start} << 2)), SEEK_SET))
                 if (rt::read_file_to_guest(h, out + (lo - at), static_cast<size_t>(hi - lo)) != hi - lo) std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
             std::fclose(h);
@@ -224,7 +254,7 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     if (uint64_t{offset} + length > ((uint64_t{e.size} + 31) & ~uint64_t{31}))
         rt::fatal(&c, "DVD read past the end of %s (%u bytes at %u)", e.path.c_str(), length, offset);
     if (length == 0) return 0;
-    const auto host = game_folder() / "files" / e.path;
+    const auto host = game_folder() / "files" / e.host;
     const uint32_t data_size = offset < e.size ? std::min(length, e.size - offset) : 0;
     const auto read_tail = [&] {
         if (data_size < length)
