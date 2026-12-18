@@ -923,6 +923,8 @@ endif()
 
 if(Python3_FOUND)
     add_test(NAME punchout_timing_check_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/timing_check_test.py)
+    # kit/game.txt's old_files spares what the launcher keeps (work/built-with.txt: else a rebuild at every start).
+    add_test(NAME punchout_game_txt_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/game_txt_test.py)
     # The Android setup's scripts (downloads, the SDK Manager's prompts, recovery), without downloading anything.
     add_test(NAME punchout_android_builder_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_builder_test.py)
     # The Android overlay's own pointer handling and layout, on a desktop Java where there is one.
