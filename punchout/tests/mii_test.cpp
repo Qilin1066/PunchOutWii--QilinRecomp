@@ -410,6 +410,15 @@ int main() {
         check(!fs::exists(shared / mii::kDropName) && fs::exists(shared / "RFL_DB.dat.imported") && file(shared_db) == mine &&
                   file(in_play) == mine && mii::count_miis(file(in_play)) == 1,
               "a dropped database is imported for all games, made whole");
+        {
+            // One with bytes after the file's end (a tool's padding): the database without them, so the
+            // game's flash copy stays the size RFL makes.
+            std::vector<uint8_t> long_one = mine;
+            long_one.insert(long_one.end(), 64, uint8_t{0xAB});
+            mii::write_all(shared / mii::kDropName, long_one);
+            mii::prepare(play / "nand", play, shared, log);
+            check(file(shared_db) == mine && file(in_play) == mine, "a dropped database with extra bytes is imported without them");
+        }
 #if defined(_WIN32)
         {
             // A drop held by another program for a moment as it is imported (a virus scanner reading

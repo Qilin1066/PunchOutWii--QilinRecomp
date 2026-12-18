@@ -604,7 +604,9 @@ private:
 
 // A whole file: at least kFileSize bytes (RFL writes hidden Miis after the database).
 std::vector<uint8_t> whole(std::vector<uint8_t> d) {
-    if (d.size() < kFileSize) d.resize(kFileSize, 0);
+    // Exactly the file RFL makes: shorter is padded, and bytes past its end (a tool's padding) are
+    // dropped rather than carried into the shared database and the game's flash copy.
+    d.resize(kFileSize, 0);
     return d;
 }
 bool read_valid(const fs::path& p, std::vector<uint8_t>& d) {
