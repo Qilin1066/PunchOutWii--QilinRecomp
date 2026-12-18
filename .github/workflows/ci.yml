@@ -90,7 +90,7 @@ jobs:
       # The analysis scripts need the game to run; check they at least compile.
       - name: Analysis scripts compile
         if: matrix.sweep
-        run: python3 -m py_compile tools/analysis/*.py tools/check/*.py tools/build_shaders.py tools/make_pipeline_seed.py tools/tests/*.py
+        run: python3 -m py_compile tools/analysis/*.py tools/check/*.py tools/build_shaders.py tools/make_pipeline_seed.py tools/tests/*.py tools/player-kit/*.py tools/player-kit/android/*.py tools/player-kit/launcher/*.py
       # The game's shaders are committed as SPIR-V; check that it matches the sources and that they compile.
       - name: Shaders up to date
         if: matrix.sweep

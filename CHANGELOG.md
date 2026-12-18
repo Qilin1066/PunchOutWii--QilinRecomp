@@ -11,6 +11,16 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Miis: a game's save of the Miis no longer drops Miis another game (or an import) added to the shared database while this one ran; two Mii databases dropped in at once no longer have the second silently replace the first (the newer is imported, the older kept as `.not-imported` and said).
+- Saves: renaming a file onto one that exists replaces it, as on a Wii (it failed, and the game's save could be left half done), the replaced save kept in Previous saves; a save held open by a sync or backup program no longer stops the game's safe write on Windows; names longer than a Wii's 12 characters are refused as on a Wii.
+- Choosing a save in Previous saves while the game saves no longer risks restoring a copy the save has just pruned.
+- Disc files with accented names (for example `café.dat`) are found on every system, as Dolphin extracts them.
+- Texture dumps dropped because the writer was busy are dumped later, when the texture is met again (they were never written).
+- The texture upload buffer, grown by a frame with many large replacement textures, is given back after ten seconds of smaller frames; FSR 3 turned off gives its GPU memory back after five seconds (both kept it for the rest of the run).
+- `punchout.ini` saved by Notepad as UTF-16, or with old Mac line ends, is read (it was taken as unreadable and the defaults used).
+- Android: the disc copy and the build go on with the app in the background (a notification shows them); the copy checks free space first and shows "N of M MB"; a failed disc check says why (not just "failed (2)"); Export saves writes the saves, Miis and settings to a zip; the game's reset and a save restore open the game again by themselves.
+- Android setup for Windows: the bundle is refused when its desktop tools aren't this release's (the check always passed). CI compiles the player kit's Python scripts.
+
 - **Restoring the Miis (`RFL_DB.dat`) from Previous saves takes**: at the next start the shared Miis were put back over the restored ones (and the restored copy filed in the history again). Now the restored Miis become the shared ones, for the other games too; the ones before are kept in the history.
 - A save restore that can't be carried out (the save locked by a sync or antivirus program, a read-only folder) no longer stops the game at every start: it is said on screen and the game starts with the current save, so the menu that cancels or repeats the restore can be reached.
 - Ticking Widescreen in the settings menu no longer widens the fights and squeezes the HUD at once: the picture keeps the shape the game started with until the next start, when the game reads the setting.
