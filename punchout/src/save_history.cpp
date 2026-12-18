@@ -360,6 +360,10 @@ bool make_snapshot(const fs::path& nand, const fs::path& file, Snapshot& snapsho
 }  // namespace
 
 bool backup_save(const fs::path& nand, const fs::path& file, std::string& error) {
+    // An empty file (one just created, before its first write) is no save to go back to: kept, it
+    // took one of the five places, pushing a real save out, and restoring it wiped the save.
+    std::error_code ec;
+    if (fs::is_regular_file(fs::symlink_status(file, ec)) && fs::file_size(file, ec) == 0 && !ec) return true;
     Snapshot snapshot;
     return make_snapshot(nand, file, snapshot, error) && prune(nand.parent_path(), snapshot.directory, error);
 }
@@ -369,8 +373,18 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
     const fs::path root = folder / "save-backups";
     std::error_code ec;
     if (!fs::exists(root, ec)) return out;
+    // (A copy being made or pruned while the list is read, by the game's saving, made the walk stop
+    // part way and the list come back short: the staging folders aren't entered, and a walk an
+    // entry vanished from is begun again, a few times.)
+    for (int attempt = 0; attempt < 4; ++attempt) {
+    out.clear();
+    ec.clear();
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
+        if (qilin::utf8_path(it->path().filename()).starts_with(".qilin-")) {
+            it.disable_recursion_pending();
+            continue;
+        }
         if (!is_backup_entry(*it)) continue;
         fs::path relative, target;
         std::string error;
@@ -397,6 +411,8 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
             const std::string kind = relative_save.starts_with(u8"title/00010000/52375050/data/") ? "Game save: " : "Wii data: ";
             out.push_back({it->path(), kind + qilin::utf8_path(target.filename()) + " / " + label});
         }
+    }
+    if (!ec) break;
     }
     std::sort(out.begin(), out.end(), [](const SaveBackup& a, const SaveBackup& b) {
         const auto a_name = a.file.filename();

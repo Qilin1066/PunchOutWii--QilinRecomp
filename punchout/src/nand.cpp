@@ -126,6 +126,12 @@ fs::path host_path(const std::string& guest) { return g_root / one_home(absolute
 // would leave the flash's folder on Windows. The console's own names have neither; the callers
 // answer as for any malformed path (as Rhythm Heaven Fever's NAND does).
 bool odd_path(const std::string& guest) { return guest.find_first_of("\\:") != std::string::npos; }
+// The flash's scratch folder (/tmp): its files are no saves, so they have no history (as a
+// delete already skipped them; a write made 'Wii data' entries the menu offered to restore).
+bool in_tmp(const fs::path& file) {
+    const fs::path relative = file.lexically_relative(g_root);
+    return !relative.empty() && *relative.begin() == "tmp";
+}
 // A safe write's copy of `target`, through descriptor fd.
 fs::path safe_copy(const fs::path& target, size_t fd) {
     fs::path name = target.filename();
@@ -144,12 +150,16 @@ void init_root() {
     // A safe write cut short last time: its copy goes, the save it would have replaced stays.
     // (Stepped with an error code: a folder that stops answering part way ends the tidy-up, where
     // the range-for's throwing step ended the game.)
-    for (fs::directory_iterator it(g_root / "tmp", ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().extension() == kSafeSuffix) {
-            rt::log("saves: a save was cut short last time (%s): the one before it is kept", qilin::utf8_path(it->path().filename()).c_str());
-            std::error_code removed;
-            fs::remove(it->path(), removed);
-        }
+    // The console empties /tmp at every start (IOS does; Dolphin too): a file the game left there
+    // when it was closed part way through would otherwise make its next NANDCreate there EXISTS.
+    std::vector<fs::path> leftovers;
+    for (fs::directory_iterator it(g_root / "tmp", ec), end; !ec && it != end; it.increment(ec)) leftovers.push_back(it->path());
+    for (const fs::path& leftover : leftovers) {
+        if (leftover.extension() == kSafeSuffix)
+            rt::log("saves: a save was cut short last time (%s): the one before it is kept", qilin::utf8_path(leftover.filename()).c_str());
+        std::error_code removed;
+        fs::remove_all(leftover, removed);
+    }
     rt::log("saves: %s", qilin::utf8_path(g_root).c_str());
     // The Miis: the shared database (with the starter set on a first start) copied into the flash,
     // where the game's Mii library looks for it (mii_db.hpp).
@@ -302,7 +312,7 @@ int32_t do_close(uint32_t info) {
     synced = std::fclose(f) == 0 && synced;
     std::error_code ec;
     if (!g_dirty[fd] && synced) { fs::remove(copy, ec); return ec ? kAccess : kOk; }
-    if (synced) {
+    if (synced && !in_tmp(target)) {
         std::string error;
         if (!backup_save(g_root, target, error)) { rt::log("saves: %s", error.c_str()); synced = false; }
     }
@@ -327,6 +337,7 @@ int32_t do_read(uint32_t info, uint32_t buf, uint32_t len) {
     if (!f) return kInvalid;
     if (!(g_modes[rt::peek32(info)] & 1)) return kAccess;
     if (!len) return 0;
+    std::clearerr(f);  // (one failed read, a network drive's say, failed every later read on this descriptor)
     const size_t n = rt::read_file_to_guest(f, rt::guest_ptr(buf), len);  // (through a host buffer: see file.hpp)
     return std::ferror(f) ? kAccess : static_cast<int32_t>(n);
 }
@@ -336,7 +347,7 @@ int32_t do_write(uint32_t info, uint32_t buf, uint32_t len) {
     const uint32_t fd = rt::peek32(info);
     if (!(g_modes[fd] & 2)) return kAccess;
     if (!len) return 0;
-    if (!g_dirty[fd] && g_safe_targets[fd].empty()) {
+    if (!g_dirty[fd] && g_safe_targets[fd].empty() && !in_tmp(g_paths[fd])) {
         std::string error;
         if (!backup_save(g_root, g_paths[fd], error)) {
             // (Refused, as the save would be written over without its copy: said as a failed write.)

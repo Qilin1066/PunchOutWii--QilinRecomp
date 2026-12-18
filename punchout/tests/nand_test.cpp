@@ -140,6 +140,13 @@ int main() {
     check(call("NANDClose", info) == -8 && call("NANDRead", info, buffer, 1) == -8 &&
               call("NANDSeek", info, 0, 0) == -8 && call("NANDGetLength", info, result) == -8,
           "operations on a closed descriptor report INVALID");
+    {
+        // The new file was empty when first written: no copy of nothing in the history (it took one
+        // of the five places and restoring it wiped the save).
+        size_t copies = 0;
+        for (const auto& b : punchout::save_backups(folder)) copies += b.label.find("save.dat") != std::string::npos;
+        check(copies == 0, "a new file's first write keeps no empty copy in the history");
+    }
     const size_t backups = punchout::save_backups(folder).size();
     check(call("NANDOpen", path, info, 1) == 0, "read-only open");
     check(call("NANDWrite", info, buffer, 8) == -1, "a write of a file opened for reading is refused (ACCESS)");

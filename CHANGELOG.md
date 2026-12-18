@@ -33,6 +33,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - `PUNCHOUT_SCALE` that isn't 1 to 8 is said in the log and left out (0 means the settings' own, auto included), and the log says when it overrides the settings; scripted presses (`PUNCHOUT_INPUT`) take LB, RB, LT, RT, L3, R3 and Click and name a mistake.
 - Remembered controller records cut short by a closed program are tidied away once an hour old; the log says why FSR 3 couldn't start in words ("vkCreateSampler failed", not "this device has vkCreateSampler"); the advice for a disc image given as the game's folder says the launcher reads `.rvz` and `.wia` itself.
 - After the settings menu closes or the window comes back, a right stick resting slightly off centre no longer keeps every input of both players blocked; the menu says which display settings its Look at the picture can show (the rest show when the game resumes).
+- Previous saves: a newly created save's empty first state is no longer kept as one of the five copies (it pushed a real save out, and restoring it wiped the save), the flash's scratch folder `/tmp` gets no copies ("Wii data" entries that restored scratch files), and the list no longer comes back short when the game saves while it is read.
+- The flash's `/tmp` is emptied at each start, as on the console, so a file left there by a game closed part way through saving can't make the next save there fail; one failed read of a save no longer fails every later read of it until it is closed.
 - The README gives the Mac download's real minimum, macOS 14.5; the runtime notes say every connected controller works; the recovery notes name the "Reset automatic player order" button as the menu does.
 
 ## [0.26.0] - 2026-12-17
