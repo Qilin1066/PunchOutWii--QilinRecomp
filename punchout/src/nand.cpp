@@ -222,7 +222,9 @@ void swap_in(const fs::path& from, const fs::path& to, std::error_code& ec) {
                 info->RootDirectory = nullptr;
                 info->FileNameLength = static_cast<DWORD>(name.size() * sizeof(wchar_t));
                 std::memcpy(info->FileName, name.data(), name.size() * sizeof(wchar_t));
-                const bool renamed = SetFileInformationByHandle(h, FileRenameInfoEx, info, static_cast<DWORD>(buffer.size())) != 0;
+                // FileRenameInfoEx is Win32 information class 22. Some MinGW headers omit its name.
+                constexpr auto rename_info_ex = static_cast<FILE_INFO_BY_HANDLE_CLASS>(22);
+                const bool renamed = SetFileInformationByHandle(h, rename_info_ex, info, static_cast<DWORD>(buffer.size())) != 0;
                 if (renamed) (void)FlushFileBuffers(h);  // (the rename on the disk, as MOVEFILE_WRITE_THROUGH)
                 CloseHandle(h);
                 if (renamed) return;
