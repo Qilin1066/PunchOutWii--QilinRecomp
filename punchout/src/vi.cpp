@@ -7,6 +7,7 @@
 // supports, so it runs at the NTSC rate. VIGetTvFormat says which (the disc's
 // region: builds.hpp).
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <atomic>
 
@@ -288,7 +289,8 @@ void set_retrace_rate(uint32_t num, uint32_t den) {
     apply_period();
 }
 void set_retrace_speed(double speed) {
-    g_speed.store(std::clamp(speed, 0.99, 1.01), std::memory_order_relaxed);
+    // (Not a number, from a steering loop gone wrong, made the period undefined: the clock's own speed instead.)
+    g_speed.store(std::isfinite(speed) ? std::clamp(speed, 0.99, 1.01) : 1.0, std::memory_order_relaxed);
     apply_period();
 }
 

@@ -103,6 +103,15 @@ inline ControllerPaths load_controller_paths(const std::filesystem::path& direct
     // Leftover staging files and invalid records do not occupy history slots.
     for (std::filesystem::directory_iterator it(directory, ec), end;
          !ec && it != end && paths.size() < 1024; it.increment(ec)) {
+        // A staging file a write cut short left (the program closed between writing and renaming
+        // it): removed once an hour old, rather than kept for ever.
+        if (it->path().filename().string().starts_with(".pending-")) {
+            std::error_code age;
+            const auto written = std::filesystem::last_write_time(it->path(), age);
+            if (!age && std::filesystem::file_time_type::clock::now() - written > std::chrono::hours(1))
+                std::filesystem::remove(it->path(), age);
+            continue;
+        }
         if (it->path().extension() != ".txt") continue;
         if (auto entry = controller_history_detail::read_entry(it->path()))
             paths.insert(std::move(*entry));

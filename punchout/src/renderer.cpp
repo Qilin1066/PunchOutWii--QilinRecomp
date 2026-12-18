@@ -602,7 +602,10 @@ struct Renderer::Impl {
         VkFormatProperties fp;
         vkGetPhysicalDeviceFormatProperties(gpu.physical, VK_FORMAT_D32_SFLOAT, &fp);
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) depth_format = VK_FORMAT_X8_D24_UNORM_PACK32;
-        gx::set_largest_texture(gpu.properties.limits.maxImageDimension2D);  // (texture packs' replacements)
+        // (Texture packs' replacements: at most 8192 a side, halved to fit. At the device's limit,
+        // 16384 on most, one replacement took 1 GB decoded, 2 GB of staging and 1.3 GB on the GPU,
+        // and running out of either ended the game.)
+        gx::set_largest_texture(std::min(gpu.properties.limits.maxImageDimension2D, 8192u));
         {  // the samples the EFB's colour and depth can both have
             const VkPhysicalDeviceLimits& l = gpu.properties.limits;
             VkSampleCountFlags counts = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts;
@@ -2194,7 +2197,7 @@ struct Renderer::Impl {
             if (why.empty() && !fsr3_inputs.init(gpu.physical, gpu.device, pipeline_cache, slot_count(), &why)) fsr3_inputs.destroy();
             if (why.empty() && !make_motion()) why = "no motion pipelines";
             fsr3_ready = why.empty() ? 1 : 0;
-            if (!fsr3_ready) rt::log("render: FSR 3 is off: this device has %s", why.c_str());
+            if (!fsr3_ready) rt::log("render: FSR 3 is off (%s)", why.c_str());  // (why is a reason or a failed call, not always a lack)
             else rt::log("render: FSR 3 %s", fsr3_div > 1.0f ? "upscaling" : "at the internal resolution");
             VkFormatProperties fp;
             vkGetPhysicalDeviceFormatProperties(gpu.physical, depth_format, &fp);
@@ -2676,6 +2679,10 @@ struct Renderer::Impl {
             return c.to_xfb && c.clear && c.clear_color && c.clear_depth;
         };
         start_wanted = held && !held->copies.empty() && held->copies.back().to_xfb && !clears(*held);
+        // The frame generation's picture belongs to the held frame: this one makes its own or has
+        // none (no 3D scene, frame generation switched off, a failed upscale). Kept, the last one
+        // made was shown again between every later frame, a frozen fight picture flashing.
+        fg_picture = nullptr;
         keep_replay = true;
         render(*f);
         keep_replay = false;

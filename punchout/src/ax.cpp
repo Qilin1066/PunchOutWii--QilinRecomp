@@ -749,7 +749,7 @@ void mail(Cpu& c, uint32_t m) {
         case State::ListSize:
             if ((m & 0xFFFF0000u) != 0xBABE0000u) rt::fatal(&c, "AX expected a command list and got mail %08X", m);
             g_list_size = static_cast<uint16_t>(m);
-            if (g_list_size >= std::size(g_list)) rt::fatal(&c, "an AX command list of %u halfwords: more than 512", g_list_size);
+            if (g_list_size >= std::size(g_list)) rt::fatal(&c, "an AX command list of %u halfwords: 512 or more, past its buffer", g_list_size);
             g_state = State::ListAddress;
             return;
         case State::ListAddress: {

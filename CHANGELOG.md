@@ -22,6 +22,16 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - `tools/check/arm64_build.sh` takes a `main.dol` whose path has spaces or is relative; the picture check's report is written on Windows (its "≤" stopped it at the end).
 - The Android app no longer closes when a disc copy or build fails after you left its window.
 - The game's console output that never ends its line is logged in pieces, and each game thread's Windows timer is let go when the thread ends.
+- One player with a chosen controller that is unplugged: every controller plays again, as with Automatic, instead of none at all until that controller came back.
+- Settings menu, Controls: only the controller choices the Second player setting uses are shown (player two's did nothing with no second player, yet greyed its controller out of player one's list); two controllers of the same kind are numbered, "(1)" and "(2)"; the sound device list is read again each time it opens, so a headset plugged in later is there; a key kept for the program (F1, F3, F9) pressed while setting a control says so instead of waiting on silently.
+- Quit the game asks first ("Keep playing" or "Quit"): it is one press beside Close, where the menu opens. Close says that a controller's Start closes the menu too.
+- The Texture LOD bias slider moves with a controller or the keyboard (its steps rounded back to the same value, so only the mouse moved it).
+- A start-up notice wraps at the screen's width (its end, which says what to do, ran off the screen), and the way to open the settings stays under it.
+- With Original ticked, the menu says the internal resolution stays as it is until the next start; an F9 report says Original was ticked; the texture dump's file names mention the palette hash of C4, C8 and C14X2 textures; Auto picture shape is called the window's shape, which it follows.
+- FSR 3 frame generation: an old fight picture no longer flashes between frames after frame generation is switched off, in menus and title cards, or when an upscale fails.
+- Texture packs: a replacement counts against the texture cache's memory limit at its own size, not the original's, and replacements are kept to 8192 pixels a side (larger ones are halved), so a 16384-pixel PNG no longer takes gigabytes and ends the game when memory runs out.
+- `PUNCHOUT_SCALE` that isn't 1 to 8 is said in the log and left out (0 means the settings' own, auto included), and the log says when it overrides the settings; scripted presses (`PUNCHOUT_INPUT`) take LB, RB, LT, RT, L3, R3 and Click and name a mistake.
+- Remembered controller records cut short by a closed program are tidied away once an hour old; the log says why FSR 3 couldn't start in words ("vkCreateSampler failed", not "this device has vkCreateSampler"); the advice for a disc image given as the game's folder says the launcher reads `.rvz` and `.wia` itself.
 - The README gives the Mac download's real minimum, macOS 14.5; the runtime notes say every connected controller works; the recovery notes name the "Reset automatic player order" button as the menu does.
 
 ## [0.26.0] - 2026-12-17

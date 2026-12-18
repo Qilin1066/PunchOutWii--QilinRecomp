@@ -38,7 +38,7 @@ bool Inputs::init(VkPhysicalDevice gpu, VkDevice device, VkPipelineCache cache, 
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_NEAREST;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(device, &si, nullptr, &sampler_) != VK_SUCCESS) return *why = "vkCreateSampler", false;
+    if (vkCreateSampler(device, &si, nullptr, &sampler_) != VK_SUCCESS) return *why = "vkCreateSampler failed", false;
     VkDescriptorSetLayoutBinding b[2]{};
     b[0].binding = 0, b[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, b[0].descriptorCount = 1;
     b[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, b[0].pImmutableSamplers = &sampler_;
@@ -46,31 +46,31 @@ bool Inputs::init(VkPhysicalDevice gpu, VkDevice device, VkPipelineCache cache, 
     b[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     sl.bindingCount = 2, sl.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &sl, nullptr, &set_layout_) != VK_SUCCESS) return *why = "vkCreateDescriptorSetLayout", false;
+    if (vkCreateDescriptorSetLayout(device, &sl, nullptr, &set_layout_) != VK_SUCCESS) return *why = "vkCreateDescriptorSetLayout failed", false;
     const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount = 1, pl.pSetLayouts = &set_layout_, pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &push;
-    if (vkCreatePipelineLayout(device, &pl, nullptr, &layout_) != VK_SUCCESS) return *why = "vkCreatePipelineLayout", false;
+    if (vkCreatePipelineLayout(device, &pl, nullptr, &layout_) != VK_SUCCESS) return *why = "vkCreatePipelineLayout failed", false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mi.codeSize = sizeof kFsr3Motion, mi.pCode = kFsr3Motion;
     VkShaderModule module = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return *why = "vkCreateShaderModule", false;
+    if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS) return *why = "vkCreateShaderModule failed", false;
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT, ci.stage.module = module, ci.stage.pName = "main";
     ci.layout = layout_;
     const VkResult made = vkCreateComputePipelines(device, cache, 1, &ci, nullptr, &pipeline_);
     vkDestroyShaderModule(device, module, nullptr);
-    if (made != VK_SUCCESS) return *why = "vkCreateComputePipelines", false;
+    if (made != VK_SUCCESS) return *why = "vkCreateComputePipelines failed", false;
     const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, slots}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, slots}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = slots, dp.poolSizeCount = 2, dp.pPoolSizes = sizes;
-    if (vkCreateDescriptorPool(device, &dp, nullptr, &pool_) != VK_SUCCESS) return *why = "vkCreateDescriptorPool", false;
+    if (vkCreateDescriptorPool(device, &dp, nullptr, &pool_) != VK_SUCCESS) return *why = "vkCreateDescriptorPool failed", false;
     sets_.resize(slots);
     const std::vector<VkDescriptorSetLayout> layouts(slots, set_layout_);
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool = pool_, ai.descriptorSetCount = slots, ai.pSetLayouts = layouts.data();
-    if (vkAllocateDescriptorSets(device, &ai, sets_.data()) != VK_SUCCESS) return *why = "vkAllocateDescriptorSets", false;
+    if (vkAllocateDescriptorSets(device, &ai, sets_.data()) != VK_SUCCESS) return *why = "vkAllocateDescriptorSets failed", false;
     return true;
 }
 

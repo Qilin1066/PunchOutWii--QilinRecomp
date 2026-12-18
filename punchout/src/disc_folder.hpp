@@ -54,7 +54,8 @@ inline std::string lower(std::string s) {
     return s;
 }
 constexpr const char* kHowToExtract =
-    "Choose the disc image in the launcher (it has Dolphin extract it), or extract it in Dolphin: right-click the game, "
+    "Choose the disc image in the launcher (it unpacks .rvz and .wia images itself, and the others with Dolphin's disc tool), "
+    "or extract it in Dolphin: right-click the game, "
     "Properties, the Filesystem tab, right-click the disc, Extract Entire Disc. Then give the folder that holds sys and "
     "files (or the DATA folder inside it).";
 }  // namespace disc_folder_detail

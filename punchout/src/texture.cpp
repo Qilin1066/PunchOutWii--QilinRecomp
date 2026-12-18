@@ -1475,7 +1475,9 @@ static int32_t texture_lookup(const uint32_t*, unsigned, Frame& frame, uint32_t&
     bool waiting = false;
     if (g_packs.active) [[unlikely]] waiting = pack_texture(t, pack, format, address, data, bytes, palette, palette_bytes, tf);
     if (it != g_cache.end()) frame.released.push_back(it->second.id);
-    g_cache[key] = {t.id, hash, g_frame, pack, waiting, total};
+    // (The bytes it holds now: a pack's replacement, perhaps many times the original's, counts
+    // against the cache's limit as what it is.)
+    g_cache[key] = {t.id, hash, g_frame, pack, waiting, std::max(total, t.rgba.size())};
     frame.textures.push_back(std::move(t));
     return g_cache[key].id;
 }

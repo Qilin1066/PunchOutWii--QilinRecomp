@@ -49,6 +49,8 @@ constexpr const char* kHint = "Settings, at the top right (controller: Back + St
 #else
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
 #endif
+// (A controller's Start closes the menu too: said, as nothing else did.)
+constexpr const char* kCloseLabel = "Close (Esc or Start)";
 constexpr uint64_t kBannerMs = 6000;    // how long a capture's file name shows
 constexpr unsigned kCaptureFrames = 4;  // F9: this many pictures in a row
 constexpr const char* kLanguages[] = {"", "English", "German", "French", "Spanish", "Italian"};
@@ -287,6 +289,8 @@ bool Menu::handle(const void* event) {
                 note_.clear();
             } else if (name && *name && !key_reserved(name)) {
                 bind({Binding::kKey, 0, name});
+            } else if (name && *name) {  // (it waited on, saying nothing)
+                note_ = std::string(name) + " is kept for the program (settings, frame times, capture, full screen): press another key.";
             }
         }
         return true;
@@ -538,6 +542,9 @@ void Menu::finish_capture(bool exiting) {
     std::string info = std::string("Punch-Out!! QilinRecomp ") + PUNCHOUT_VERSION + " (" + qilin::rt::platform() + ")\n";
     info += "graphics device: " + display_.device_name() + "\n";
     info += "internal resolution: " + std::to_string(running_scale_) + "x\n";
+    // (punchout.ini holds the player's own display settings; with Original ticked the frames were
+    // drawn without them, which the report has to say.)
+    if (s_.enhanced_display) info += "display: Original was ticked (the console's picture; punchout.ini holds the settings it set aside)\n";
     const host::FrameTimes::Summary ft = display_.frame_times().summary();
     char line[192];
     std::snprintf(line, sizeof line, "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %u frames\n", ft.fps,
@@ -607,7 +614,17 @@ void Menu::draw_hint() {
 #if defined(QILIN_IOS)
     ImGui::TextUnformatted(SDL_GetTicks() < banner_until_ ? banner_.c_str() : no_controls_ ? kNoControls : kHint);
 #else
-    ImGui::TextUnformatted(SDL_GetTicks() < banner_until_ ? banner_.c_str() : kHint);
+    // A notice wraps at the screen's width (its end, which says what to do, ran off the screen), and
+    // the way to the settings it may send the player to stays under it.
+    const bool banner = SDL_GetTicks() < banner_until_;
+    ImGui::PushTextWrapPos(std::max(ImGui::GetFontSize() * 10.0f, size.x - 4 * pad));
+    if (banner) {
+        ImGui::TextUnformatted(banner_.c_str());
+        ImGui::TextDisabled("%s", kHint);
+    } else {
+        ImGui::TextUnformatted(kHint);
+    }
+    ImGui::PopTextWrapPos();
 #endif
     ImGui::End();
 }
@@ -626,15 +643,28 @@ void Menu::draw_menu() {
     ImGui::TextUnformatted("Punch-Out!! - settings (the game is paused)");
     // Close and Quit, top right on every page (Quit was at the bottom of the Game page, easy to miss).
     const ImGuiStyle& st = ImGui::GetStyle();
-    const float buttons = ImGui::CalcTextSize("Close (Esc)").x + ImGui::CalcTextSize("Quit the game").x +
+    const float buttons = ImGui::CalcTextSize(kCloseLabel).x + ImGui::CalcTextSize("Quit the game").x +
                           4 * st.FramePadding.x + st.ItemSpacing.x;
     const float available = ImGui::GetContentRegionAvail().x;
     const float offset = available - buttons;
     if (offset >= ImGui::GetItemRectMax().x - ImGui::GetCursorScreenPos().x + st.ItemSpacing.x)
         ImGui::SameLine(ImGui::GetCursorPosX() + offset);
-    if (ImGui::Button("Close (Esc)")) close_asked_ = true;  // tick() closes it, once the frame is built
+    if (ImGui::Button(kCloseLabel)) close_asked_ = true;  // tick() closes it, once the frame is built
     if (available >= buttons) ImGui::SameLine();
-    if (ImGui::Button("Quit the game")) quit_ = true;
+    // Quit asks first: it is one press beside Close, where the menu opens, and the game's progress
+    // since its last save goes with it.
+    if (ImGui::Button("Quit the game")) ImGui::OpenPopup("Quit?");
+    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextUnformatted("Quit Punch-Out!!? Progress since the game last saved is lost.");
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button("Keep playing")) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (ImGui::Button("Quit")) {
+            quit_ = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     ImGui::Separator();
     if (ImGui::BeginTabBar("pages")) {
         if (ImGui::BeginTabItem("Controls")) {
@@ -668,20 +698,32 @@ void Menu::controls_page() {
     const auto devices = display_.controllers();
     const auto select_pad = [&](const char* label, std::string& selected, const std::string& other) {
         std::string preview = selected.empty() ? "Automatic" : "Saved controller (disconnected)";
-        for (const auto& device : devices) if (device.key == selected) preview = device.name;
+        // Two controllers of one kind (two Xbox pads, the usual pair) are told apart by their order.
+        const auto shown_name = [&](size_t i) {
+            size_t same = 0, nth = 0;
+            for (size_t k = 0; k < devices.size(); ++k)
+                if (devices[k].name == devices[i].name) ++same, nth += k <= i ? 1 : 0;
+            return same > 1 ? devices[i].name + " (" + std::to_string(nth) + ")" : devices[i].name;
+        };
+        for (size_t i = 0; i < devices.size(); ++i) if (devices[i].key == selected) preview = shown_name(i);
         if (ImGui::BeginCombo(label, preview.c_str())) {
             if (ImGui::Selectable("Automatic", selected.empty())) selected.clear();
-            for (const auto& device : devices) {
+            for (size_t i = 0; i < devices.size(); ++i) {
+                const auto& device = devices[i];
                 ImGui::PushID(int(device.id));
                 ImGui::BeginDisabled(!other.empty() && device.key == other);
-                if (ImGui::Selectable(device.name.c_str(), selected == device.key)) selected = device.key;
+                if (ImGui::Selectable(shown_name(i).c_str(), selected == device.key)) selected = device.key;
                 ImGui::EndDisabled(); ImGui::PopID();
             }
             ImGui::EndCombo();
         }
     };
-    select_pad("Player one controller", s_.controller1, s_.controller2);
-    select_pad("Player two controller", s_.controller2, s_.controller1);
+    // Only the choices the Second player setting uses (below): with none, player two's choice did
+    // nothing yet greyed its controller out of player one's list; with player one on the keyboard,
+    // player one's did the same to player two's.
+    const bool both = s_.second_player == 1;
+    if (s_.second_player != 2) select_pad("Player one controller", s_.controller1, both ? s_.controller2 : std::string());
+    if (s_.second_player != 0) select_pad("Player two controller", s_.controller2, both ? s_.controller1 : std::string());
     if (ImGui::Button("Reset automatic player order")) display_.reset_player_order();
     ImGui::TextDisabled("Automatic slots stay reserved while unplugged. Explicit choices are remembered.");
     const auto percent = [](const char* label, unsigned& value, int lo, int hi) {
@@ -694,8 +736,10 @@ void Menu::controls_page() {
     percent("Rumble strength", s_.rumble_strength, 0, 100);
     percent("Playback volume", s_.volume, 0, 100);
     ImGui::Checkbox("Mute when unfocused", &s_.mute_unfocused);
-    if (!sound_devices_loaded_) sound_devices_ = host::AudioOut::playback_devices(), sound_devices_loaded_ = true;
     if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
+        // Read each time the list opens: a headset plugged in after the first look is there too.
+        if (ImGui::IsWindowAppearing() || !sound_devices_loaded_)
+            sound_devices_ = host::AudioOut::playback_devices(), sound_devices_loaded_ = true;
         if (ImGui::Selectable("The system's default", s_.sound_device.empty())) s_.sound_device.clear();
         for (const std::string& name : sound_devices_)
             if (ImGui::Selectable(name.c_str(), s_.sound_device == name)) s_.sound_device = name;
@@ -790,6 +834,10 @@ void Menu::display_page() {
     if (ImGui::Checkbox("Original", &original)) set_original_display(s_, original);
     if (original) {
         ImGui::TextWrapped("Resume the game to compare. Untick Original to use your display settings.");
+        // (Its 1x internal resolution is read at the next start: the comparison until then is drawn
+        // at the resolution running now, which the menu said nothing of.)
+        if (running_scale_ > 1)
+            ImGui::TextDisabled("The internal resolution stays at %ux until the next start: Original's 1x is used from then.", running_scale_);
         return;
     }
 #if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)  // iPadOS and Android: the whole screen, always
@@ -829,7 +877,7 @@ void Menu::display_page() {
             const char* name;
         };
         static constexpr Shape kShapes[] = {
-            {0, 0, false, "The console's (16:9, or 4:3: Game page)"}, {0, 0, true, "Auto (the screen's shape)"},
+            {0, 0, false, "The console's (16:9, or 4:3: Game page)"}, {0, 0, true, "Auto (the window's shape)"},
             {16, 10, false, "16:10"}, {16, 9, false, "16:9"}, {64, 27, false, "21:9 ultrawide"}, {32, 9, false, "32:9 super ultrawide"},
         };
         const auto is = [&](const Shape& k) { return k.automatic ? s_.aspect_auto : !s_.aspect_auto && k.w == s_.aspect_w && k.h == s_.aspect_h; };
@@ -837,8 +885,15 @@ void Menu::display_page() {
         for (const Shape& k : kShapes)
             if (is(k)) current = k.name;
         if (ImGui::BeginCombo("Aspect ratio", current.c_str())) {
-            for (const Shape& k : kShapes)
-                if (ImGui::Selectable(k.name, is(k))) s_.aspect_w = k.w, s_.aspect_h = k.h, s_.aspect_auto = k.automatic;
+            // A shape narrower than the console's own (16:10 with Widescreen on) shows the console's:
+            // said beside it, where it was offered as if it did something.
+            const float console = console_aspect(s_);
+            for (const Shape& k : kShapes) {
+                const bool narrower = k.w && k.h && float(k.w) / float(k.h) < console - 0.001f;
+                std::string label = k.name;
+                if (narrower) label += " (as the console's 16:9 while Widescreen is on)";
+                if (ImGui::Selectable(label.c_str(), is(k))) s_.aspect_w = k.w, s_.aspect_h = k.h, s_.aspect_auto = k.automatic;
+            }
             ImGui::EndCombo();
         }
         static constexpr const char* kHud[] = {"At the screen's edges", "In the middle (as on the console's shape)", "Stretched (as the game draws it)"};
@@ -998,9 +1053,16 @@ void Menu::display_page() {
             ImGui::TextDisabled("With a frame rate above 60: FSR 3's frames made between the game's are the pictures between.");
         }
     }
-    float lod = float(s_.lod_bias) / 4.0f;
-    if (ImGui::SliderFloat("Texture LOD bias", &lod, -2.0f, 2.0f, s_.lod_bias == 0 ? "0 (the game's)" : "%+.2f", ImGuiSliderFlags_AlwaysClamp))
-        s_.lod_bias = int(std::lround(lod * 4.0f));
+    // In quarters, as the file keeps it: a controller's or the keyboard's step on a float slider
+    // (1% of the range) rounded back to the same quarter, so only the mouse could move it.
+    {
+        int quarters = std::clamp(s_.lod_bias, -8, 8);
+        char shown[24];
+        if (quarters == 0) std::snprintf(shown, sizeof shown, "0 (the game's)");
+        else std::snprintf(shown, sizeof shown, "%+.2f", double(quarters) / 4.0);
+        if (ImGui::SliderInt("Texture LOD bias", &quarters, -8, 8, shown, ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput))
+            s_.lod_bias = quarters;
+    }
     ImGui::TextDisabled("Below 0: sharper textures in the distance (they may shimmer); above, blurrier.");
 
     ImGui::SeparatorText("Graphics device");
@@ -1021,7 +1083,7 @@ void Menu::display_page() {
     ImGui::EndDisabled();
     ImGui::TextDisabled("PNG files in textures/load in the data folder (or folders in it), drawn in place of the textures they are named after.");
     ImGui::Checkbox("Dump textures", &s_.texture_dump);
-    ImGui::TextDisabled("Each texture the game draws saved once to textures/dump, named <hash>_<format>_<width>x<height>.png.");
+    ImGui::TextDisabled("Each texture the game draws saved once to textures/dump, named <hash>_<format>_<width>x<height>.png (C4, C8 and C14X2 add _<palette hash>).");
     ImGui::TextDisabled("Both take effect when the menu closes (loading switched on reads the folder again; Reload reads it again for");
     ImGui::TextDisabled("files added, edited or removed while the game runs).");
 }

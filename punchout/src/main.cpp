@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -133,7 +134,8 @@ std::vector<Press> scripted_input(const char* text) {
         uint32_t bit;
     } kNames[] = {{"Up", h::kPadUp}, {"Down", h::kPadDown}, {"Left", h::kPadLeft}, {"Right", h::kPadRight}, {"A", h::kPadA},
                   {"B", h::kPadB},   {"X", h::kPadX},       {"Y", h::kPadY},       {"Start", h::kPadStart}, {"Back", h::kPadBack},
-                  {"Guide", h::kPadGuide}};
+                  {"Guide", h::kPadGuide}, {"Click", h::kPadClick}, {"LB", h::kPadLB}, {"RB", h::kPadRB},
+                  {"LT", h::kPadLT},  {"RT", h::kPadRT}, {"L3", h::kPadL3}, {"R3", h::kPadR3}};
     std::vector<Press> out;
     std::string all = text ? text : "";
     size_t at = 0;
@@ -141,13 +143,18 @@ std::vector<Press> scripted_input(const char* text) {
         const size_t end = std::min(all.find(',', at), all.size());
         const std::string item = all.substr(at, end - at);
         const size_t sep = item.find('@');
+        // (A mistake is said: a scripted check that silently lost a press failed far from the cause.)
+        bool taken = false;
         if (sep != std::string::npos) {
             const auto seconds = qilin::rt::parse_finite_real(std::string_view(item).substr(sep + 1));
             if (seconds && *seconds >= 0.0) {
                 for (const auto& n : kNames)
-                    if (std::string_view(item).substr(0, sep) == n.name) out.push_back({*seconds, n.bit});
+                    if (std::string_view(item).substr(0, sep) == n.name) out.push_back({*seconds, n.bit}), taken = true;
             }
         }
+        if (!taken && !item.empty())
+            qilin::rt::log("scripted input: '%s' isn't <button>@<seconds> (buttons: Up Down Left Right A B X Y Start Back Guide "
+                           "Click LB RB LT RT L3 R3): left out", item.c_str());
         at = end + 1;
     }
     return out;
@@ -501,7 +508,19 @@ int main(int argc, char** argv) {
     // The main loop presents frames: ahead of shader compiles and cache saves.
     punchout::set_this_thread_priority(punchout::Priority::high);
     bool headless = false, offscreen = false;
-    const auto scale_override = rt::env_integer<int>("PUNCHOUT_SCALE");
+    // PUNCHOUT_SCALE: 1 to 8, or 0 for the settings' own (auto included); anything else is said and
+    // left out, where it was dropped without a word.
+    const auto scale_override = [] () -> std::optional<int> {
+        const char* text = std::getenv("PUNCHOUT_SCALE");
+        if (!text || !*text) return std::nullopt;
+        const auto n = rt::env_integer<int>("PUNCHOUT_SCALE");
+        if (!n || *n < 0 || *n > 8) {
+            rt::log("PUNCHOUT_SCALE=%s isn't an internal resolution (1 to 8, or 0 for the settings'): left out", text);
+            return std::nullopt;
+        }
+        if (*n == 0) return std::nullopt;
+        return n;
+    }();
     const char* folder = nullptr;
     // --bench-record <file.dff> [times]: time the recorder on a captured frame (gpu.hpp).
     const char* bench_dff = nullptr;
@@ -753,7 +772,10 @@ int main(int argc, char** argv) {
 #endif
             rt::log("internal resolution auto: %ux for a screen %d pixels high", scale, h);
         }
-        if (scale_override) scale = static_cast<unsigned>(std::clamp(*scale_override, 1, 8));
+        if (scale_override) {
+            scale = static_cast<unsigned>(std::clamp(*scale_override, 1, 8));
+            rt::log("internal resolution %ux from PUNCHOUT_SCALE (the settings' choice is used without it)", scale);
+        }
         renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy, settings.msaa);
         renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
@@ -1066,7 +1088,10 @@ int main(int argc, char** argv) {
             // controller is theirs; with two, controllers go by the order each first had a
             // button pressed, and the keyboard and mouse are always player one's.
             const unsigned two = player_mode;
-            const int place1 = two == 0 ? (settings.controller1.empty() ? -1 : 0) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;  // -1 all, -2 none
+            // (One player with a chosen controller that is unplugged: every controller plays, as with
+            // none chosen, rather than none at all until that one comes back.)
+            const bool chosen_here = !settings.controller1.empty() && display && display->pad_connected(0);
+            const int place1 = two == 0 ? (chosen_here ? 0 : -1) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;  // -1 all, -2 none
             const uint32_t all = display ? display->buttons() : 0;
             uint32_t held = (place1 == -1 ? all : place1 >= 0 && display ? display->pad_buttons(place1) : 0) | (all & qilin::host::kPadClick);
             uint32_t held2 = place2 >= 0 && display ? display->pad_buttons(place2) : 0;
