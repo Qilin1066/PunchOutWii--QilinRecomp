@@ -546,6 +546,16 @@ fs::path shared_file(const fs::path& shared_dir) { return shared_dir / "database
 namespace {
 std::mutex g_lock;  // the shared file, between the game's thread and the menu's
 fs::path g_shared_dir, g_nand;
+// The hidden part (kHiddenAt on, without the CRC, which covers the Miis too) of the database the
+// game was given at its start, or last shared from it: what game_wrote compares both sides with.
+std::vector<uint8_t> g_given_hidden;
+std::vector<uint8_t> hidden_part(std::span<const uint8_t> d) {
+    std::vector<uint8_t> out;
+    if (d.size() < kFileSize) return out;
+    out.assign(d.begin() + kHiddenAt, d.begin() + (kDatabaseSize - 2));
+    out.insert(out.end(), d.begin() + kDatabaseSize, d.begin() + kFileSize);
+    return out;
+}
 
 class SharedWriteLock {
 public:
@@ -636,8 +646,27 @@ bool replace_shared(const fs::path& dir, std::span<const uint8_t> d, std::string
 unsigned import_drops_locked(const fs::path& data_folder, const fs::path& shared_dir, const Log& log) {
     unsigned imported = 0;
     std::error_code ec;
-    for (const fs::path& drop : {data_folder / kDropName, shared_dir / kDropName}) {
-        if (!fs::is_regular_file(drop, ec)) continue;
+    // Both folders may hold a drop. Each import replaces the shared database, so the second one
+    // used to replace the first without a word; the newer file is imported, the other set aside
+    // (renamed .not-imported) and said, so it isn't imported over it at the next start.
+    std::vector<fs::path> drops;
+    for (const fs::path& drop : {data_folder / kDropName, shared_dir / kDropName})
+        if (fs::is_regular_file(drop, ec) &&
+            std::none_of(drops.begin(), drops.end(), [&](const fs::path& d) { return fs::equivalent(d, drop, ec); }))
+            drops.push_back(drop);
+    if (drops.size() == 2) {
+        const auto time = [&](const fs::path& p) { std::error_code e; return fs::last_write_time(p, e); };
+        const size_t older = time(drops[0]) > time(drops[1]) ? 1 : 0;
+        fs::path aside = drops[older];
+        aside += ".not-imported";
+        qilin::rt::rename_file(drops[older], aside, ec);
+        log("Miis: two databases were dropped in (" + qilin::utf8_path(drops[0]) + " and " + qilin::utf8_path(drops[1]) +
+            "): only the newer, " + qilin::utf8_path(drops[1 - older]) + ", is imported" +
+            (ec ? std::string(" (the other can't be renamed, ") + ec.message() + ")" : " (the other is now " + qilin::utf8_path(aside.filename()) + ")"));
+        ec.clear();
+        drops.erase(drops.begin() + static_cast<std::ptrdiff_t>(older));
+    }
+    for (const fs::path& drop : drops) {
         std::vector<uint8_t> d;
         std::string why, error;
         if (!read_all(drop, d)) {
@@ -774,6 +803,9 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
         }
         if (!write_all(target, shared)) log("Miis: " + qilin::utf8_path(target) + " couldn't be written");
     }
+    // (What the game reads, written or kept: own when the write above failed or was held back.)
+    std::vector<uint8_t> given;
+    g_given_hidden = hidden_part(read_all(target, given) ? std::span<const uint8_t>(given) : std::span<const uint8_t>(shared));
 }
 
 void game_wrote(const Log& log) {
@@ -793,15 +825,26 @@ void game_wrote(const Log& log) {
     // The games write only the hidden part (RFLiWriteCtrlToHiddenDB; the Miis they
     // write back are the ones they read at start). The shared Miis stay as they
     // are now, changed meanwhile or not (the settings menu, another game).
+    // Its hidden part only when the game changed it, and only over the one it was given: a game
+    // writing back the hidden Miis it read at start put them over any the shared database got
+    // meanwhile (another game's visitors, an import there), which were lost.
+    const std::vector<uint8_t> game_hidden = hidden_part(whole(game));
+    if (!g_given_hidden.empty() && game_hidden == g_given_hidden) return;
     std::vector<uint8_t> out = whole(game);
     if (read_valid(shared_file(g_shared_dir), shared)) {
         shared = whole(shared);
+        if (!g_given_hidden.empty() && hidden_part(shared) != g_given_hidden) {
+            log("Miis: the shared database's hidden Miis changed while the game ran (another game, or an import): kept, "
+                "and the ones this game met aren't shared");
+            return;
+        }
         std::copy(shared.begin(), shared.begin() + kHiddenAt, out.begin());
         seal(out);
     }
     if (out == shared) return;
     std::string error;
     if (!replace_shared(g_shared_dir, out, error)) log("Miis: the game's change couldn't be shared: " + error);
+    else g_given_hidden = game_hidden;
 }
 
 std::vector<uint8_t> load_shared(const fs::path& shared_dir) {
