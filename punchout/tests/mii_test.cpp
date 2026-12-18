@@ -441,6 +441,29 @@ int main() {
         }
 #endif
 
+        // The game's copy restored from its save history (an older set of Miis): shared, not put
+        // back under the shared ones (as Wii Fit QilinRecomp's f08a429).
+        {
+            std::vector<uint8_t> older = mii::empty_database();
+            mii::put_slot(older, 2, starters[1]);
+            mii::put_slot(older, 4, starters[2]);
+            mii::seal(older);
+            const auto before_restore = file(shared_db);
+            check(before_restore != older, "the restored Miis differ from the shared ones");
+            mii::write_all(in_play, older);
+            mii::restored_from_history();
+            mii::prepare(play / "nand", play, shared, log);
+            check(file(in_play) == older && file(shared_db) == older && mii::count_miis(file(shared_db)) == 2,
+                  "a restored database's Miis are shared, not replaced by the shared ones");
+            mii::prepare(sports / "nand", sports, shared, log);
+            check(file(in_sports) == older, "and the other game gets them");
+            mii::write_all(in_play, before_restore);  // (no restore this time: the shared ones are put back)
+            mii::prepare(play / "nand", play, shared, log);
+            check(file(in_play) == older, "a restore is shared once, at the start after it");
+            mii::write_all(shared_db, before_restore);  // (as it was, for what follows)
+            mii::write_all(in_play, before_restore);
+        }
+
         // No Miis left: the starters come back, the hidden part kept.
         std::vector<uint8_t> none = file(shared_db);
         mii::clear_slot(none, 7);

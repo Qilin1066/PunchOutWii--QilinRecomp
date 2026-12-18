@@ -152,9 +152,12 @@ int main() {
         ok = ok && punchout::request_save_restore(fixture, history[1].file, error);
         fs::rename(queued, fixture / "restore-save.applying.txt");
         std::ofstream(queued, std::ios::binary) << newer;
-        check(ok && punchout::apply_save_restore(fixture, error) && read(live) == "chosen last" &&
+        std::vector<fs::path> restored_files;
+        check(ok && punchout::apply_save_restore(fixture, error, &restored_files) && read(live) == "chosen last" &&
                   !punchout::save_restore_pending(fixture),
               "a newer selection beside a claimed restore is applied after it, not discarded");
+        check(restored_files.size() == 2 && fs::equivalent(restored_files[0], live) && fs::equivalent(restored_files[1], live),
+              "both restores at that start name the file they replaced");
     }
     {
         const auto fixture = folder / "failure-records";
@@ -193,7 +196,12 @@ int main() {
     fs::path occupied_file = save;
     occupied_file += ".stage1";
     std::ofstream(occupied_file, std::ios::binary) << "also there";
-    check(punchout::apply_save_restore(folder, error) && read(save) == selected_data, "restore applied before next boot");
+    std::vector<fs::path> restored_files{folder / "stale"};
+    check(punchout::apply_save_restore(folder, error, &restored_files) && read(save) == selected_data, "restore applied before next boot");
+    check(restored_files.size() == 1 && fs::equivalent(restored_files[0], save),
+          "the restore names the file it replaced (main.cpp: the Miis' restore is shared, not put back)");
+    check(punchout::apply_save_restore(folder, error, &restored_files) && restored_files.empty(),
+          "a start with no restore names none");
     check(!fs::exists(pending_request_path) && !fs::exists(folder / "restore-save.applying.txt"),
           "a completed restore clears the leftover copy of its own request");
     fs::path owned_stage = save;

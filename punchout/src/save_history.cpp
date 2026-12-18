@@ -487,7 +487,8 @@ bool active_restore(const fs::path& folder, RestorePreparation& preparation, std
     return read_restore_backup(folder, folder / "restore-save.applying.txt", backup, error, &preparation);
 }
 
-bool apply_request(const fs::path& folder, const fs::path& request, bool& restored, bool& retry, fs::path& stage, std::string& error) {
+bool apply_request(const fs::path& folder, const fs::path& request, bool& restored, bool& retry, fs::path& stage, std::string& error,
+                   std::vector<fs::path>* restored_files) {
     std::error_code ec;
     fs::path backup, relative, target;
     RestorePreparation preparation;
@@ -497,6 +498,7 @@ bool apply_request(const fs::path& folder, const fs::path& request, bool& restor
 
     const auto finish_request = [&] {
         restored = true;
+        if (restored_files) restored_files->push_back(target);
         // Where the claim's exclusive rename falls back to link() and unlink() (save_history's
         // rename_save_exclusively), a crash between the two leaves this same request under its
         // queued name too: remove that copy before discarding the in-progress proof, or the next
@@ -686,7 +688,8 @@ bool cancel_save_restore(const fs::path& folder, std::string& error) {
     return true;
 }
 
-bool apply_save_restore(const fs::path& folder, std::string& error) {
+bool apply_save_restore(const fs::path& folder, std::string& error, std::vector<fs::path>* restored_files) {
+    if (restored_files) restored_files->clear();
     RestorePreparation preparation;
     std::string inspection;
     std::error_code request_error;
@@ -703,7 +706,7 @@ bool apply_save_restore(const fs::path& folder, std::string& error) {
         bool restored = false, retry = false;
         if (!claim_restore(folder, request, error)) return false;
         if (request.empty()) break;
-        if (!apply_request(folder, request, restored, retry, stage, error)) {
+        if (!apply_request(folder, request, restored, retry, stage, error, restored_files)) {
             if (!restored && !retry) {
                 const auto saved = quarantine_request(request);
                 if (!saved.empty()) {

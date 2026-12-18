@@ -11,6 +11,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -674,9 +675,19 @@ unsigned import_drops(const fs::path& data_folder, const fs::path& shared_dir, c
     return import_drops_locked(data_folder, shared_dir, log);
 }
 
+namespace {
+bool g_restored = false;  // restored_from_history, for the next prepare
+}  // namespace
+
+void restored_from_history() {
+    std::lock_guard hold(g_lock);
+    g_restored = true;
+}
+
 void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& shared_dir, const Log& log) {
     std::lock_guard hold(g_lock);
     g_nand = nand, g_shared_dir = shared_dir;
+    const bool restored = std::exchange(g_restored, false);
     const SharedWriteLock lock(shared_dir);
     if (!lock) {
         log("Miis: the shared database could not be locked; this game's copy is unchanged");
@@ -686,6 +697,20 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     fs::create_directories(target.parent_path(), ec);
+
+    // 0. The game's copy restored from its save history (Game, Previous saves): its Miis become the
+    // shared ones. Step 4 put the shared ones back over it (filing the restored copy in the history
+    // again), so a restore of the Miis never took.
+    if (restored) {
+        std::vector<uint8_t> own;
+        std::string error;
+        if (!read_valid(target, own))
+            log("Miis: the restored database isn't whole: the shared Miis are kept");
+        else if (!replace_shared(shared_dir, whole(own), error))
+            log("Miis: the restored Miis couldn't be shared (" + error + ")");
+        else
+            log("Miis: the restored database's " + std::to_string(count_miis(own)) + " Miis are now shared with the other games");
+    }
 
     // 1. A database the player dropped in.
     import_drops_locked(data_folder, shared_dir, log);

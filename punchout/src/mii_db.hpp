@@ -161,6 +161,10 @@ std::filesystem::path shared_file(const std::filesystem::path& shared_dir);  // 
 //  4. the shared database is copied into the game's flash.
 void prepare(const std::filesystem::path& nand, const std::filesystem::path& data_folder,
              const std::filesystem::path& shared_dir, const Log& log);
+// The game's flash copy of the database was restored from the save history (save_history.hpp)
+// before this start: the next prepare shares its Miis first (the shared ones before kept in the
+// shared save history) instead of putting the shared ones back over the restore.
+void restored_from_history();
 // The game closed the flash's database after writing it: its hidden part goes
 // to the shared one, whose Miis stay as they are now (the game writes back the
 // Miis it read at start; the settings menu may have changed them meanwhile).

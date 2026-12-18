@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- **Restoring the Miis (`RFL_DB.dat`) from Previous saves takes**: at the next start the shared Miis were put back over the restored ones (and the restored copy filed in the history again). Now the restored Miis become the shared ones, for the other games too; the ones before are kept in the history.
 - A save restore that can't be carried out (the save locked by a sync or antivirus program, a read-only folder) no longer stops the game at every start: it is said on screen and the game starts with the current save, so the menu that cancels or repeats the restore can be reached.
 - Ticking Widescreen in the settings menu no longer widens the fights and squeezes the HUD at once: the picture keeps the shape the game started with until the next start, when the game reads the setting.
 - Previous saves can be restored when the settings can't be saved this run (an unreadable `punchout.ini`, a read-only folder): before, the restore was refused with "Settings could not be saved".

@@ -44,6 +44,7 @@
 #include "gpu.hpp"
 #include "input.hpp"
 #include "menu.hpp"
+#include "mii_db.hpp"
 #include "os.hpp"
 #include "priority.hpp"
 #include "profile.hpp"
@@ -695,7 +696,18 @@ int main(int argc, char** argv) {
     // game stopped, and a request kept for a retry stopped it at every start, with the menu that
     // can cancel it out of reach.
     std::string restore_error, restore_notice;
-    if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error)) {
+    std::vector<std::filesystem::path> restored_files;
+    const bool restore_ok = punchout::apply_save_restore(qilin::host::user_folder(), restore_error, &restored_files);
+    // The Miis restored (even if a later request then failed): shared from now (nand_init's
+    // mii::prepare), not put back under the shared ones.
+    for (const auto& restored : restored_files) {
+        std::error_code same_error;
+        if (std::filesystem::equivalent(restored, qilin::host::user_folder() / "nand" / punchout::mii::kDatabasePath, same_error)) {
+            punchout::mii::restored_from_history();
+            break;
+        }
+    }
+    if (!restore_ok) {
         rt::log("save recovery: %s; the game starts with the save as it is", restore_error.c_str());
         restore_notice = "The save you chose couldn't be restored: " + restore_error +
                          ". The game starts with the current save; choose the copy again in Game, Previous saves "
