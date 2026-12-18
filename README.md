@@ -46,7 +46,7 @@ The European release is the one this port is made from and played on. Any other 
 - **Controllers:** any gamepad, or the keyboard and mouse, in place of a sideways Wii Remote, every button rebound by pressing, with rumble and the Wii Remote speaker's sounds through the PC.
 - **Two players:** Head-to-Head with a second controller.
 - **Save protection:** up to five earlier copies of each changed save, restored from the menu.
-- **Settings menu:** in the game (F1 or Esc), pausing it, for every option above.
+- **Settings menu:** in the game (F1 or Esc), pausing it, for the options above (24-bit colour, and aspect ratios other than the menu's, such as 24:10, are set in `punchout.ini`).
 - **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, iPad or iPhone through the Mac download, and experimental Android (ARM64): an app that builds the game on the phone, or (the older way) a personal app built on your PC.
 
 In F1, tick **Original** to compare the original picture with your current display settings. Untick it to restore your settings.
@@ -113,7 +113,7 @@ Both run `tools/build-punchout.ps1`, which finds Visual Studio's CMake and Git i
 ./punchout.sh build                       # builds without starting
 ```
 
-It checks for CMake, GCC 14+ or Clang 19+ and (on Debian, Ubuntu and Raspberry Pi OS) the packages SDL3 needs, and says what is missing. It builds for the machine's own CPU, one compile per 1.5 GB of memory.
+It checks that CMake and a C++ compiler are installed (preferring g++-14 or clang++-19 and newer; CMake stops with a message if the compiler is older than GCC 14 or Clang 19) and (on Debian, Ubuntu and Raspberry Pi OS) the packages SDL3 needs, and says what is missing. It builds for the machine's own CPU, one compile per 1.5 GB of memory.
 
 **Raspberry Pi 4** (4 GB or more, 64-bit Raspberry Pi OS based on Debian 13 "Trixie"):
 
@@ -161,13 +161,13 @@ The game's notices (the first save's, say) take only A, with the pointer on OK: 
 
 ### Settings
 
-F1 or Esc (on a controller, Back and Start together) opens the settings menu over the paused game; closing it saves. Close and Quit are at the top of every page.
+F1 or Esc (on a controller, Back and Start together) opens the settings menu over the paused game; closing it saves. **Close (Esc or Start)** and **Quit the game** (which asks first) are at the top of every page; with the menu open, Start alone closes it.
 
 - **Controls:** each Wii Remote button's inputs (press *Add*, then the key, button or click); remembered controller assignments per player; stick and trigger thresholds, pointer dead zone, rumble strength, volume and background muting, the sound device (from the next start); the Wii Remote speaker's sounds; a second player for Head-to-Head (a second controller, or the first controller with player one on the keyboard).
-- **Display:** full screen (also F11 or Alt+Enter) and which display; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; internal resolution (auto or 1-8x), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x); the graphics device; texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report. 24-bit colour is enabled by default.
-- **Game:** the Wii settings the game reads: language (English, German, French, Spanish, Italian), widescreen or 4:3, mono or stereo. Previous saves lists up to five earlier copies of each changed save file; *Restore and restart* backs up the current version first ([recovery and controller details](docs/reliability-and-recovery.md)).
+- **Display:** full screen (also F11 or Alt+Enter) and which display; aspect ratio (the console's, auto, 16:10, 16:9, 21:9, 32:9), where the HUD goes and how far it is moved in; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; frame rate (60, the display's refresh, or unlimited), low latency, full screen at a multiple of 60 Hz or variable refresh; internal resolution (auto or 1-8x, from the next start), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x), AMD FSR 3 with frame generation, texture LOD bias; the graphics device (from the next start); texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report. 24-bit colour is on by default; for the console's 18-bit colour and dither, set `true_color = false` in `punchout.ini` (or tick **Original**).
+- **Game:** the Wii settings the game reads, from the next start: language (English, German, French, Spanish, Italian), widescreen or 4:3, mono or stereo. Previous saves lists up to five earlier copies of each changed save file; *Restore and restart* backs up the current version first ([recovery and controller details](docs/reliability-and-recovery.md)).
 
-The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`), or in `PUNCHOUT_SAVE_DIR`, or else `QILIN_SAVE_DIR` (the launcher's). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.
+The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`; Linux: `~/.local/share/qilin/punchout`, or `$XDG_DATA_HOME/qilin/punchout`; macOS: `~/Library/Application Support/qilin/punchout`), or in `PUNCHOUT_SAVE_DIR`, or else `QILIN_SAVE_DIR` (the launcher's). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.
 
 **Miis.** A console's Miis live in its own Mii database, which a game never makes, so the game starts with 8 starter Miis (the Mii screens said "There are no Mii characters available" before). They are kept in `qilin/miis`, shared with the Wii Sports ports' Miis; with `PUNCHOUT_SAVE_DIR` or `QILIN_SAVE_DIR`, in `miis` in that folder. A console's `RFL_DB.dat` dropped into the data folder is imported.
 

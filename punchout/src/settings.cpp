@@ -722,7 +722,7 @@ std::string settings_text(const Settings& s) {
         "# The Wii Remote held sideways, buttons only. Each of its buttons takes a list of inputs, separated by\n"
         "# commas; an empty list leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"
-        "#                 LB RB LT RT L3 R3 (the left stick counts as Up/Down/Left/Right past half way). A B X Y\n"
+        "#                 LB RB LT RT L3 R3 (the left stick counts as Up/Down/Left/Right past stick_threshold). A B X Y\n"
         "#                 are the buttons printed with those letters (a Switch pad's A is its right one); a pad\n"
         "#                 without them (PlayStation) has them where an Xbox pad does: A bottom, B right\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
