@@ -64,6 +64,7 @@
 #include "qilin/host/display.hpp"
 #include "qilin/host/pacing.hpp"
 #include "qilin/host/refresh_rate.hpp"
+#include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_timer.h>
@@ -780,7 +781,18 @@ int main(int argc, char** argv) {
         renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
         saving = renderer.get();
-        punchout::g_before_exit = [] { saving->save_now(); };
+        // The game leaving (its menu, a reset) ends the program without SDL running again: a pad
+        // rumbling then was never told to stop, and some (XInput, HIDAPI) kept buzzing. Stopped
+        // first, through SDL's own lock (this runs on a game thread).
+        punchout::g_before_exit = [] {
+            int n = 0;
+            if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
+                for (int i = 0; i < n; ++i)
+                    if (SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i])) SDL_RumbleGamepad(pad, 0, 0, 0);
+                SDL_free(ids);
+            }
+            saving->save_now();
+        };
         punchout::gx::set_rendering(true);
         rt::log("drawing with %s, the EFB at %ux%s%s", display->device_name().c_str(), scale,
                 display->gpu().dynamic_blend ? "; blend state set per draw (no pipeline to build for a new one)" : "",

@@ -475,6 +475,9 @@ void OSCancelThread(Cpu& c) {
     // One that has ended: nothing, as the OS's switch on the state does (it would wake the
     // thread's join queue a second time).
     if (t->state == kMoribund || t->state == 0) return;
+    // (The main thread runs outside host_main, where ThreadExit is caught: said, as OSExitThread
+    // says it, rather than ending the program on an exception nothing catches.)
+    if (t == g_current && t->guest == g_default_thread) rt::fatal(&c, "the main thread cancelled itself (OSCancelThread)");
     if (t == g_current) throw ThreadExit{rt::peek32(t->guest + kVal)};  // the OS's leaves the value alone
     if (t->state == kReady) unready(t);
     if (t->waiting_on) {

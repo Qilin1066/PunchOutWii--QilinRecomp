@@ -448,7 +448,9 @@ uint64_t time_base() {
         replay_due(now);
         return now;
     }
-    return g_epoch + static_cast<uint64_t>(g_clock.read(host_ns)) * 243u / 4000u;  // 60.75 MHz
+    // 60.75 MHz, without the product overflowing 64 bits (ns * 243 did after 878 days)
+    const auto ns = static_cast<uint64_t>(g_clock.read(host_ns));
+    return g_epoch + ns / 4000u * 243u + ns % 4000u * 243u / 4000u;
 }
 
 namespace {

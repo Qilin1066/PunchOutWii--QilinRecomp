@@ -302,12 +302,12 @@ void WPADSetSpeakerVolume(Cpu& c) {
 }
 void WPADCanSendStreamData(Cpu& c) { c.r[3] = here(c.r[3]); }
 void WPADSendStreamData(Cpu& c) {  // (chan, data, length): 20 bytes of 4-bit ADPCM, 40 samples at 6 kHz
-    const uint32_t ch = c.r[3], n = c.r[5];
+    const uint32_t ch = c.r[3], n = c.r[5] & 0xFFFF;  // (the length is a u16: the register's upper half isn't it)
     if (!here(ch)) {
         c.r[3] = kErrNoController;
         return;
     }
-    if (n > 64) rt::fatal(&c, "WPADSendStreamData(%u, %08X, %u): more than a report holds", ch, c.r[4], n);
+    if (n > 64) rt::fatal(&c, "WPADSendStreamData(%u, %08X, %u): more than 64 bytes (a speaker report holds 20)", ch, c.r[4], n);
     if (g_speaker[ch]) g_speakers[ch].send(rt::guest_ptr(c.r[4]), n);
     c.r[3] = kErrNone;
 }
