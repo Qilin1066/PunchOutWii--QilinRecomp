@@ -68,6 +68,9 @@ public:
     // matrices with this one's), else given back to the recorder.
     void finished(std::unique_ptr<gx::Frame> frame);
     unsigned max_msaa() const;  // the device's most (1: none)
+    // Whether FSR 3 holds its GPU memory: made and in use, or turned off under five seconds ago
+    // (then given back; made again when it's turned on).
+    bool fsr3_holding() const;
     // Write the pipeline cache and the keys met since the last save, now (the
     // program is about to end without its destructors).
     void save_now();
