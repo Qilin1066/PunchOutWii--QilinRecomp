@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Tests: `qilin_padtest` runs on SDL's offscreen video driver by default, so a plain `ctest` on a desktop shows no window and takes no focus (skipped, exit 77, where Vulkan has no `VK_EXT_headless_surface`, as with most Windows drivers); a real window only with `QILIN_WINDOW_TESTS=1` or `QILIN_REQUIRE_GRAPHICS`, which CI's Test steps set.
+- Launcher: choosing or dropping the disc's `sys` folder or its `sys/main.dol` is taken for the disc's folder (`input_inside` in `kit/game.txt`); it was refused with "That's a file, not a folder".
 - Miis: a game's save of the Miis no longer drops Miis another game (or an import) added to the shared database while this one ran; two Mii databases dropped in at once no longer have the second silently replace the first (the newer is imported, the older kept as `.not-imported` and said).
 - Saves: renaming a file onto one that exists replaces it, as on a Wii (it failed, and the game's save could be left half done), the replaced save kept in Previous saves; a save held open by a sync or backup program no longer stops the game's safe write on Windows; names longer than a Wii's 12 characters are refused as on a Wii.
 - Choosing a save in Previous saves while the game saves no longer risks restoring a copy the save has just pruned.
