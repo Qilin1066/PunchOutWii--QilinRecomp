@@ -32,6 +32,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Texture packs: a replacement counts against the texture cache's memory limit at its own size, not the original's, and replacements are kept to 8192 pixels a side (larger ones are halved), so a 16384-pixel PNG no longer takes gigabytes and ends the game when memory runs out.
 - `PUNCHOUT_SCALE` that isn't 1 to 8 is said in the log and left out (0 means the settings' own, auto included), and the log says when it overrides the settings; scripted presses (`PUNCHOUT_INPUT`) take LB, RB, LT, RT, L3, R3 and Click and name a mistake.
 - Remembered controller records cut short by a closed program are tidied away once an hour old; the log says why FSR 3 couldn't start in words ("vkCreateSampler failed", not "this device has vkCreateSampler"); the advice for a disc image given as the game's folder says the launcher reads `.rvz` and `.wia` itself.
+- After the settings menu closes or the window comes back, a right stick resting slightly off centre no longer keeps every input of both players blocked; the menu says which display settings its Look at the picture can show (the rest show when the game resumes).
 - The README gives the Mac download's real minimum, macOS 14.5; the runtime notes say every connected controller works; the recovery notes name the "Reset automatic player order" button as the menu does.
 
 ## [0.26.0] - 2026-12-17
