@@ -340,7 +340,13 @@ std::vector<PlanRange> load_plan(const std::string& path) {
         }
         if (col.size() != 4 || (col[2] != "lift" && col[2] != "replace" && col[2] != "drop"))
             throw Failure{std::format("{}:{}: expected start, end, lift|replace|drop, library", path, n)};
-        PlanRange r{parse_u32("0x" + col[0]), parse_u32("0x" + col[1]), col[2], col[3]};
+        PlanRange r{0, 0, col[2], col[3]};
+        try {  // (a bad number said with the plan's file and line, as every other mistake in it)
+            r.start = parse_u32("0x" + col[0]);
+            r.end = parse_u32("0x" + col[1]);
+        } catch (const Failure& f) {
+            throw Failure{std::format("{}:{}: {}", path, n, f.message)};
+        }
         if (r.end <= r.start) throw Failure{std::format("{}:{}: empty range", path, n)};
         for (const PlanRange& o : out) {  // disjoint, or one inside the other
             if (r.start == o.start && r.end == o.end && (r.plan != o.plan || r.library != o.library))
@@ -431,7 +437,9 @@ Disc disc_of(const Args& a, const Dol& dol) {
             d.revision = static_cast<unsigned char>(disc[7]);
     }
     if (a.game) {
-        if (a.game->size() != 6) throw Failure{std::format("--game {}: a disc's game ID, as R7PE01", *a.game)};
+        // (It goes into the generated build_record.cpp and the plan's file name: the same letters a disc header's ID may have.)
+        if (a.game->size() != 6 || !std::ranges::all_of(*a.game, [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'); }))
+            throw Failure{std::format("--game {}: a disc's game ID, as R7PE01", *a.game)};
         if (d.id.empty()) d.id = *a.game;
         else if (family(d.id) != family(*a.game))
             throw Failure{std::format("{} is the disc header of {}, not of {} (--game)", utf8_path(sys / "boot.bin"), d.id, *a.game)};
@@ -766,9 +774,25 @@ int cmd_extract(int argc, char** argv) {
 int main(int argc, char** argv) {
     // Windows: the arguments in UTF-8 from the UTF-16 command line, not the
     // ANSI code page (a folder named in Japanese, or one with accents on a Japanese system).
-    const qilin::CommandLine command_line(argc, argv);
-    argc = command_line.count();
-    argv = command_line.values();
+    // A name Windows can't give in UTF-8 (an unpaired surrogate) is said in the commands' own
+    // way, identify's JSON and exit 2, rather than ending the program unexplained.
+    std::optional<qilin::CommandLine> command_line;
+    try {
+        command_line.emplace(argc, argv);
+    } catch (const std::exception& e) {
+        const std::string why = std::format("The command line can't be read ({}): rename the file or folder, whose name has "
+                                            "characters Windows can't pass on, and try again.", e.what());
+        if (argc >= 2 && std::string_view(argv[1]) == "identify") {
+            Identity id;
+            id.message = why;
+            std::print("{}", to_json(id));
+        } else {
+            std::println(stderr, "qilin: {}", why);
+        }
+        return 2;
+    }
+    argc = command_line->count();
+    argv = command_line->values();
     if (argc >= 2 && std::string_view(argv[1]) == "identify") return cmd_identify(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "extract") return cmd_extract(argc, argv);
     if (argc == 2 && std::string_view(argv[1]) == "--version") {

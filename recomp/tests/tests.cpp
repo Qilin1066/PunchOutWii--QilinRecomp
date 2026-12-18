@@ -2292,6 +2292,14 @@ void test_extract() {
     // An empty folder is fine.
     fs::create_directories(root / "empty");
     CHECK(extract_image(root / "game.rvz", root / "empty").code == 0 && fs::is_regular_file(root / "empty" / "sys" / "main.dol"));
+    // A folder named with a trailing separator (tab completion, a folder picker) is that folder:
+    // its working copy went inside it, and the finished extraction couldn't be moved into place.
+    {
+        const Extracted slash = extract_image(root / "game.rvz", root / "slash" / "");
+        CHECK(slash.code == 0 && fs::is_regular_file(root / "slash" / "sys" / "main.dol"));
+        CHECK(!fs::exists(root / "slash" / "..partial") && !fs::exists(root / ".slash.partial"));
+        if (slash.code != 0) std::println(stderr, "extract to slash/: {}", slash.message);
+    }
     // Encrypted Wii images: exit 4, Dolphin's disc tool unpacks them.
     std::vector<uint8_t> wbfs(0x400, 0);
     std::memcpy(wbfs.data(), "WBFS", 4);
