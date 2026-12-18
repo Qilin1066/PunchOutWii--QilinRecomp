@@ -454,13 +454,17 @@ uint64_t time_base() {
 }
 
 namespace {
+void wake_clock();
 void ask_pause(bool& reason, bool on) {
+    bool asked;
     {
         std::lock_guard l(g_pause_lock);
         reason = on;
-        g_pause_asked.store(g_menu_pause || g_background_pause, std::memory_order_relaxed);
+        asked = g_menu_pause || g_background_pause;
+        g_pause_asked.store(asked, std::memory_order_relaxed);
     }
     g_pause_cv.notify_all();
+    if (!asked) wake_clock();  // (the poll clock idles while the game is parked: back at once)
 }
 }  // namespace
 
@@ -621,7 +625,7 @@ uint64_t idle_time_ns() { return g_idle_ns.load(std::memory_order_relaxed); }
 // deadline wherever it works it out; the clock waits for it, woken early if a
 // sooner one is published.
 namespace {
-std::atomic<uint64_t> g_poll_points{0}, g_clock_sets{0};
+std::atomic<uint64_t> g_poll_points{0}, g_clock_sets{0}, g_clock_turns{0};
 std::atomic<uint64_t> g_due_at{UINT64_MAX};  // the next deadline, as the guest's thread last published it
 std::atomic<uint64_t> g_published_at{0};     // when (time base)
 std::atomic<uint64_t> g_clock_until{0};      // what the clock waits for
@@ -746,6 +750,7 @@ void poll_loop(Cpu& c) {
 
 uint64_t poll_point_count() { return g_poll_points.load(std::memory_order_relaxed); }
 uint64_t poll_clock_count() { return g_clock_sets.load(std::memory_order_relaxed); }
+uint64_t poll_clock_turns() { return g_clock_turns.load(std::memory_order_relaxed); }
 
 void poll_point(Cpu& c) {
     rt::g_poll_due.store(false, std::memory_order_relaxed);
@@ -792,6 +797,20 @@ void clock_main() {
         g_clock_sets.fetch_add(1, std::memory_order_relaxed);
     };
     for (uint64_t flagged_stale = UINT64_MAX;;) {
+        g_clock_turns.fetch_add(1, std::memory_order_relaxed);
+        // The game parked (the menu open, the app in the background): its time stands still, so
+        // a deadline already due stayed due and this woke every 4 ms, 250 times a second, for
+        // nothing the whole pause. It waits for the pause to end instead (ask_pause wakes it).
+        if (g_pause_asked.load(std::memory_order_relaxed) && game_parked()) {
+#if defined(_WIN32)
+            if (const HANDLE event = clock_event()) WaitForSingleObject(event, 250);
+#else
+            std::unique_lock l(g_clock_lock);
+            g_clock_cv.wait_for(l, std::chrono::milliseconds(250), [] { return g_clock_woken; });
+            g_clock_woken = false;
+#endif
+            continue;
+        }
         const uint64_t now = time_base(), due = g_due_at.load(std::memory_order_relaxed);
         const uint64_t published = g_published_at.load(std::memory_order_relaxed);
         uint64_t until;

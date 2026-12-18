@@ -128,6 +128,7 @@ void poll_point(qilin::rt::Cpu& c);
 void note_deadline(uint64_t t);
 uint64_t poll_point_count();  // how many times it has run (the report's)
 uint64_t poll_clock_count();  // how many times the clock has set the flag
+uint64_t poll_clock_turns();  // how many times its thread has woken (the threads test's)
 void start_poll_clock();
 bool interrupts_enabled();
 uint32_t interrupt_mask();  // the OS's: bit 31-n set masks interrupt n
