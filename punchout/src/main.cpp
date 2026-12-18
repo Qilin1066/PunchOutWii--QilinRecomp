@@ -1129,9 +1129,11 @@ int main(int argc, char** argv) {
             const bool input_focused = !display || !display->sdl_window() || display->focused();
             if (!input_focused) wait_control_release = true;
             const bool block_controls = wait_control_release;
-            const auto moved = [](float x, float y) { return x * x + y * y > 0.10f * 0.10f; };
+            // Released when no button is held: a right stick resting past 10% (a worn stick, with the
+            // pointer dead zone at 0%) kept every input of both players blocked after the menu closed
+            // or the window came back, with nothing to say why. (The pointer isn't a press.)
             if (block_controls) {
-                if (input_focused && !(controls | controls2) && !moved(sx, sy) && !moved(sx2, sy2))
+                if (input_focused && !(controls | controls2))
                     wait_control_release = false;
                 sx = sy = sx2 = sy2 = 0;
                 controls = controls2 = 0;

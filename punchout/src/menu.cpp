@@ -986,6 +986,9 @@ void Menu::display_page() {
     if (ImGui::Button("Look at the picture")) peek_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("(any key or button comes back)");
+    // (The paused frame is shown again as it was drawn: what changes how it is drawn can't show yet.)
+    ImGui::TextWrapped("It shows the picture's size, look, SMAA and FSR 1; the shape, HUD, MSAA, anisotropic filtering, "
+                        "LOD bias and FSR 3 show when the game resumes.");
 
     ImGui::SeparatorText("Enhancements");
     int scale = int(s_.scale);
