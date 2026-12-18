@@ -499,6 +499,15 @@ int main() {
               "a failed atomic replacement reports failure and leaves the destination alone");
         std::vector<uint8_t> readback = bytes;
         check(!mii::read_all(folder / "missing", readback) && readback == bytes, "a failed read leaves the previous buffer alone");
+        {
+            const fs::path huge = folder / "huge.dat";
+            {
+                std::ofstream out(huge, std::ios::binary);
+                const std::vector<char> block(1 << 20, 'x');
+                for (int i = 0; i < 5; ++i) out.write(block.data(), std::streamsize(block.size()));
+            }
+            check(!mii::read_all(huge, readback) && readback == bytes, "a file far larger than any Mii database isn't read whole");
+        }
 
         const fs::path shared = folder / "legacy-miis", data = folder / "legacy-game", nand = data / "nand";
         const mii::Log log = [](const std::string&) {};

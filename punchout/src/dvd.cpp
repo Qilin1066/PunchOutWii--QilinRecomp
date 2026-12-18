@@ -73,6 +73,8 @@ bool fst_host_name(std::string_view name) {
 
 constexpr uintmax_t kMaxFstSize = (24ull + 64ull) << 20;  // Wii MEM1 and MEM2 combined.
 
+bool file_missing(const std::filesystem::path& path);
+
 void load_fst() {
     if (!g_fst.empty()) return;
     const auto path = game_folder() / "sys" / "fst.bin";
@@ -94,7 +96,11 @@ void load_fst() {
         std::fclose(f);
         if (!complete) rt::fatal(nullptr, "cannot finish reading the disc's file table %s", qilin::utf8_path(path).c_str());
     }
-    if (d.size() < 12) rt::fatal(nullptr, "cannot read the disc's file table %s", qilin::utf8_path(path).c_str());
+    if (d.empty() && file_missing(path))
+        rt::fatal(nullptr, "the disc's file table %s isn't there: the game's folder needs sys and files from the whole "
+                           "extracted disc", qilin::utf8_path(path).c_str());
+    if (d.size() < 12) rt::fatal(nullptr, "cannot read the disc's file table %s (%s): extract the whole disc again",
+                                 qilin::utf8_path(path).c_str(), d.empty() ? "it can't be opened, or is empty" : "it is cut short");
     if (d[0] != 1 || be32(d, 4) != 0) rt::fatal(nullptr, "%s has an invalid root directory", qilin::utf8_path(path).c_str());
     const uint32_t count = be32(d, 8);
     const size_t strings = size_t{count} * 12;
@@ -263,6 +269,14 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
         }
         rt::fatal(&c, "the game reads %s, which isn't there: extract the whole disc (files/ next to sys/)",
                   qilin::utf8_path(host).c_str());
+    }
+    // A file shorter than the disc's file table says (a copy or extraction cut short, a file
+    // replaced): no retry will help. It was waited on for 6 seconds, then blamed on the drive.
+    if (std::error_code size_ec; !ok) {
+        const uintmax_t have = std::filesystem::file_size(host, size_ec);
+        if (!size_ec && have < e.size)
+            rt::fatal(&c, "%s is %llu bytes, but the disc's file table says %u: the file is incomplete or was replaced; "
+                          "extract the whole disc again", qilin::utf8_path(host).c_str(), static_cast<unsigned long long>(have), e.size);
     }
     // A read that fails from a file that is there is tried again for a few seconds: a folder on a
     // network or USB drive can stop answering for a moment (a drive spinning up, a network hiccup).

@@ -733,10 +733,18 @@ void start(uint32_t crc) {
     rt::log("dsp: AX as in %s", g_version->what);
     std::ifstream f(qilin::host::user_folder() / "dsp_coef.bin", std::ios::binary);
     char raw[0x1000];
-    if (f && f.read(raw, sizeof raw) && f.gcount() == sizeof raw) {
+    // Exactly the coefficient ROM's 4096 bytes: a larger file (dsp_rom.bin renamed, say) was taken
+    // whole and its first 4 KB played as filter taps, noise on every polyphase voice; a smaller one
+    // was reported as no file at all.
+    const bool whole = f && f.read(raw, sizeof raw) && f.gcount() == sizeof raw;
+    const bool exact = whole && f.peek() == std::char_traits<char>::eof();
+    if (exact) {
         for (size_t i = 0; i < g_coefs.size(); ++i) g_coefs[i] = s16((uint8_t(raw[2 * i]) << 8) | uint8_t(raw[2 * i + 1]));
         g_have_coefs = true;
         rt::log("dsp: polyphase resampling with dsp_coef.bin");
+    } else if (f.is_open()) {
+        rt::log("dsp: dsp_coef.bin in the user folder isn't the DSP's 4096-byte coefficient ROM (it is %s): "
+                "polyphase voices are resampled linearly", whole ? "larger" : "smaller");
     } else {
         rt::log("dsp: no dsp_coef.bin in the user folder: polyphase voices are resampled linearly");
     }
