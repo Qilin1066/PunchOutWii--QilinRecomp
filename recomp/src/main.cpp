@@ -344,8 +344,8 @@ std::vector<PlanRange> load_plan(const std::string& path) {
         try {  // (a bad number said with the plan's file and line, as every other mistake in it)
             r.start = parse_u32("0x" + col[0]);
             r.end = parse_u32("0x" + col[1]);
-        } catch (const Failure& f) {
-            throw Failure{std::format("{}:{}: {}", path, n, f.message)};
+        } catch (const Failure& error) {
+            throw Failure{std::format("{}:{}: {}", path, n, error.message)};
         }
         if (r.end <= r.start) throw Failure{std::format("{}:{}: empty range", path, n)};
         for (const PlanRange& o : out) {  // disjoint, or one inside the other
