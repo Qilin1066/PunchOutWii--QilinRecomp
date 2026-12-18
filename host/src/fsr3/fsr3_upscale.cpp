@@ -401,7 +401,8 @@ bool make_image(Image& r, const ResDesc& d, uint32_t w, uint32_t h) {
     alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     res = vkAllocateMemory(g.dev.device, &alloc, nullptr, &r.memory);
     if (res != VK_SUCCESS) return say("vkAllocateMemory", res), false;
-    vkBindImageMemory(g.dev.device, r.image, r.memory, 0);
+    res = vkBindImageMemory(g.dev.device, r.image, r.memory, 0);
+    if (res != VK_SUCCESS) return say("vkBindImageMemory", res), false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = r.image;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -454,9 +455,13 @@ VkSampler make_sampler(VkFilter filter) {
 
 // The samplers, the host buffer (constants and the Lanczos table), made once.
 bool make_shared() {
-    if (g.host) return true;
-    g.point = make_sampler(VK_FILTER_NEAREST);
-    g.linear = make_sampler(VK_FILTER_LINEAR);
+    // Done once it is mapped. A try that failed part way is undone first: it left g.host set
+    // without host_data, which the next try took for done (and wrote through a null pointer).
+    if (g.host_data) return true;
+    if (g.host_memory) vkFreeMemory(g.dev.device, g.host_memory, nullptr), g.host_memory = VK_NULL_HANDLE;
+    if (g.host) vkDestroyBuffer(g.dev.device, g.host, nullptr), g.host = VK_NULL_HANDLE;
+    if (!g.point) g.point = make_sampler(VK_FILTER_NEAREST);
+    if (!g.linear) g.linear = make_sampler(VK_FILTER_LINEAR);
     if (!g.point || !g.linear) return false;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = kLutOffset + kLutWidth * sizeof(int16_t);
@@ -470,7 +475,8 @@ bool make_shared() {
     alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     r = vkAllocateMemory(g.dev.device, &alloc, nullptr, &g.host_memory);
     if (r != VK_SUCCESS) return say("vkAllocateMemory", r), false;
-    vkBindBufferMemory(g.dev.device, g.host, g.host_memory, 0);
+    r = vkBindBufferMemory(g.dev.device, g.host, g.host_memory, 0);
+    if (r != VK_SUCCESS) return say("vkBindBufferMemory", r), false;
     void* p = nullptr;
     r = vkMapMemory(g.dev.device, g.host_memory, 0, VK_WHOLE_SIZE, 0, &p);
     if (r != VK_SUCCESS) return say("vkMapMemory", r), false;
