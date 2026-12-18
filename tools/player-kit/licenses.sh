@@ -3,7 +3,7 @@
 # MoltenVK's): project_licenses <LICENSES folder>, with $root (the source),
 # $build (the build folder) and $PACKAGE set; crlf=1 gives the project's own
 # texts Windows line ends.
-#   <PACKAGE>/LICENSE.txt      this project (GPL-3.0)
+#   <PACKAGE>/LICENSE.txt      this project (all rights reserved: no licence granted)
 #   rhf-decomp/                third_party/rhf (CC0 1.0): its symbols named the
 #                              libraries in kit/plan.tsv's ranges
 #   SDL3/, Dear ImGui/, Vulkan-Headers/, volk/
@@ -18,7 +18,7 @@ project_licenses() {
     to_text() { if [ "${crlf:-0}" = 1 ]; then sed 's/$/\r/' "$1"; else cat "$1"; fi; }
     mkdir -p "$lic/$PACKAGE" "$lic/rhf-decomp" "$lic/SDL3" "$lic/Dear ImGui" "$lic/Vulkan-Headers" "$lic/volk" "$lic/libchdr" \
              "$lic/SMAA" "$lic/FidelityFX-FSR" "$lic/FidelityFX-FSR3"
-    to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # GPL-3.0
+    to_text "$root/LICENSE" > "$lic/$PACKAGE/LICENSE.txt"  # (all rights reserved)
     to_text "$root/third_party/rhf/LICENSE" > "$lic/rhf-decomp/LICENSE.txt"  # CC0 1.0
     {
         echo "kit/plan.tsv (and kit/plans/, each build's), the plan of which parts of main.dol are recompiled and which"

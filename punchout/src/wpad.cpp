@@ -186,7 +186,12 @@ void WPADProbe(Cpu& c) {  // (chan, u32* type) -> error
     if (c.r[4]) rt::poke32(c.r[4], on ? kDevCore : kDevNotFound);
     c.r[3] = on ? kErrNone : kErrNoController;
 }
-void WPADDisconnect(Cpu& c) { c.r[3] = here(c.r[3]) ? kErrNone : kErrNoController; }  // (the player's controller stays: so does the remote)
+void WPADDisconnect(Cpu& c) {  // (the player's controller stays: so does the remote)
+    // A disconnected remote's motor stops (the game does this before leaving for the Wii Menu):
+    // a rumble on at that moment kept the player's controller buzzing.
+    if (here(c.r[3])) ((c.r[3] & 3) == 0 ? g_rumble : g_rumble2).store(false, std::memory_order_relaxed);
+    c.r[3] = here(c.r[3]) ? kErrNone : kErrNoController;
+}
 void WPADGetDataFormat(Cpu& c) { c.r[3] = g_format[c.r[3] & 3]; }
 void WPADSetDataFormat(Cpu& c) {
     g_format[c.r[3] & 3] = c.r[4];
