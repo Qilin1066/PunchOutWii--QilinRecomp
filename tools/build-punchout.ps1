@@ -95,11 +95,16 @@ function Add-Tool([string]$name, [string[]]$folders) {
 if ($onWindows) {
     $vs = ""
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path -LiteralPath $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
+    # 17.10 or newer, with its C++ compiler ("Desktop development with C++"): an older one, or one
+    # without the C++ tools, failed later in CMake with a message about generators.
+    if (Test-Path -LiteralPath $vswhere) {
+        $vs = & $vswhere -latest -products * -version "[17.10," -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+        $vsMajor = & $vswhere -latest -products * -version "[17.10," -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property catalog_productLineVersion | Select-Object -First 1
+    }
     $ide = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft" } else { "" }
     $haveCmake = Add-Tool "cmake" @($(if ($ide) { Join-Path $ide "CMake\CMake\bin" }), (Join-Path $env:ProgramFiles "CMake\bin"))
     $haveGit = Add-Tool "git" @((Join-Path $env:ProgramFiles "Git\cmd"), $(if ($ide) { Join-Path $ide "TeamFoundation\Team Explorer\Git\cmd" }))
-    if (-not $vs) { throw "Visual Studio 2022 wasn't found. Install it (the free Community edition) with 'Desktop development with C++'." }
+    if (-not $vs) { throw "Visual Studio 2022 (17.10 or newer) with 'Desktop development with C++' wasn't found. Install it (the free Community edition), or add that workload in the Visual Studio Installer." }
     if (-not $haveCmake) { throw "CMake wasn't found. In the Visual Studio Installer, add 'C++ CMake tools for Windows'." }
     if (-not $haveGit) { throw "Git wasn't found. Install Git for Windows (git-scm.com), or add 'Git for Windows' in the Visual Studio Installer." }
 } elseif (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
@@ -141,7 +146,11 @@ $dol = Join-Path $Disc "sys\main.dol"
 
 # Built for this PC's own processor (QILIN_NATIVE: AVX2 and FMA where it has them).
 $configure = @("-S", $root, "-B", $build, "-DQILIN_GAME_DOL=$dol", "-DQILIN_NATIVE=ON")
-if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.txt"))) { $configure += @("-G", "Visual Studio 17 2022", "-A", "x64") }
+if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.txt"))) {
+    # The Visual Studio found above: 2022, or a newer one (2026 is "Visual Studio 18 2026").
+    $generator = if ($vsMajor -eq "2026") { "Visual Studio 18 2026" } else { "Visual Studio 17 2022" }
+    $configure += @("-G", $generator, "-A", "x64")
+}
 if (-not $onWindows) { $configure += "-DCMAKE_BUILD_TYPE=Release" }
 Invoke-Step "Configuring" "cmake" $configure
 Invoke-Step "Building Punch-Out!! (the first time lifts and compiles the whole game: 10 to 40 minutes)" "cmake" @("--build", $build, "--config", "Release", "--target", "punchout", "--parallel")

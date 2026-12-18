@@ -11,8 +11,13 @@
 # cross sysroot has none of their headers): the result is for checking, not
 # for playing; on a Pi, build natively (./punchout.sh).
 set -eu
-cd "$(dirname "$0")/../.."
 dol=${1:-}
+# (Made absolute before the cd below: a relative path given from another folder named another file.)
+if [ -n "$dol" ]; then
+    [ -f "$dol" ] || { echo "arm64_build.sh: $dol isn't a file (give <extracted disc>/sys/main.dol)" >&2; exit 2; }
+    dol="$(cd "$(dirname "$dol")" && pwd)/$(basename "$dol")"
+fi
+cd "$(dirname "$0")/../.."
 out=${2:-build-arm64}
 deps=build-game/_deps  # sources CMake fetched for another build, when there are some
 fetched=""
@@ -20,12 +25,12 @@ if [ -d "$deps/sdl3-src" ]; then
     fetched="-DFETCHCONTENT_SOURCE_DIR_SDL3=$PWD/$deps/sdl3-src -DFETCHCONTENT_SOURCE_DIR_VULKANHEADERS=$PWD/$deps/vulkanheaders-src -DFETCHCONTENT_SOURCE_DIR_VOLK=$PWD/$deps/volk-src"
 fi
 [ -n "${IMGUI_DIR:-}" ] && fetched="$fetched -DFETCHCONTENT_SOURCE_DIR_IMGUI=$IMGUI_DIR"
-game=""
-[ -n "$dol" ] && game="-DQILIN_GAME_DOL=$dol"
+# The disc's path is passed as one argument (a folder name with spaces split it into several).
+if [ -n "$dol" ]; then set -- "-DQILIN_GAME_DOL=$dol"; else set --; fi
 # shellcheck disable=SC2086
 cmake -S . -B "$out" -G Ninja -DCMAKE_TOOLCHAIN_FILE=tools/pi/aarch64-cross.cmake -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON \
       -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_WAYLAND=OFF -DSDL_X11=OFF -DSDL_KMSDRM=OFF -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF \
-      -DSDL_ALSA=OFF -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF -DSDL_IBUS=OFF $fetched $game
+      -DSDL_ALSA=OFF -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF -DSDL_IBUS=OFF $fetched "$@"
 cmake --build "$out" --parallel
 # The tests that need no GPU, window or disc, under qemu (not the restart
 # test: it runs itself again, as an ARM program, which only works with qemu

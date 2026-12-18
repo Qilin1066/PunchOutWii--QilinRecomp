@@ -253,7 +253,8 @@ def main():
         rows.append(f"<h2>{n}: {verdict}</h2><p>{text}</p><p>{imgs}</p>")
     (out / "report.html").write_text("<!DOCTYPE html><meta charset=utf-8><title>Picture check</title>"
                                      "<style>body{font-family:sans-serif;background:#222;color:#eee}img{width:32%;margin:2px}</style>"
-                                     "<h1>Ours, Dolphin's, and the difference (x16)</h1>" + "".join(rows))
+                                     "<h1>Ours, Dolphin's, and the difference (x16)</h1>" + "".join(rows),
+                                     encoding="utf-8")  # (its "≤" isn't in Windows' code page: the report was lost at the end)
     print(f"report: {out / 'report.html'}")
     return worst_code
 

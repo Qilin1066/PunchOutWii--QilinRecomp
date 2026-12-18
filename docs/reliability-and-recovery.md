@@ -36,7 +36,7 @@ player-one and player-two assignments are saved. Identity uses the device's
 GUID and serial where available, otherwise GUID/name and an instance slot.
 Indistinguishable pads without serials are assigned by connection order when
 both are absent; software cannot recover a physical distinction the driver
-does not expose. Reset automatic order in Controls to assign them again.
+does not expose. Reset automatic player order in Controls to assign them again.
 Disconnecting one pad leaves its player slot reserved. The other player does
 not move. Reconnecting the identifiable pad reclaims its slot. A device
 explicitly assigned to one player is excluded from the other player's

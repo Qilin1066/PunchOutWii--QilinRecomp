@@ -159,6 +159,9 @@ public final class LauncherActivity extends Activity {
         }, "device-build").start();
     }
     private void message(String title, String text) {
+        // A copy or build that ends after the player left the app: no window to show it in (show()
+        // on a finished activity throws and closes the app).
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
     private long copyTree(Uri tree, String id, File into, long copied) throws IOException {
