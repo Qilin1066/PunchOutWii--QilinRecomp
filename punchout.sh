@@ -35,9 +35,26 @@ stop() { printf '\nStopped: %s\n' "$1" >&2; exit 1; }
 # The disc: given, or the one used last.
 if [ -z "$disc" ] && [ -f "$disc_file" ]; then disc=$(cat "$disc_file"); fi
 [ -n "$disc" ] || stop "which disc? Run ./punchout.sh --disc <the extracted disc's folder> (the one with sys/ and files/)"
-disc=$(cd "$disc" 2>/dev/null && pwd) || stop "the disc folder isn't there"
+# A disc image, or main.dol itself, rather than the folder: said as such (as the game does).
+if [ -f "$disc" ]; then
+    case "$(basename "$disc")" in
+        main.dol|MAIN.DOL) disc=$(dirname "$(dirname "$disc")") ;;
+        *.iso|*.ISO|*.wbfs|*.WBFS|*.rvz|*.RVZ|*.wia|*.WIA|*.gcz|*.GCZ|*.ciso|*.CISO|*.nkit|*.NKIT)
+            stop "$disc is a disc image: this script builds from the extracted disc. Extract it in Dolphin (right-click the game, Properties, the Filesystem tab, right-click the disc, Extract Entire Disc) and give that folder, or use the download's launcher, which reads disc images" ;;
+        *) stop "$disc is a file: give the folder you extracted the disc to (the one with sys/ and files/)" ;;
+    esac
+fi
+given=$disc
+disc=$(cd "$given" 2>/dev/null && pwd) || stop "the disc folder $given isn't there"
+# The folder Dolphin's Extract Entire Disc was given (the DATA partition's folder inside it), or the
+# disc's own sys folder: the disc's root, as the game and the launcher take them.
+for inner in "$disc/DATA" "$disc/data"; do
+    if [ ! -f "$disc/sys/main.dol" ] && [ -f "$inner/sys/main.dol" ]; then disc=$(cd "$inner" && pwd); fi
+done
+if [ "$(basename "$disc")" = sys ] && [ -f "$disc/main.dol" ]; then disc=$(cd "$disc/.." && pwd); fi
 [ -d "$disc/files" ] || stop "$disc has no files folder: extract the whole disc"
 [ -f "$disc/sys/fst.bin" ] || stop "$disc has no sys/fst.bin: extract the whole disc"
+[ -f "$disc/sys/boot.bin" ] || stop "$disc has no sys/boot.bin: extract the whole disc"
 [ -f "$disc/sys/main.dol" ] || stop "$disc has no sys/main.dol: extract the whole disc (Dolphin: Extract Entire Disc)"
 
 exe="$build/punchout"
