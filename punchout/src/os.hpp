@@ -126,6 +126,14 @@ void poll_point(qilin::rt::Cpu& c);
 // A timer due at `t` was just set (an alarm): the poll clock hears of it now
 // if it's sooner than what it waits for.
 void note_deadline(uint64_t t);
+// A register the guest just read changes by itself at `t` (the AI's running
+// sample counter): the next poll_loop doesn't sleep past it, and doesn't sleep
+// at all when it is under 100 us away, so a loop waiting for it sees the change
+// as it comes. The SDK's AIInit times one 48 kHz step (20.8 us) to within a few
+// microseconds and tries again until it is: a millisecond's sleep failed every
+// try, and the game started only when a wake came early by chance (seconds, or
+// tens of seconds on a busy computer, after "audio: DMA rate 48000 Hz").
+void note_register_change(uint64_t t);
 uint64_t poll_point_count();  // how many times it has run (the report's)
 uint64_t poll_clock_count();  // how many times the clock has set the flag
 uint64_t poll_clock_turns();  // how many times its thread has woken (the threads test's)

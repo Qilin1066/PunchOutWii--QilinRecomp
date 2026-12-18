@@ -680,6 +680,23 @@ void test_parked_clock_idle(Cpu& c) {
     expect("the poll clock idles while the game is parked", {"idle"});
 }
 
+// A loop polling a register that changes by itself microseconds from now (the AI's sample counter,
+// which the SDK's AIInit times to within microseconds) goes round again at once: it slept a
+// millisecond, and AIInit retried for seconds. One a while away is slept up to, not past.
+void test_register_change(Cpu& c) {
+    const uint64_t us = punchout::kTimerHz / 1000000;
+    const uint64_t idle = punchout::idle_time_ns();
+    for (int i = 0; i < 20; ++i) {
+        punchout::note_register_change(punchout::time_base() + 20 * us);
+        punchout::poll_loop(c);
+    }
+    note(punchout::idle_time_ns() == idle ? "spun" : "slept");
+    // (Without one the loop sleeps: the check above means something.)
+    punchout::poll_loop(c);
+    note(punchout::idle_time_ns() > idle ? "slept" : "spun");
+    expect("a loop waiting for a register's change microseconds away doesn't sleep", {"spun", "slept"});
+}
+
 // Interrupts wait for the CPU's enable and the OS's mask (os.cpp): one raised with interrupts
 // off arrives when they're restored; one raised while masked is held, and arrives once unmasked.
 void test_interrupts(Cpu& c) {
@@ -859,6 +876,7 @@ int main(int argc, char** argv) {
     test_periodic_now(c);
     test_periodic_backlog(c);
     test_parked_clock_idle(c);
+    test_register_change(c);
     test_interrupts(c);
     test_safe_points(c);
     test_calendar(c);

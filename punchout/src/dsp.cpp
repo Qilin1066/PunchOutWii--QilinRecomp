@@ -424,6 +424,12 @@ uint32_t ai_counter() {
     if (g_ai_control & 1) n += static_cast<uint32_t>((time_base() - g_ai_counter_t0) * ai_stream_rate() / kTimerHz);
     return n;
 }
+// When the running counter next moves on (note_register_change: a loop may be timing it).
+uint64_t ai_counter_next_step() {
+    const uint64_t rate = ai_stream_rate();
+    const uint64_t steps = (time_base() - g_ai_counter_t0) * rate / kTimerHz + 1;
+    return g_ai_counter_t0 + (steps * kTimerHz + rate - 1) / rate;
+}
 void ai_counter_restart(uint32_t value) {
     g_ai_counter = value;
     g_ai_counter_t0 = time_base();
@@ -433,7 +439,9 @@ uint32_t ai_read(Cpu& c, uint32_t a, unsigned size) {
     switch (a & 0x1F) {
         case 0x00: return g_ai_control;
         case 0x04: return g_ai_volume;
-        case 0x08: return ai_counter();
+        case 0x08:
+            if (g_ai_control & 1) note_register_change(ai_counter_next_step());
+            return ai_counter();
         case 0x0C: return g_ai_timing;
         default: rt::fatal(&c, "load from AI register %08X: not handled", a);
     }

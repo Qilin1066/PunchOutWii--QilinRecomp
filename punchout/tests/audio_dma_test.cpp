@@ -62,6 +62,8 @@ void add_timer_source(std::function<void()> poll, std::function<uint64_t()> dead
     sources.emplace_back(std::move(poll), std::move(deadline));
 }
 uint64_t time_base() { return now; }
+uint64_t register_change = UINT64_MAX;  // the soonest note_register_change since the test cleared it
+void note_register_change(uint64_t t) { register_change = std::min(register_change, t); }
 uint32_t interrupt_mask() { return 0; }
 bool call_interrupt_handler(rt::Cpu& c, uint32_t n) {
     check(n == 5, "audio DMA uses interrupt 5");
@@ -120,15 +122,22 @@ int main() {
     const auto ai_write = [&](uint32_t v) { ranges[1].write(c, 0xCD006C00, v, 4); };
     const auto counter = [&] { return ranges[1].read(c, 0xCD006C08, 4); };
     ai_write(0x41);  // running, stream at 32 kHz, DMA at 32 kHz
+    const uint64_t started = now;
     advance(c, ms(10));
+    punchout::register_change = UINT64_MAX;
     check(counter() == 320, "the AI stream counter advances at 32 kHz");
+    // (A loop waiting for the next step mustn't sleep past it: the SDK's AIInit times one.)
+    check(punchout::register_change == started + (321 * punchout::kTimerHz + 31999) / 32000,
+          "reading the running counter says when it next moves on");
     ai_write(0x43);  // stream changes to 48 kHz while still running
     check(counter() == 320, "changing stream rate preserves the current sample count");
     advance(c, ms(10));
     check(counter() == 800, "only subsequent time is counted at the new stream rate");
     ai_write(0x42);  // stop, retain the stream rate
     advance(c, ms(10));
+    punchout::register_change = UINT64_MAX;
     check(counter() == 800, "a stopped stream counter keeps its count");
+    check(punchout::register_change == UINT64_MAX, "a stopped counter says no change is coming");
     ai_write(0x63);  // restart and reset
     advance(c, ms(3));
     check(counter() == 144, "counter reset starts counting anew at the selected rate");

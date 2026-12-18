@@ -673,6 +673,13 @@ void publish_deadline(uint64_t t) {
 }
 }  // namespace
 
+namespace {
+std::atomic<uint64_t> g_register_change{UINT64_MAX};  // note_register_change's, until a poll_loop takes it
+}
+void note_register_change(uint64_t t) {
+    if (t < g_register_change.load(std::memory_order_relaxed)) g_register_change.store(t, std::memory_order_relaxed);
+}
+
 void note_deadline(uint64_t t) {
     if (t < g_due_at.load(std::memory_order_relaxed)) publish_deadline(t);
 }
@@ -744,8 +751,13 @@ void poll_loop(Cpu& c) {
     // initialisation times one step of the sample counter (31 us at 32 kHz) to within 3 us, and
     // a millisecond's jump made every measurement fail (it retried for good).
     const uint64_t now = time_base(), timer = next_timer_deadline(),
-                   next = std::min(timer, now + (replay() ? kTimerHz / 1000000 : kTimerHz / 1000));
-    if (next > now) idle_sleep((next - now) * 4000 / 243, next == timer);
+                   change = g_register_change.exchange(UINT64_MAX, std::memory_order_relaxed);
+    // A register the loop reads changes within 100 us (note_register_change): round again at once,
+    // as the console's loop would, rather than sleep (at least half a millisecond) past the change.
+    // (FIT_REPLAY: the clock only moves by sleeping, so the sleep goes to the change instead.)
+    if (!replay() && change <= now + kTimerHz / 10000) return;
+    const uint64_t next = std::min({timer, change, now + (replay() ? kTimerHz / 1000000 : kTimerHz / 1000)});
+    if (next > now) idle_sleep((next - now) * 4000 / 243, next == timer || next == change);
 }
 
 uint64_t poll_point_count() { return g_poll_points.load(std::memory_order_relaxed); }
