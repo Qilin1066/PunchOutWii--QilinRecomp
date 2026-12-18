@@ -51,7 +51,7 @@ on the right punch with the left and right hand, A above them throws a star
 punch, and -, Home and + are along the top. A touch on the picture moves the
 pointer only; switch Tap to A to have it press A as well. Tap Settings in-game for the touch-operated settings menu. Controls & setup
 help has the details. The game's reset, and restoring a save, close the
-app; open it again to restart.
+game for a moment; it opens again by itself.
 
 MANUAL BUILD: WINDOWS, LINUX OR MACOS
 Advanced users can download android-arm64.zip instead of the Windows setup.
@@ -96,6 +96,9 @@ saving, and reopening the app. The copied disc is in the app's external
 files folder; saves, settings and logs are private app files, which no other
 app (nor a PC over USB) can reach and Android doesn't back up: they stay when
 a newer release is installed over the app, and uninstalling deletes them.
+Export saves on the start screen writes them (the game's saves, its Miis,
+the copies kept from before each save, and the settings) into one zip you
+keep wherever you choose, before uninstalling or to keep a copy.
 
 Source: https://github.com/Qilin1066/PunchOutWii--QilinRecomp
 The release's matching source archive/tag includes the runtime and build

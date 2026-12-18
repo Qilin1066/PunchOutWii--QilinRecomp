@@ -52,6 +52,41 @@ final class DocumentTree {
         return entries;
     }
 
+    // The bytes the chosen folder's files hold, as its provider tells them (-1 when it doesn't say
+    // for one): what a copy needs, looked at before anything is copied.
+    static long size(ContentResolver resolver, Uri tree, String parent, boolean ignoreHidden) throws IOException {
+        return size(resolver, tree, parent, ignoreHidden, new HashSet<>());
+    }
+    private static long size(ContentResolver resolver, Uri tree, String parent, boolean ignoreHidden, Set<String> ancestors)
+            throws IOException {
+        if (!ancestors.add(parent)) throw new IOException("The chosen folder contains a directory loop.");
+        try {
+            long total = 0;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+            String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE };
+            List<String> folders = new ArrayList<>();
+            try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
+                if (cursor == null) throw new IOException("Cannot read the chosen folder.");
+                while (cursor.moveToNext()) {
+                    String id = cursor.getString(0), name = cursor.getString(1), mime = cursor.getString(2);
+                    if (ignoreHidden && name != null && name.startsWith(".")) continue;
+                    if (id == null) continue;
+                    if (Document.MIME_TYPE_DIR.equals(mime)) folders.add(id);
+                    else if (cursor.isNull(3)) return -1;
+                    else total += Math.max(0, cursor.getLong(3));
+                }
+            }
+            for (String folder : folders) {
+                long inside = size(resolver, tree, folder, ignoreHidden, ancestors);
+                if (inside < 0) return -1;
+                total += inside;
+            }
+            return total;
+        } finally {
+            ancestors.remove(parent);
+        }
+    }
+
     static long copy(ContentResolver resolver, Uri tree, String parent, File target, long copied, boolean ignoreHidden,
                      long interval, LongConsumer progress) throws IOException {
         return copy(resolver, tree, parent, target, copied, ignoreHidden, interval, progress, new HashSet<>(), new byte[1024 * 1024]);

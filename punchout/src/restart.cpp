@@ -28,8 +28,7 @@
 #include "qilin/host/paths.hpp"
 #endif
 #if defined(QILIN_ANDROID)
-#include <SDL3/SDL_messagebox.h>
-#include "qilin/host/paths.hpp"
+#include <SDL3/SDL_system.h>
 #endif
 
 namespace punchout {
@@ -61,15 +60,18 @@ void restart_program() {
     std::fflush(nullptr);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(QILIN_ANDROID)
-    // Android's app can't start itself again either: as iPadOS's, it closes,
-    // and the player opens it again (a save chosen in the menu is restored then).
-    std::error_code ec;
-    const bool restoring = std::filesystem::exists(qilin::host::user_folder() / "restore-save.txt", ec);
-    qilin::rt::log("reset: the app closes; opened again, the game starts afresh");
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Punch-Out!!",
-                             restoring ? "The save you chose is restored when the game starts again. It closes now: open it again."
-                                       : "The game asked to start again. It closes now: open it again.",
-                             nullptr);
+    // An app can't start its process again. The launcher (LauncherActivity) sees this file when it
+    // comes back in front as the game's process ends, and opens the game again: the reset (or a save
+    // restore, whose request is written already and done at the start) lands in the game. Before,
+    // the app closed with a message to open it again by hand.
+    if (const char* files = SDL_GetAndroidInternalStoragePath(); files && *files) {
+        const std::string marker = std::string(files) + "/restart-game";
+        if (std::FILE* f = std::fopen(marker.c_str(), "w")) {
+            std::fputs("the game's reset\n", f);
+            std::fclose(f);
+        }
+    }
+    qilin::rt::log("reset: closing the game's Android process; the launcher opens it again");
     std::fflush(nullptr);
     std::_Exit(0);
 #elif defined(_WIN32)

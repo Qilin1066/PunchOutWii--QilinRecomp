@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the actual Android overlay's pointer model on a desktop JVM."""
+"""Run the actual Android overlay's pointer model, and the launcher's messages, on a desktop JVM."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -13,5 +13,9 @@ root=Path(__file__).resolve().parents[2]
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([a.javac,'-encoding','UTF-8','-d',tmp,
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/TouchLayout.java'),
-                    str(root/'tools/tests/android/TouchLayoutTest.java')],check=True)
+                    str(root/'tools/tests/android/TouchLayoutTest.java'),
+                    str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/Troubleshooting.java'),
+                    str(root/'tools/tests/android/TroubleshootingTest.java')],check=True)
     subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.TouchLayoutTest'],check=True)
+    # The launcher's failure messages and free-space check (Troubleshooting.java).
+    subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.TroubleshootingTest'],check=True)
