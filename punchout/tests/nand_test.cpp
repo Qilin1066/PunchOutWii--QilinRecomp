@@ -280,13 +280,56 @@ int main() {
         check(call("NANDMove", path, buffer) == 0 && read(home / "moved.dat") == "moved-save" && !fs::exists(folder / "nand/tmp/moved.dat"),
               "a file is moved from /tmp into the save's folder");
         { std::ofstream(folder / "nand/tmp/moved.dat", std::ios::binary) << "second"; }
-        check(call("NANDMove", path, buffer) == -6 && read(home / "moved.dat") == "moved-save" && read(folder / "nand/tmp/moved.dat") == "second",
-              "onto a file that is there: EXISTS, both left as they were");
+        // Onto a file that is there: replaced, as the console's rename does (it said EXISTS, so a save
+        // made in /tmp and moved home over the one before never arrived); the one before in the history.
+        const size_t kept_before = punchout::save_backups(folder).size();
+        check(call("NANDMove", path, buffer) == 0 && read(home / "moved.dat") == "second" && !fs::exists(folder / "nand/tmp/moved.dat") &&
+                  punchout::save_backups(folder).size() == kept_before + 1,
+              "onto a file that is there: replaced, the one before kept in the save history");
+        { std::ofstream(folder / "nand/tmp/moved.dat", std::ios::binary) << "third"; }
+        fs::create_directories(home / "taken");
+        fs::rename(folder / "nand/tmp/moved.dat", folder / "nand/tmp/taken");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/taken");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "/title/00010000/52375050/data");
+        check(call("NANDMove", path, buffer) == -8 && fs::is_directory(home / "taken") && read(folder / "nand/tmp/taken") == "third",
+              "a file onto a folder: INVALID, both left as they were");
+        fs::remove(folder / "nand/tmp/taken");
+        fs::remove(home / "taken");
         fs::create_directories(folder / "nand/tmp/folder");
         { std::ofstream(folder / "nand/tmp/folder/inside.dat", std::ios::binary) << "inside"; }
         std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/folder");
         check(call("NANDMove", path, buffer) == 0 && read(home / "folder/inside.dat") == "inside" && !fs::exists(folder / "nand/tmp/folder"),
               "a folder is moved with what it holds");
+    }
+    {
+        // A save the game holds open for reading while a safe write replaces it (the console allows
+        // it): on Windows the open file blocked the swap (ACCESS after a second's retries), and the save
+        // failed.
+        const uint32_t reader = info + 0x40, writer = info + 0x80;
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/title/00010000/52375050/data/held.dat");
+        check(call("NANDCreate", path) == 0 && call("NANDOpen", path, writer, 2) == 0 && call("NANDWrite", writer, buffer, 4) == 4 &&
+                  call("NANDClose", writer) == 0,
+              "a save made");
+        check(call("NANDOpen", path, reader, 1) == 0, "and held open for reading");
+        std::memcpy(rt::guest_ptr(buffer + 64), "newer", 5);
+        pending.clear();
+        last_callback_result = 0xEEEEEEEEu;
+        check(call("NANDPrivateSafeOpenAsync", path, writer, 3, buffer, 32, 123, block) == 0 &&
+                  call("NANDWrite", writer, buffer + 64, 5) == 5 && call("NANDSafeCloseAsync", writer, 123, block) == 0,
+              "a safe write of it meanwhile");
+        for (auto& fn : pending) fn(cpu);
+        pending.clear();
+        std::ifstream in(folder / "nand/title/00010000/52375050/data/held.dat", std::ios::binary);
+        check(last_callback_result == 0 && std::string(std::istreambuf_iterator<char>(in), {}) == "newer",
+              "replaces it while it is held open");
+        in.close();
+        check(call("NANDClose", reader) == 0, "and the reader's close is fine");
+        // A name longer than the console's twelve characters is refused, as the SDK's NAND does.
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "thirteen.char");
+        check(call("NANDCreate", path) == -8 && !fs::exists(folder / "nand/title/00010000/52375050/data/thirteen.char"),
+              "a name of 13 characters is INVALID");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "twelve.chars");
+        check(call("NANDCreate", path) == 0 && call("NANDDelete", path) == 0, "one of 12 is made");
     }
     {
         // Another region's disc (the USA's, an unchecked build): told its own home, its files kept in

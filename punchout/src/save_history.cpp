@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <atomic>
 #include <array>
 #include <charconv>
@@ -181,7 +182,12 @@ bool read_restore_backup(const fs::path& folder, const fs::path& request, fs::pa
     return true;
 }
 
+// Between the game's pruning (a save made) and the menu's choosing a copy to restore (another
+// thread): a copy chosen while a save pruned it was deleted after the prune had read that no
+// request named it, and the next start's restore failed with "backup is missing".
+std::mutex g_choice_lock;
 bool prune(const fs::path& folder, const fs::path& dir, std::string& error) {
+    const std::lock_guard hold(g_choice_lock);
     std::error_code ec;
     // The copies past the newest five go, as far as they can: the new copy is kept already, and an
     // old one that can't be removed (held open by another program, say) mustn't refuse the save it
@@ -437,6 +443,7 @@ std::vector<SaveBackup> save_backups(const fs::path& folder) {
 }
 
 bool request_save_restore(const fs::path& folder, const fs::path& backup, std::string& error) {
+    const std::lock_guard hold(g_choice_lock);  // (a prune either ran before, and the copy's absence is said, or after, and keeps it)
     std::error_code inspection;
     const auto applying = fs::symlink_status(folder / "restore-save.applying.txt", inspection);
     if (applying.type() != fs::file_type::not_found) {
