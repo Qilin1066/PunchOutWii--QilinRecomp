@@ -2,30 +2,50 @@
 // virtual joystick), connected before the window opens as a player's usually
 // is, and one connected later. Each press must show in Display::buttons().
 // Needs a window: skips (exit 77) where there's no display or no Vulkan 1.3.
+// Runs headless by default: SDL's offscreen video driver (a window that is
+// never shown, on a Vulkan headless surface), its keyboard focus given as a
+// video driver gives it, so a plain ctest shows nothing and takes no focus;
+// where Vulkan has no VK_EXT_headless_surface (most Windows drivers) it skips
+// (77). A real window only with QILIN_WINDOW_TESTS=1 or QILIN_REQUIRE_GRAPHICS
+// (CI, which has no desktop to disturb, sets them). Billy Hatcher's convention.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "qilin/host/display.hpp"
+#include "qilin/host/vulkan.hpp"
 
 namespace {
+// Whether the Vulkan loader SDL loaded offers an instance extension.
+bool has_instance_extension(const char* name) {
+    const auto get = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+    const auto list = get ? reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(get(nullptr, "vkEnumerateInstanceExtensionProperties")) : nullptr;
+    uint32_t n = 0;
+    if (!list || list(nullptr, &n, nullptr) != VK_SUCCESS) return false;
+    std::vector<VkExtensionProperties> extensions(n);
+    if (list(nullptr, &n, extensions.data()) != VK_SUCCESS) return false;
+    for (uint32_t i = 0; i < n; ++i)
+        if (std::strcmp(extensions[i].extensionName, name) == 0) return true;
+    return false;
+}
 int g_failures = 0;
 void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) ++g_failures;
 }
 
-SDL_JoystickID attach_pad(const char* name) {
+SDL_JoystickID attach_pad(const char* name, Uint16 vendor = 0x045e, Uint16 product = 0x0b12) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-    desc.vendor_id = 0x045e;  // Microsoft
-    desc.product_id = 0x0b12; // Xbox Series controller
+    desc.vendor_id = vendor;    // Microsoft by default
+    desc.product_id = product;  // the Xbox Series controller
     desc.name = name;
     const auto id = SDL_AttachVirtualJoystick(&desc);
     if (SDL_Joystick* joystick = SDL_OpenJoystick(id)) {
@@ -48,6 +68,10 @@ bool reaches(qilin::host::Display& d, uint32_t want) {
 }  // namespace
 
 int main() {
+    // A real window only where that is asked for; otherwise the offscreen driver: nothing is shown
+    // on somebody's desktop and no focus is taken from it.
+    const bool headless = !std::getenv("QILIN_WINDOW_TESTS") && !std::getenv("QILIN_REQUIRE_GRAPHICS");
+    if (headless) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::printf("padtest: no display here (%s): skipped\n", SDL_GetError());
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;
@@ -57,6 +81,14 @@ int main() {
     if (!SDL_Vulkan_LoadLibrary(nullptr)) {
         std::printf("padtest: no Vulkan here (%s): skipped\n", SDL_GetError());
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;
+    }
+    // The offscreen window's surface is VK_EXT_headless_surface, which Mesa's drivers have and most
+    // Windows drivers don't: without it Display couldn't make its window (a fatal stop), so a skip.
+    if (headless && !has_instance_extension("VK_EXT_headless_surface")) {
+        std::puts("padtest: this Vulkan has no headless surface (VK_EXT_headless_surface): skipped "
+                  "(QILIN_WINDOW_TESTS=1 uses a real window)");
+        SDL_Vulkan_UnloadLibrary();
+        return 77;
     }
     SDL_Vulkan_UnloadLibrary();
     const SDL_JoystickID first = attach_pad("Virtual Xbox controller");
@@ -131,6 +163,22 @@ int main() {
     check(reaches(d, 0), "hysteresis releases at centre");
     SDL_CloseJoystick(j); SDL_DetachVirtualJoystick(returned);
     SDL_CloseJoystick(j2); SDL_DetachVirtualJoystick(second);
+
+    // A Switch Pro controller: its A is on the east, its B on the south (SDL's
+    // labels, pad.hpp's face_buttons), and A means the button printed A.
+    const SDL_JoystickID nintendo = attach_pad("Virtual Switch Pro controller", 0x057e, 0x2009);
+    SDL_Joystick* jn = SDL_OpenJoystick(nintendo);
+    check(reaches(d, 0), "Switch Pro controller connected: nothing held");
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_EAST, true);
+    check(reaches(d, h::kPadA), "the Switch pad's east button (labelled A) is A");
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_EAST, false);
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_NORTH, true);
+    check(reaches(d, h::kPadB | h::kPadX), "its south button (B) is B and its north one (X) is X");
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    SDL_SetJoystickVirtualButton(jn, SDL_GAMEPAD_BUTTON_NORTH, false);
+    check(reaches(d, 0), "let go of the Switch pad");
+    SDL_CloseJoystick(jn); SDL_DetachVirtualJoystick(nintendo);
 
     std::printf("padtest: %s\n", g_failures ? "FAILED" : "passed");
     return g_failures ? 1 : 0;

@@ -35,6 +35,7 @@
 #include "gpu.hpp"
 #include "audio.hpp"
 #include "boot.hpp"
+#include "build.hpp"
 #include "gx.hpp"
 #include "hw.hpp"
 #include "os.hpp"
@@ -67,6 +68,7 @@ extern const ::qilin::rt::FunctionEntry kFunctions[] = {{kPeHandler, pe_handler}
 extern const unsigned kFunctionCount = 1;
 extern const ::qilin::rt::ReplacedEntry kReplaced[] = {{0, nullptr, false}};
 extern const unsigned kReplacedCount = 0;
+extern const ::qilin::lifted::Build kLiftedBuild = {"", "", "", 0u, "", {}, nullptr, 0u};  // nothing lifted
 }  // namespace qilin::gen
 
 namespace {
@@ -75,6 +77,9 @@ constexpr uint32_t kPipe = 0xCC008000u, kCpControl = 0xCC000002u;
 constexpr uint32_t kList = 0x80300000u, kPositions = 0x80310000u, kNormals = 0x80311000u;
 
 int g_failures = 0;
+// The matrix indices of the vertices the renderer was given (bit 0: position 3 with texture 3's
+// matrix 0, as XF's registers set them; bit 1: position 6 with texture 3's 60, as the CP's then).
+std::atomic<uint32_t> g_indices_seen{0};
 void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) ++g_failures;
@@ -421,6 +426,7 @@ int main(int argc, char** argv) {
     }
     rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
+    punchout::build::run_supported();  // (the natives at R7PP01's places)
     punchout::init_hardware();
     punchout::gx::set_rendering(true);  // frames are queued for a renderer, two at most
     if (argc >= 3 && (std::strcmp(argv[1], "--bench-dff") == 0 || std::strcmp(argv[1], "--render-dff") == 0)) {
@@ -465,7 +471,16 @@ int main(int argc, char** argv) {
     std::thread renderer([&] {
         while (!renderer_on.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         while (!stop.load())
-            if (auto f = punchout::gx::next_frame(5)) punchout::gx::recycle_frame(std::move(f));
+            if (auto f = punchout::gx::next_frame(5)) {
+                const auto note = [](const uint32_t (&m)[3]) {
+                    const uint32_t pos = m[0] & 0xFF, tex3 = m[1] & 0xFF;
+                    if (pos == 3 && tex3 == 0) g_indices_seen.fetch_or(1);
+                    if (pos == 6 && tex3 == 60) g_indices_seen.fetch_or(2);
+                };
+                for (const auto& v : f->vertices) note(v.matrices);
+                for (const auto& v : f->small) note(v.matrices);
+                punchout::gx::recycle_frame(std::move(f));
+            }
     });
 
     write_list(kList, 3);
@@ -500,6 +515,28 @@ int main(int argc, char** argv) {
     const punchout::Stats colors = punchout::gpu_stats();
     check(colors.draws - after.draws == 2 && colors.vertices - after.vertices == 6,
           "vertex colours in the undefined formats 6 and 7 take four bytes (two primitives of 3 vertices)");
+
+    // The matrix indices of vertices without their own: XF's registers 0x1018 and 0x1019 set them
+    // as the CP's 0x30 and 0x40 do, the last written of either counting. Wii Sports' golf sets its
+    // ground's shadow texgens' matrix in XF's alone; taken from the CP's, the shadows were lost.
+    const auto triangle = [&] {
+        byte(c, 0x91), byte(c, 0), byte(c, 3);  // VAT 1 as above: xyz floats and a colour
+        for (int v = 0; v < 3; ++v) word(c, 0x3F800000u), word(c, 0x3F800000u), word(c, 0xBF000000u), word(c, 0xFF8040FFu);
+    };
+    cp(c, 0x30, 0u | (60u << 24)), cp(c, 0x40, 0);         // position 0, texture 3 from matrix 60
+    byte(c, 0x10), word(c, 0x1018), word(c, 3u | (0u << 24));  // XF: position 3, texture 3 from matrix 0
+    triangle();
+    cp(c, 0x30, 6u | (60u << 24));                          // the CP's again: position 6, texture 3 from 60
+    triangle();
+    bp(c, 0x52, 1u << 14);                                  // the frame's end
+    flush(c);
+    punchout::catch_up_gpu();
+    // (Until the renderer thread has looked at the frame: 30 s bounds a hang. A 2 s budget of 200 tries
+    // could run out while other builds kept the renderer from a core.)
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+         g_indices_seen.load() != 3 && std::chrono::steady_clock::now() < until;)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    check(g_indices_seen.load() == 3, "matrix indices written to XF's registers, then to the CP's: the last written is the vertices'");
 
     // The pixel engine's interrupts are levels until GX acknowledges them, as on the console: two
     // tokens and two draw-dones that arrive before one poll make one token and one finish interrupt

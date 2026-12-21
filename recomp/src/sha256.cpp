@@ -80,4 +80,41 @@ std::string sha256_hex(std::span<const uint8_t> data) {
     return s;
 }
 
+std::string sha1_hex(std::span<const uint8_t> data) {
+    uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    const auto block = [&h](const uint8_t* p) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i)
+            w[i] = uint32_t(p[4 * i]) << 24 | uint32_t(p[4 * i + 1]) << 16 | uint32_t(p[4 * i + 2]) << 8 | uint32_t(p[4 * i + 3]);
+        for (int i = 16; i < 80; ++i) w[i] = std::rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (int i = 0; i < 80; ++i) {
+            const uint32_t f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+            const uint32_t k = i < 20 ? 0x5A827999u : i < 40 ? 0x6ED9EBA1u : i < 60 ? 0x8F1BBCDCu : 0xCA62C1D6u;
+            const uint32_t t = std::rotl(a, 5) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = std::rotl(b, 30);
+            b = a;
+            a = t;
+        }
+        h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e;
+    };
+    size_t i = 0;
+    for (; i + 64 <= data.size(); i += 64) block(data.data() + i);
+    uint8_t tail[128] = {};
+    const size_t rest = data.size() - i;
+    for (size_t k = 0; k < rest; ++k) tail[k] = data[i + k];
+    tail[rest] = 0x80;
+    const size_t blocks = rest + 1 + 8 <= 64 ? 1 : 2;
+    const uint64_t bits = uint64_t(data.size()) * 8;
+    for (int k = 0; k < 8; ++k) tail[blocks * 64 - 1 - k] = static_cast<uint8_t>(bits >> (8 * k));
+    for (size_t k = 0; k < blocks; ++k) block(tail + 64 * k);
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string s;
+    for (const uint32_t v : h)
+        for (int b = 28; b >= 0; b -= 4) s += kHex[(v >> b) & 15];
+    return s;
+}
+
 }  // namespace qilin

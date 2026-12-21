@@ -16,6 +16,7 @@ set -eu
 tarball=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 floor=${2:-2.35}
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/smoke-flags.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 fail() { echo "smoke test: $*" >&2; exit 1; }
@@ -26,13 +27,13 @@ set -- "$scratch"/unpacked/*
 [ $# -eq 1 ] && [ -d "$1" ] || fail "the download should hold one folder"
 top=$1
 kit="$top/kit"
-title=$(sed -n 's/^title=//p' "$kit/game.txt")
-exe=$(sed -n 's/^exe=//p' "$kit/game.txt")
+title=$(smoke_flag_value title "$kit/game.txt" || true)
+exe=$(smoke_flag_value exe "$kit/game.txt" || true)
 [ -n "$title" ] && [ -n "$exe" ] || fail "kit/game.txt has no title or exe"
 case $exe in *.exe) fail "game.txt's exe is $exe: no .exe on Linux" ;; esac
 grep -qx 'compiler=toolchain/zig/zig' "$kit/game.txt" && grep -qx 'compiler_args=c++' "$kit/game.txt" || fail "game.txt doesn't name zig as the compiler"
 grep -qx 'input=folder' "$kit/game.txt" || fail "game.txt's input isn't a folder"
-for f in "Play $title" README.txt kit/qilin kit/plan.tsv kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
+for f in "Play $title" README.txt kit/qilin kit/plan.tsv kit/plans/R7PP01.tsv kit/build-flags.txt kit/files.txt kit/VERSION kit/icon.png kit/toolchain/zig/zig \
          kit/include/qilin/rt/system.hpp; do
     [ -f "$top/$f" ] || fail "no $f"
 done
@@ -55,7 +56,20 @@ zig="$kit/toolchain/zig/zig"
 "$zig" c++ --version | head -1
 
 # build-flags.txt as the launcher reads it (build.cpp): `name = value`, $kit the kit.
-flag() { sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$kit/build-flags.txt" | sed "s|\\\$kit|$kit|g"; }
+flags_file="$kit/build-flags.txt"
+flag() { smoke_flag_value "$1" "$flags_file" || true; }
+default_game=$(smoke_flag_value game "$kit/game.txt" || true)
+compile_cc() (
+    compile_flags=$1
+    shift
+    smoke_build "$kit" "$default_game" "$compile_flags" '' "$zig" c++ "$@"
+)
+link_cc() (
+    link_game=$1
+    shift
+    smoke_build "$kit" "${link_game:-$default_game}" "$ldflags" "$libs" "$zig" c++ "$@"
+)
+
 cxxflags=$(flag cxxflags)
 native=$(flag native)
 ldflags=$(flag ldflags)
@@ -87,9 +101,9 @@ int main() {
 EOF
 cd "$scratch"
 # shellcheck disable=SC2086
-"$zig" c++ $cxxflags $native -c hello.cpp -o hello.o
+compile_cc "$cxxflags $native" -c hello.cpp -o hello.o
 # shellcheck disable=SC2086
-"$zig" c++ $ldflags -o hello hello.o $libs
+link_cc '' -o hello hello.o
 [ "$(./hello)" = "hello 48 odd" ] || fail "the compiled program said: $(./hello)"
 echo "compile, link and run: ok"
 
@@ -97,9 +111,9 @@ echo "compile, link and run: ok"
 # with no folder, the stand-in game stops at once with its usage (exit 2,
 # punchout/src/main.cpp), having loaded everything it links.
 # shellcheck disable=SC2086
-"$zig" c++ $cxxflags $native -c "$here/link_check.cpp" -o link_check.o
+compile_cc "$cxxflags $native" -c "$here/link_check.cpp" -o link_check.o
 # shellcheck disable=SC2086
-"$zig" c++ $ldflags -o "$exe" link_check.o $libs
+link_cc '' -o "$exe" link_check.o
 set +e
 "./$exe" > run.txt 2>&1
 code=$?
@@ -124,9 +138,11 @@ echo "recompiler: ok"
 
 # Nothing newer than the oldest glibc, and only the system's own libraries.
 for f in "$top/Play $title" "$kit/qilin" "$scratch/$exe"; do
-    newest=$(objdump -T "$f" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+    symbols=$(objdump -T "$f") || fail "can't read dynamic symbols from $f"
+    newest=$(printf '%s\n' "$symbols" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
     [ "$(printf '%s\n%s\n' "$newest" "$floor" | sort -V | tail -1)" = "$floor" ] || fail "$(basename "$f") needs glibc $newest (newer than $floor)"
-    needed=$(readelf -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
+    dynamic=$(readelf -d "$f") || fail "can't read dynamic section from $f"
+    needed=$(printf '%s\n' "$dynamic" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | tr '\n' ' ')
     for n in $needed; do
         case $n in
         libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*.so.*) ;;

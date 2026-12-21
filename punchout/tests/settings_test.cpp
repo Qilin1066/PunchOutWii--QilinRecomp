@@ -1,5 +1,6 @@
 // The settings file (punchout/src/settings.cpp): what it writes reads back
 // the same, edits are read, and mistakes are reported with their line.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <limits>
@@ -16,6 +17,7 @@
 
 #include "settings.hpp"
 #include "qilin/host/pad.hpp"
+#include "qilin/rt/options.hpp"
 
 namespace {
 
@@ -27,9 +29,9 @@ void check(bool ok, const char* what) {
 }
 
 bool same(const punchout::Settings& a, const punchout::Settings& b) {
-    if (a.scale != b.scale || a.preset != b.preset || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
+    if (a.scale != b.scale || a.fullscreen != b.fullscreen || a.monitor != b.monitor ||
         a.scaling != b.scaling || a.smooth != b.smooth || a.smaa != b.smaa || a.fsr != b.fsr || a.sharpness != b.sharpness || a.look != b.look || a.scanlines != b.scanlines || a.mask != b.mask ||
-        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.lod_bias != b.lod_bias || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
+        a.anisotropy != b.anisotropy || a.msaa != b.msaa || a.fsr3 != b.fsr3 || a.fsr3_frame_generation != b.fsr3_frame_generation || a.lod_bias != b.lod_bias || a.true_color != b.true_color || a.vsync != b.vsync || a.low_latency != b.low_latency || a.gpu != b.gpu || a.rumble != b.rumble || a.second_player != b.second_player || a.speaker != b.speaker ||
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
@@ -58,10 +60,55 @@ std::string error_of(const std::string& text, bool legacy = false) {
 }  // namespace
 
 int main() {
+    {
+        using qilin::rt::parse_diagnostic_aspect;
+        const auto aspect = parse_diagnostic_aspect(" 21:9, middle ");
+        const auto normal = parse_diagnostic_aspect("16:9");
+        check(aspect && aspect->width == 21 && aspect->height == 9 && aspect->hud == "middle" &&
+                  normal && normal->hud == "edges",
+              "render diagnostics read valid aspect ratios and use the default HUD placement");
+        check(!parse_diagnostic_aspect("-21:9") && !parse_diagnostic_aspect("21:9x") &&
+                  !parse_diagnostic_aspect("21:0") && !parse_diagnostic_aspect("21:9,unknown"),
+              "render diagnostics reject invalid dimensions and HUD placement");
+    }
+    {
+        punchout::Settings display;
+        display.scale = 3;
+        display.anisotropy = 8;
+        display.scaling = qilin::host::Scaling::stretch;
+        const std::string saved = punchout::settings_text(display);
+        punchout::set_original_display(display, true);
+        check(display.scaling == qilin::host::Scaling::fit, "Original keeps the console picture's shape");
+        check(display.scale == 1 && display.anisotropy == 1, "Original uses native resolution and filtering");
+        check(punchout::settings_text(display) == saved, "Original does not change the saved picture settings");
+        punchout::set_original_display(display, false);
+        check(display.scaling == qilin::host::Scaling::stretch, "leaving Original restores stretch scaling");
+        check(display.scale == 3 && display.anisotropy == 8, "leaving Original restores the enhanced settings");
+    }
     test_cross_game_settings();
+    {
+        std::vector<std::string> errors;
+        const auto settings = punchout::parse_settings_keeping_going("[display]\nvsync = invalid\nvsync = false\nvsync = true\n", errors);
+        check(!settings.vsync && errors.size() == 2 && errors.back().find("set twice") != std::string::npos,
+              "settings recovery keeps the first valid declaration of a key");
+        errors.clear();
+        const auto recovered = punchout::parse_settings_keeping_going("[old]\nfuture = \"unterminated\n  [display]\nvsync = false\n", errors);
+        check(!recovered.vsync && errors.size() == 1, "recovery skips unknown section contents until the next header");
+    }
     using punchout::Binding;
     namespace host = qilin::host;
     const punchout::Settings d = punchout::default_settings();
+    {
+        // On a Switch Pro controller (BAYX) the defaults follow the printed letters:
+        // Two (pad:A) is the button labelled A, on the east; One (pad:B) the south one.
+        const auto faces = host::face_buttons({host::FaceLabel::b, host::FaceLabel::a, host::FaceLabel::y, host::FaceLabel::x});
+        const auto bound = [&](unsigned control, uint32_t bit) {
+            for (const Binding& b : d.controls[control]) if (b.kind == Binding::kPad && b.pad == bit) return true;
+            return false;
+        };
+        check(bound(punchout::kCtlTwo, faces[1]) && bound(punchout::kCtlOne, faces[0]),
+              "the defaults put Two on a Switch pad's A (east) and One on its B (south)");
+    }
 
     {
         punchout::Settings s;
@@ -72,6 +119,23 @@ int main() {
         punchout::Settings s;
         std::string e;
         check(punchout::parse_settings("", s, e) && same(s, d), "an empty file means the defaults");
+    }
+    {
+        // Saved by an editor as UTF-16 (Notepad's "Unicode", either byte order) or with a lone CR at
+        // each line's end: the same settings (each was set aside as unreadable, all back to defaults).
+        const std::string utf8 = "[display]\r\nmonitor = \"\xC3\x89" "cran #2 \xF0\x9F\x8E\xAE\"\r\nfullscreen = true\r\n";
+        std::u16string wide = u"[display]\r\nmonitor = \"\u00C9cran #2 \U0001F3AE\"\r\nfullscreen = true\r\n";
+        std::string le = "\xFF\xFE", be = "\xFE\xFF";
+        for (char16_t c : wide) le += char(c & 0xFF), le += char(c >> 8), be += char(c >> 8), be += char(c & 0xFF);
+        std::string cr = utf8;
+        std::erase(cr, '\n');
+        punchout::Settings want, s;
+        std::string e;
+        check(punchout::parse_settings(utf8, want, e) && want.fullscreen && want.monitor == "\xC3\x89" "cran #2 \xF0\x9F\x8E\xAE", ("UTF-8 with CR LF: " + e).c_str());
+        for (const auto& [text, what] : {std::pair{le, "UTF-16 LE"}, std::pair{be, "UTF-16 BE"}, std::pair{cr, "lone CR line ends"}}) {
+            s = d;
+            check(punchout::parse_settings(text, s, e) && same(s, want), (std::string(what) + " reads as the same settings: " + e).c_str());
+        }
     }
     {
         punchout::Settings s, written = d, back;
@@ -109,6 +173,20 @@ int main() {
     }
     check(error_of("[controls]\njab = pad:A\n").rfind("line 2: 'jab' isn't a Wii Remote button", 0) == 0,
           "an unknown control is reported with its line");
+    {
+        // The message lists what [controls] takes: every name in its last parentheses is one.
+        const std::string e = error_of("[controls]\njab = pad:A\n");
+        const size_t open = e.rfind('('), close = e.rfind(')');
+        bool listed = open != std::string::npos && close > open, known = listed;
+        for (size_t at = open + 1; listed && at < close;) {
+            const size_t end = std::min(e.find(' ', at), close);
+            const std::string name = e.substr(at, end - at);
+            known = known && error_of("[controls]\n" + name + " = ?\n").find("isn't a Wii Remote button") == std::string::npos;
+            at = end + 1;
+        }
+        check(listed && known && e.find("sound_latency") != std::string::npos,
+              "an unknown control's message names the [controls] settings, each of them one");
+    }
     check(error_of("[controls]\none = pad:Z\n").rfind("line 2: 'Z' isn't a pad button", 0) == 0, "an unknown pad button");
     check(error_of("[controls]\none = Z\n").rfind("line 2: 'Z' isn't an input", 0) == 0, "an input without its kind");
     check(error_of("[display]\ninternal_scale = 9\n").rfind("line 2: internal_scale is a whole number from 1 to 8", 0) == 0,
@@ -157,7 +235,7 @@ int main() {
         punchout::Settings s;
         std::string e;
         const bool ok = punchout::parse_settings("[display]\npreset = desktop\nanisotropy = 4\n", s, e);
-        check(ok && s.scale == 0 && s.anisotropy == 4 && s.preset == "desktop", "a preset, then a key that overrides it");
+        check(ok && s.scale == 0 && s.anisotropy == 4, "a preset, then a key that overrides it");
         check(!punchout::parse_settings("[display]\npreset = huge\n", s, e) && e.find("presets are") != std::string::npos,
               "an unknown preset");
         check(error_of("[display]\nanisotropy = 3\n").find("1, 2, 4, 8 or 16") != std::string::npos, "anisotropy is a power of two");
@@ -177,6 +255,19 @@ int main() {
                   error_of("[display]\nmsaa = 16\n").find("msaa is off, 2, 4 or 8") != std::string::npos &&
                   error_of("[display]\nmsaa = lots\n").find("msaa is off, 2, 4 or 8") != std::string::npos,
               "msaa that isn't off or a power of two up to 8");
+        check(punchout::Settings{}.fsr3 == punchout::Fsr3::off && !punchout::Settings{}.fsr3_frame_generation &&
+                  punchout::settings_text(punchout::Settings{}).find("\nfsr3 = off\nfsr3_frame_generation = false\n") != std::string::npos,
+              "FSR 3: off by default, and written so");
+        check(punchout::parse_settings("[display]\nfsr3 = quality\nfsr3_frame_generation = true\n", s, e) && s.fsr3 == punchout::Fsr3::quality &&
+                  s.fsr3_frame_generation && punchout::settings_text(s).find("\nfsr3 = quality\nfsr3_frame_generation = true\n") != std::string::npos &&
+                  error_of("[display]\nfsr3 = ultra\n").find("fsr3 is off, native") != std::string::npos,
+              "fsr3: its modes, written back as read");
+        check(!punchout::fsr3_allowed(punchout::Fsr3::native, 1) && punchout::fsr3_allowed(punchout::Fsr3::native, 2) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::quality, 2) && punchout::fsr3_allowed(punchout::Fsr3::quality, 3) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::balanced, 3) && punchout::fsr3_allowed(punchout::Fsr3::balanced, 4) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::performance, 3) && punchout::fsr3_allowed(punchout::Fsr3::performance, 4) &&
+                  !punchout::fsr3_allowed(punchout::Fsr3::off, 8),
+              "FSR 3 is offered where it's given at least twice the console's resolution");
         punchout::Settings o, l, t;
         std::string eo;
         check(punchout::parse_settings("[display]\npreset = original\n", o, eo) && !o.true_color &&
@@ -186,8 +277,8 @@ int main() {
     }
     {
         punchout::Settings s = d;
-        s.preset = "desktop", s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = qilin::host::Scaling::integer;
-        s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8, s.msaa = 8;
+        s.fullscreen = true, s.monitor = "DELL U2720Q", s.scaling = qilin::host::Scaling::integer;
+        s.smooth = false, s.look = qilin::host::Look::crt, s.scanlines = 80, s.mask = 0, s.scale = 5, s.anisotropy = 8, s.msaa = 8, s.fsr3 = punchout::Fsr3::balanced, s.fsr3_frame_generation = true;
         s.vsync = false, s.gpu = "AMD Radeon RX 6600", s.rumble = false, s.second_player = 1, s.speaker = false, s.language = 3, s.widescreen = false, s.sound = 0;
         s.controller1 = "guid:n:70616431:0", s.controller2 = "guid:n:70616432:0";
         s.stick_threshold = 20, s.trigger_threshold = 30, s.pointer_deadzone = 10, s.rumble_strength = 45;
@@ -242,6 +333,11 @@ int main() {
               "4:3 with the console's widescreen off");
         check(punchout::parse_settings("[display]\naspect = 4:3\n", s, e) && punchout::aspect_ratio(s, 2.0f) == 16.0f / 9.0f,
               "never narrower than the console's own");
+        // Widescreen ticked while the game runs (read at the next start): the picture keeps the
+        // shape the game started with until then.
+        check(punchout::parse_settings("[display]\naspect = auto\n", s, e) && punchout::aspect_ratio(s, 16.0f / 9.0f, 4.0f / 3.0f) == 16.0f / 9.0f &&
+                  punchout::aspect_ratio(s, 1.5f, 4.0f / 3.0f) == 1.5f,
+              "the aspect is measured against the console shape the game started with");
         check(error_of("[display]\naspect = 5:1\n").find("from 4:3 to 4:1") != std::string::npos, "wider than 4:1 is refused");
         check(error_of("[display]\naspect = 1:1\n").find("from 4:3 to 4:1") != std::string::npos, "narrower than 4:3 is refused");
         check(error_of("[display]\naspect = wide\n").find("aspect is console, auto") != std::string::npos, "an aspect that isn't one");
@@ -310,6 +406,19 @@ int main() {
         check(s.scale == 2 && std::filesystem::exists(dir / "punchout.ini") && std::filesystem::exists(dir / "settings.ini.old") &&
                   !std::filesystem::exists(dir / "settings.ini"),
               "v0.17.0's settings.ini becomes punchout.ini");
+        // An old settings.ini that can't be read (here a folder by that name) no longer stops the
+        // game: the defaults, said as a problem, and the thing left where it is.
+        {
+            std::filesystem::path other = dir;
+            other += "-legacy";
+            std::filesystem::create_directories(other / "settings.ini");
+            std::vector<std::string> problems;
+            const punchout::Settings fallback = punchout::load_settings(other, &problems);
+            check(fallback.scale == punchout::default_settings().scale && problems.size() == 1 &&
+                      problems[0].find("settings.ini") != std::string::npos && std::filesystem::is_directory(other / "settings.ini"),
+                  "an unreadable legacy settings.ini: the defaults, said so");
+            std::filesystem::remove_all(other);
+        }
         punchout::Settings changed = s;
         changed.look = qilin::host::Look::crt;
         check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt,
@@ -329,6 +438,13 @@ int main() {
         check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt &&
                   !std::filesystem::exists(dir / "punchout.ini.tmp"),
               "saving, then loading, in a Unicode-named folder");
+        {
+            const auto old_temporary = dir / "punchout.ini.tmp";
+            std::filesystem::create_directory(old_temporary);
+            check(punchout::save_settings(dir, changed) && std::filesystem::is_directory(old_temporary),
+                  "saving uses a fresh temporary without consuming an existing .tmp path");
+            std::filesystem::remove(old_temporary);
+        }
         {
             // punchout.ini held for a moment while it's replaced (a virus scanner or the search indexer reading
             // it, as they do a file just written; the C runtime's open doesn't share deletion, as theirs

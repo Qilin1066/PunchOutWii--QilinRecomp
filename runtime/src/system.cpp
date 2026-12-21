@@ -31,7 +31,8 @@ std::atomic<std::FILE*> g_log_file{nullptr};
 thread_local Cpu* tl_cpu = nullptr;
 thread_local const char* tl_role = nullptr;  // set_thread_role
 std::string g_log_path;
-std::atomic<const char*> g_build{nullptr};  // set_build
+std::atomic<const char*> g_build{nullptr};  // set_build: g_build_text, once written
+char g_build_text[256];
 // The log file stops taking ordinary lines at 64 MiB (said there once), so that a message repeated
 // without end can't fill the disk; a fatal error or a crash is still written (tl_last_words).
 constexpr uint64_t kLogMost = uint64_t{64} << 20;
@@ -102,9 +103,11 @@ void vreport(Cpu* c, const char* format, va_list args);
 // cache is 16 KB of memory of its own; hardware registers go to the MMIO
 // handlers; anything else stops the runtime.
 uint8_t* slow_ptr(Cpu& c, uint32_t a, unsigned size) {
-    if ((a >= 0xC0000000u && a + size <= 0xC0000000u + kMem1Size) || (a >= 0xD0000000u && a + size <= 0xD0000000u + kMem2Size))
+    const uint64_t end = uint64_t{a} + size;
+    if ((a >= 0xC0000000u && end <= 0xC0000000u + kMem1Size) ||
+        (a >= 0xD0000000u && end <= 0xD0000000u + kMem2Size))
         return c.mem + (a - 0x40000000u);
-    if (a >= kLockedCache && a + size <= kLockedCache + kLockedCacheSize) return c.mem + a;
+    if (a >= kLockedCache && end <= kLockedCache + kLockedCacheSize) return c.mem + a;
     return nullptr;
 }
 bool is_hardware(uint32_t a) { return a >= 0xCC000000u && a < 0xCD010000u; }
@@ -281,7 +284,11 @@ void set_log_file(std::FILE* file) {
 void set_thread_cpu(Cpu* c) { tl_cpu = c; }
 Cpu* thread_cpu() { return tl_cpu; }
 void set_log_path(const char* path) { g_log_path = path ? path : ""; }
-void set_build(const char* text) { g_build.store(text, std::memory_order_release); }
+void set_build(const char* text) {
+    std::snprintf(g_build_text, sizeof g_build_text, "%s (%s)", text, platform());
+    g_build.store(g_build_text, std::memory_order_release);
+}
+const char* build() { return g_build.load(std::memory_order_acquire); }
 
 void set_thread_role(const char* role) {
     tl_role = role;

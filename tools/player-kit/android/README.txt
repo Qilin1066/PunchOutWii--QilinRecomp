@@ -35,7 +35,8 @@ by USB in the Windows window. Then open the game on the phone and choose
 its folder as above. Save Android app is the simpler file-copy option.
 
 IF YOU STOP OR SOMETHING FAILS
-Your game selection is remembered. Click Create Android app again to retry;
+Your game selection is remembered. Click Try again (the Create Android app
+button, renamed after a failure) to retry;
 completed work is reused. New discs and kit versions get their own build
 folder automatically. Options & build details contains logs, manual
 Install dependencies, a custom build-folder option and the build-job limit.
@@ -50,7 +51,7 @@ on the right punch with the left and right hand, A above them throws a star
 punch, and -, Home and + are along the top. A touch on the picture moves the
 pointer only; switch Tap to A to have it press A as well. Tap Settings in-game for the touch-operated settings menu. Controls & setup
 help has the details. The game's reset, and restoring a save, close the
-app; open it again to restart.
+game for a moment; it opens again by itself.
 
 MANUAL BUILD: WINDOWS, LINUX OR MACOS
 Advanced users can download android-arm64.zip instead of the Windows setup.
@@ -92,8 +93,12 @@ and what worked or failed. Test launching, the menus, a fight with the
 touch controls (dodging while punching: several fingers at once),
 controller input, the settings menu, background/resume,
 saving, and reopening the app. The copied disc is in the app's external
-files folder; saves, settings and logs are private app files. Uninstalling
-clears them. Back them up first.
+files folder; saves, settings and logs are private app files, which no other
+app (nor a PC over USB) can reach and Android doesn't back up: they stay when
+a newer release is installed over the app, and uninstalling deletes them.
+Export saves on the start screen writes them (the game's saves, its Miis,
+the copies kept from before each save, and the settings) into one zip you
+keep wherever you choose, before uninstalling or to keep a copy.
 
 Source: https://github.com/Qilin1066/PunchOutWii--QilinRecomp
 The release's matching source archive/tag includes the runtime and build

@@ -1,10 +1,35 @@
 # PunchOutWii--QilinRecomp
 
-**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone. An experimental Android (ARM64) download builds a personal app on your Windows PC; physical-device testing is still needed.
+**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone. An experimental Android (ARM64) app builds the game on the phone itself from your extracted disc; physical-device testing is still needed.
 
-A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 2009) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64, and for the iPad through the Mac download. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
+A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 2009) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64, and for the iPad through the Mac download. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK: the Mac download needs macOS 14.5 or later (it compiles the game with Apple's command line tools from Xcode 16).
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the Europe/Australia release, disc `R7PP01`, **revision 1**. The tools read `main.dol` and the disc files from a path you give them.
+
+## Your disc
+
+WIA and RVZ images support bzip2 compression.
+
+Point the launcher at the extracted folder with `sys/` and either `files/` or `root/`, or its enclosing folder if the data is in `DATA/`.
+
+Another revision of a supported disc ID can use the existing build if its `main.dol` matches exactly. This verifies the executable. Other disc files in that revision may differ.
+
+| Game | Release | Disc ID | Revision | Standing | `main.dol` SHA-256 |
+|---|---|---|---|---|---|
+| Punch-Out!! | Europe, Australia | `R7PP01` | 1 | **supported**: played and checked | `6ae3388ff644758f030bb28de28f898885dc7c2da76bff082faae9eb60e66137` |
+| Punch-Out!! | USA | `R7PE01` | any | **recognised, unchecked**: not yet buildable | not yet known |
+| Punch-Out!! | another region or revision | `R7P..` | any | **unchecked**: not yet buildable | |
+
+The European release is the one this port is made from and played on. Any other build of the game (the USA's R7PE01, Japan's R7PJ01, another revision) is **unchecked**: `qilin identify` names it with its disc ID, revision and `main.dol`'s SHA-256 and SHA-1, and looks for every place the runtime uses in its `main.dol` by its shape (`qilin sdk main.dol` lists them). It can't be built yet, because it needs a library plan of its own, made from its `main.dol` (`data/<disc ID>_<revision>/plan.tsv`, with `tools/analysis/identify_libraries.py --plan-out`): until someone makes one, such a disc is named as recognised but not yet supported. Once a plan is in `data/`, identify takes the disc (`"checked": false`) and the download lifts it with its own plan (`qilin lift --plans kit/plans`); a place its shape isn't found for stops the lift and names it. Please report a USA or other disc with its SHA-256.
+
+- **Saves are shared:** every region's disc keeps its save in one folder, `nand/title/00010000/52375050` (the European disc's), so a save made with one release is there with another.
+- **Language:** the game's language follows the disc: the European disc's five (English, German, French, Spanish, Italian), the USA disc's English, French and Spanish (the console's language in the settings, when the disc has it). The console's region, video (NTSC, or PAL in EuRGB60) and area come from the disc ID too.
+- **60 Hz everywhere:** every region's disc runs at 60 Hz, a European console in EuRGB60, as a modern television takes it.
+
+- **File types:** a disc image (`.rvz`, `.wia`, `.wbfs`, `.iso`, `.gcz` or `.ciso`), or the folder you extracted the disc into with Dolphin (the one holding `sys` and `files`). Nothing to install, and nothing is uploaded.
+- **How they are read:** `.rvz` and `.wia` images keep the game's data unencrypted, and this download reads them itself; for the encrypted ones (`.wbfs`, `.iso`, `.gcz`, `.ciso`), which this project never decrypts, the launcher downloads Dolphin's disc tool once (Dolphin 2609 from dolphin-emu.org, checked against its SHA-256 and kept in `qilin/tools` in your data folder for every QilinRecomp game) and runs it in the background, Dolphin being free software under the [GPL, version 2 or later](https://github.com/dolphin-emu/dolphin/blob/master/COPYING) ([source](https://github.com/dolphin-emu/dolphin)) and no part of this download. On Linux, which has no Dolphin download to fetch, those four need an installed Dolphin (Flatpak or your distribution's package), or convert the image to `.rvz` once (Dolphin: right-click the game, Convert File).
+- **From your own console:** dump your disc with your Wii as in [Dolphin's guide to ripping games](https://dolphin-emu.org/docs/guides/ripping-games/) (Dolphin's Properties, Info tab, shows the disc's ID and revision).
+- **Checking a dump:** the launcher checks it when you choose it, and so can you, in the download folder: `kit\qilin.exe identify <image or folder> --json --build "Punch-Out!! (Europe, Australia)"` (`kit/qilin` on Linux and macOS). An image is checked by its disc header (ID and revision), the unpacked disc by `sys/main.dol`'s SHA-256 (above). The right disc says `This is Punch-Out!! (Europe, Australia), disc R7PP01 revision 1: the right disc.`; anything else says what it is and what is needed, for example `This is Punch-Out!! (North America), disc R7PE01 revision 0, a WBFS image: a build this project has never checked (this project supports Punch-Out!! (Europe, Australia), disc R7PP01 revision 1). It is recognised, but can't be built yet: it needs a library plan of its own (data/R7PE01_00/plan.tsv, ...)`. An unpacked disc's answer also gives its `main.dol`'s SHA-256 and SHA-1 and whether every place the runtime uses was found in it. The revision is the disc header's (`disc/header.bin` in Dolphin's layout, or the image's header): the European revision 1 disc's partition `sys/boot.bin` says 0.
 
 ## Features
 
@@ -12,7 +37,7 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 - **Ultrawide:** the game's own 16:9 and beyond it, 21:9, 32:9 or anything up to 4:1, or the screen's own; fights show more of the ring at the sides, with the HUD at the edges, in the middle or stretched, and moved in from the screen's edges by up to a quarter each way if you like.
 - **Higher resolution:** the game drawn at 1x to 8x the Wii's 640x528, or at whatever fills the screen line for line.
-- **Anti-aliasing and upscaling:** multisample anti-aliasing (MSAA, 2x, 4x or 8x: polygons' and alpha-tested cut-outs' edges smoothed), SMAA, and AMD FSR 1 upscaling with adjustable sharpening.
+- **Anti-aliasing and upscaling:** multisample anti-aliasing (MSAA, 2x, 4x or 8x: polygons' and alpha-tested cut-outs' edges smoothed), SMAA, AMD FSR 1 upscaling with adjustable sharpening, and AMD FSR 3 (temporal anti-aliasing and upscaling of the 3D scene, and its frame generation for the pictures between frames) at internal resolutions of 2x and up.
 - **Sharper textures and colour:** anisotropic filtering up to 16x, and 24-bit colour in place of the console's 18-bit dither.
 - **Texture packs:** replacement textures as PNG files at any size, with a dump of the game's own to start from and a reload while the game runs.
 - **Picture size and look:** whole multiples for the sharpest picture, fit or fill, and an optional CRT look with raster lines and phosphor stripes.
@@ -27,8 +52,10 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 - **Controllers:** any gamepad, or the keyboard and mouse, in place of a sideways Wii Remote, every button rebound by pressing, with rumble and the Wii Remote speaker's sounds through the PC.
 - **Two players:** Head-to-Head with a second controller.
 - **Save protection:** up to five earlier copies of each changed save, restored from the menu.
-- **Settings menu:** in the game (F1 or Esc), pausing it, for every option above.
-- **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, iPad or iPhone through the Mac download, and experimental Android (ARM64) through a personal app built on your PC.
+- **Settings menu:** in the game (F1 or Esc), pausing it, for the options above (24-bit colour, and aspect ratios other than the menu's, such as 24:10, are set in `punchout.ini`).
+- **Platforms:** Windows, Linux on x86-64 and ARM64 (Raspberry Pi 4 and 5 included), macOS on Apple silicon and Intel, iPad or iPhone through the Mac download, and experimental Android (ARM64): an app that builds the game on the phone, or (the older way) a personal app built on your PC.
+
+In F1, tick **Original** to compare the original picture with your current display settings. Untick it to restore your settings.
 
 ## Status
 
@@ -60,17 +87,19 @@ Each [release](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/releases) h
 | Linux on ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS, Trixie or later) | `PunchOutWii--QilinRecomp-<version>-linux-arm64.tar.gz` | unpack it, double-click **`Play Punch-Out`** |
 | macOS 14.5 or newer, Apple silicon or Intel | `PunchOutWii--QilinRecomp-<version>-macos.dmg` | drag **`Punch-Out.app`** onto Applications and open it (the first time: System Settings, Privacy & Security, *Open Anyway*) |
 | iPad or iPhone, iOS 16 or newer, with a controller | through the Mac download | build the game on the Mac, then **Play on iPad** there (needs Xcode and your Apple ID; a free one works) |
-| Android 13 or newer, ARM64 (experimental) | `PunchOutWii--QilinRecomp-<version>-android-setup-windows-x64.zip` on Windows; `-android-arm64.zip` for manual builds | see **On Android** below |
+| Android 13 or newer, ARM64 (experimental) | `PunchOutWii--QilinRecomp-<version>-android.apk` on the phone; the older way, `...-android-setup-windows-x64.zip` on a Windows PC or `-android-arm64.zip` for manual builds | see **On Android** below |
 
-First extract the whole disc with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*). In the launcher, choose that folder, the one holding `sys` and `files` (or the `DATA` folder inside it, if Dolphin made one), or drop it onto the window: it says at once whether it is the right game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
+In the launcher, choose your disc image (`.wbfs`, `.iso`, `.rvz`, `.wia`, `.gcz` or `.ciso`; the launcher reads an `.rvz` or `.wia` itself, and the others with Dolphin's disc tool, which it downloads once: nothing to install), or a folder you extracted the whole disc into with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*): the one holding `sys` and `files`, or the `DATA` folder inside it. You can also choose `sys/main.dol` inside the extracted folder or drop any of these selections onto the window. The launcher checks the game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
 
 The downloads hold everything prebuilt except the game's own code, which is made on your computer from your copy and never distributed. `tools/player-kit/` builds them (`package.sh`, `package-linux.sh`, `package-macos.sh`, with `games.sh`), and `tools/player-kit/launcher/` is the launcher, the same files as in the other QilinRecomp projects (Toy Commander's copy is the master: `ADOPTING.md` there).
 
 **On an iPad.** The Mac app can also build the game for an iPad (or iPhone) and install it there with your extracted disc: **Play on iPad**, once the game is built for the Mac. It needs Xcode (the full one, free from the App Store), your Apple ID added in Xcode (a free one works, but the game then stops opening after 7 days until *Reinstall on iPad* signs it again) and the iPad connected, trusted and in Developer Mode. On the iPad the game needs a controller (Xbox, PlayStation or made-for-iPhone; a keyboard works too): there are no touch controls, and a touch is only the Wii Remote's pointer and its click, and works the settings menu. The controller plays the Wii Remote held sideways, as on a computer, and a second one is the second player; Back and Start together open the settings. Saves, settings and the log are in the Files app (On My iPad, Punch-Out, `qilin`, `punchout`). CI builds the app and runs its start-up in an iPad Simulator. `docs/platforms.md` has the design.
 
-**On Android** (experimental, as Mario Kart: Double Dash!! QilinRecomp's). On a Windows PC, extract `...-android-setup-windows-x64.zip`, open **Set up Punch-Out for Android.exe**, choose your extracted disc's folder (the one holding `sys` and `files`) and click **Create Android app**. The setup downloads Python, Java and the Android build tools it needs from their official sources, checks the disc and builds **PunchOut-Android.apk** from it. Copy the app and the disc's folder to the phone, install the app, choose that folder in it and tap **Play**. `...-android-arm64.zip` builds the same on Windows, Linux or macOS by hand ([Android instructions](tools/player-kit/android/README.txt)). No game code or playable app is in the downloads.
+**On Android, on the phone itself** (experimental; Android 13 or newer, an ARM64 phone or tablet with a Vulkan 1.3 driver; not yet tried on a real device by the maintainer): no PC build is needed. Download `PunchOutWii--QilinRecomp-<version>-android.apk` from the release and open it on the phone to install it (Android asks you to allow installs from your browser or file manager). In the app, choose your extracted disc's folder, the one holding `sys` and `files`; it is copied into the app and checked. Then tap **Build game**: the phone recompiles the game from your disc and compiles it with the compiler the app carries, which takes a while and needs several GB of free space. Then tap **Play**. The app takes an extracted folder only, as the Android PC setup does: from a `.wbfs`, `.iso` or `.rvz` image, extract the whole disc with Dolphin on a computer (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*) and copy that folder to the phone. The APK is signed with the project's own key, the same in every release, so a newer release installs over it and keeps your saves. If you installed the earlier on-device preview APK (the `android-on-device-preview.1` release), uninstall it first: it was signed with another key, and Android won't install over it.
 
-**Android disclaimer:** the phone needs a GPU driver with **Vulkan 1.3**. This ARM64 build is experimental and has not been tested on a physical Android device by the maintainer. The touch controls are the Wii Remote held sideways: the cross pad as a stick on the left, 1 and 2 on the right with A above them, and −, HOME and + along the top; they can be switched off in the app, for a controller. A touch on the picture moves the pointer; the overlay's **Tap** makes it press A too (off at first: A is the Star Punch). **Settings** opens the settings menu, which takes touch. The game's reset and restoring a save close the app; open it again.
+**On Android, the older way with a PC** (as Mario Kart: Double Dash!! QilinRecomp's). On a Windows PC, extract `...-android-setup-windows-x64.zip`, open **Set up Punch-Out for Android.exe**, choose your extracted disc's folder (the one holding `sys` and `files`) and click **Create Android app**. The setup downloads Python, Java and the Android build tools it needs from their official sources, checks the disc and builds **PunchOut-Android.apk** from it. Copy the app and the disc's folder to the phone, install the app, choose that folder in it and tap **Play**. `...-android-arm64.zip` builds the same on Windows, Linux or macOS by hand ([Android instructions](tools/player-kit/android/README.txt)). No game code or playable app is in the downloads.
+
+**Android disclaimer:** the phone needs a GPU driver with **Vulkan 1.3**. This ARM64 build is experimental and has not been tested on a physical Android device by the maintainer. The touch controls are the Wii Remote held sideways: the cross pad as a stick on the left, 1 and 2 on the right with A above them, and −, HOME and + along the top; they can be switched off in the app, for a controller. A touch on the picture moves the pointer; the overlay's **Tap** makes it press A too (off at first: A is the Star Punch). **Settings** opens the settings menu, which takes touch. The game's reset and restoring a save close the game for a moment; it opens again by itself.
 
 ### From the source on Windows
 
@@ -90,7 +119,7 @@ Both run `tools/build-punchout.ps1`, which finds Visual Studio's CMake and Git i
 ./punchout.sh build                       # builds without starting
 ```
 
-It checks for CMake, GCC 14+ or Clang 19+ and (on Debian, Ubuntu and Raspberry Pi OS) the packages SDL3 needs, and says what is missing. It builds for the machine's own CPU, one compile per 1.5 GB of memory.
+It checks that CMake and a C++ compiler are installed (preferring g++-14 or clang++-19 and newer; CMake stops with a message if the compiler is older than GCC 14 or Clang 19) and (on Debian, Ubuntu and Raspberry Pi OS) the packages SDL3 needs, and says what is missing. It builds for the machine's own CPU, one compile per 1.5 GB of memory.
 
 **Raspberry Pi 4** (4 GB or more, 64-bit Raspberry Pi OS based on Debian 13 "Trixie"):
 
@@ -101,7 +130,7 @@ git clone https://github.com/Qilin1066/PunchOutWii--QilinRecomp && cd PunchOutWi
 ./punchout.sh --disc "<extracted disc>"
 ```
 
-The first build takes about an hour. Use the `low-end` or `original` preset (both draw the console's own 640x528 picture), keep vsync on, and play full screen (F11). `tools/check/arm64_build.sh` cross-builds everything, the lifted code included, for its Cortex-A72.
+The first build takes about an hour. Set the internal resolution to 1x, keep vsync on, and play full screen (F11). `tools/check/arm64_build.sh` cross-builds everything, the lifted code included, for its Cortex-A72.
 
 ### By hand
 
@@ -123,7 +152,7 @@ build-game\Release\punchout.exe "<extracted disc>"
 
 ### Controls
 
-A gamepad (Xbox names; every one connected works) or the keyboard stands in for a Wii Remote held sideways. There are no motion controls.
+A gamepad (Xbox names; every one connected works) or the keyboard stands in for a Wii Remote held sideways. There are no motion controls. A, B, X and Y are the buttons printed with those letters: on a Nintendo pad (Switch Pro controller, Joy-Con, a GameCube-style pad) A is the button labelled A, not the bottom one. A pad without those letters (PlayStation) uses the Xbox positions: A bottom, B right, X left, Y top.
 
 | Wii Remote | Pad | Keyboard |
 |---|---|---|
@@ -134,15 +163,19 @@ A gamepad (Xbox names; every one connected works) or the keyboard stands in for 
 | + / − / HOME | Start / Back / Guide | Enter / Backspace / H |
 | Pointer (menus) | Right stick | Mouse (left button is A) |
 
+The game's notices (the first save's, say) take only A, with the pointer on OK: Space, C, the pad's X or Y, or a click. The pointer starts on the first-save notice's OK.
+
 ### Settings
 
-F1 or Esc (on a controller, Back and Start together) opens the settings menu over the paused game; closing it saves. Close and Quit are at the top of every page.
+F1 or Esc (on a controller, Back and Start together) opens the settings menu over the paused game; closing it saves. **Close (Esc or Start)** and **Quit the game** (which asks first) are at the top of every page; with the menu open, Start alone closes it.
 
 - **Controls:** each Wii Remote button's inputs (press *Add*, then the key, button or click); remembered controller assignments per player; stick and trigger thresholds, pointer dead zone, rumble strength, volume and background muting, the sound device (from the next start); the Wii Remote speaker's sounds; a second player for Head-to-Head (a second controller, or the first controller with player one on the keyboard).
-- **Display:** full screen (also F11 or Alt+Enter) and which display; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; the preset (original, low-end, desktop), internal resolution (auto or 1-8x), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x), true colour (off is the console's 18-bit colour with its dither); the graphics device; texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report.
-- **Game:** the Wii settings the game reads: language (English, German, French, Spanish, Italian), widescreen or 4:3, mono or stereo. Previous saves lists up to five earlier copies of each changed save file; *Restore and restart* backs up the current version first ([recovery and controller details](docs/reliability-and-recovery.md)).
+- **Display:** full screen (also F11 or Alt+Enter) and which display; aspect ratio (the console's, auto, 16:10, 16:9, 21:9, 32:9), where the HUD goes and how far it is moved in; picture size (whole multiples, fit or fill), smooth or sharp, SMAA, AMD FSR 1 with its sharpness, plain or a CRT television look; vsync; frame rate (60, the display's refresh, or unlimited), low latency, full screen at a multiple of 60 Hz or variable refresh; internal resolution (auto or 1-8x, from the next start), anisotropic filtering, MSAA anti-aliasing (off, 2x, 4x or 8x), AMD FSR 3 with frame generation, texture LOD bias; the graphics device (from the next start); texture packs (below). F3 shows the frame rate, the 1% and 0.1% lows and a frame-time graph. F9 captures the next frames for a bug report. 24-bit colour is on by default; for the console's 18-bit colour and dither, set `true_color = false` in `punchout.ini` (or tick **Original**).
+- **Game:** the Wii settings the game reads, from the next start: language (English, German, French, Spanish, Italian), widescreen or 4:3, mono or stereo. Previous saves lists up to five earlier copies of each changed save file; *Restore and restart* backs up the current version first ([recovery and controller details](docs/reliability-and-recovery.md)).
 
-The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.
+The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeline cache and the log live in `qilin/punchout` in your per-user application data (Windows: `%LOCALAPPDATA%\qilin\punchout`; Linux: `~/.local/share/qilin/punchout`, or `$XDG_DATA_HOME/qilin/punchout`; macOS: `~/Library/Application Support/qilin/punchout`), or in `PUNCHOUT_SAVE_DIR`, or else `QILIN_SAVE_DIR` (the launcher's). Send a capture (F9: the next four pictures, the log so far, the settings and the machine's details in one `.tar` in `captures/` there), or `punchout.log` (and `punchout.old.log`, from the run before), with any bug report.
+
+**Miis.** A console's Miis live in its own Mii database, which a game never makes, so the game starts with 8 starter Miis (the Mii screens said "There are no Mii characters available" before). They are kept in `qilin/miis`, shared with the Wii Sports ports' Miis; with `PUNCHOUT_SAVE_DIR` or `QILIN_SAVE_DIR`, in `miis` in that folder. A console's `RFL_DB.dat` dropped into the data folder is imported.
 
 ### Texture packs
 
@@ -241,6 +274,7 @@ Compares cue-to-attack intervals and dodge windows between matched Dolphin and r
 | `tools/analysis/` | Library identification, hardware access, replacement checks, profiling and FIFO-log tools |
 | `tools/player-kit/` | The Windows, Linux and macOS downloads, the iOS kit the Mac download carries (`ios.cmake`, `ios/`, `docs/platforms.md`), and the experimental Android kit (`android.cmake`, `android/`, `android-builder/`): packaging, checks, README templates; `launcher/` is the players' launcher |
 | `tools/pi/`, `tools/tests/` | The Pi 4 cross toolchain file; launcher and timing-tool tests |
+| `third_party/fsr3/` | AMD FidelityFX SDK v2.4.0's licence (MIT), for FSR 3's passes compiled into `host/src/fsr3/` |
 | `third_party/rhf/` | The Rhythm Heaven Fever decomp's symbols and splits (CC0), for the libraries both games share |
 | `docs/` | Roadmap and design targets, prior art, naming, analysis and status notes |
 
@@ -250,7 +284,7 @@ Releases are tagged `vX.Y.Z` on GitHub, and every release is recorded in [`CHANG
 
 ## Licence
 
-All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. `third_party/rhf/` keeps its own licence, CC0 1.0 (`third_party/rhf/LICENSE`). The dependencies CMake fetches keep theirs: SDL3 (zlib), the Vulkan headers (Apache-2.0 or MIT), volk (MIT), Dear ImGui (MIT), SMAA (MIT) and AMD FidelityFX FSR 1 (MIT); each download carries them under `LICENSES/`, with its compiler's (llvm-mingw, zig) and, on macOS, MoltenVK's.
+All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. `third_party/rhf/` keeps its own licence, CC0 1.0 (`third_party/rhf/LICENSE`), and AMD FSR 3's passes in `host/src/fsr3/` theirs, MIT (`third_party/fsr3/LICENSE.txt`). The dependencies CMake fetches keep theirs: SDL3 (zlib), the Vulkan headers (Apache-2.0 or MIT), volk (MIT), Dear ImGui (MIT), SMAA (MIT) and AMD FidelityFX FSR 1 (MIT); each download carries them under `LICENSES/`, with its compiler's (llvm-mingw, zig) and, on macOS, MoltenVK's.
 
 Punch-Out!! itself, its code and data, belong to Nintendo and are not covered by anything here: you need your own copy, and nothing built from it may be shared.
 

@@ -6,11 +6,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.FeatureInfo;
 import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -21,24 +20,48 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.List;
 
 // The app's first screen: the game's extracted disc copied in from the
 // phone's storage (the folder the player extracted with Dolphin on their PC),
 // Play, the touch controls' switch, help, and the last run's log.
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2;
-    private Button play, choose, log;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, EXPORT_SAVES = 3;
+    private Button play, choose, log, saves;
     private boolean copying;
+    // A copy or build starting (main thread): a foreground service (WorkService, its notification)
+    // keeps the app's process going when the player switches app or the screen goes off; before, the
+    // work ran on a plain thread Android could end with the app, a copy or build lost part way.
+    private void begin(String text) {
+        copying = true;
+        WorkService.start(this, text);
+        update();
+        status.setText(text);
+    }
+    private void progress(String text) {
+        runOnUiThread(() -> {
+            if (copying) WorkService.progress(text);
+            status.setText(text);
+        });
+    }
+    private void end() {  // (main thread)
+        copying = false;
+        WorkService.stop();
+        update();
+    }
     private TextView status;
     // The copied disc: <the app's external files>/disc, holding sys and files
     // (or the DATA folder Dolphin's "Extract Entire Disc" makes, inside it).
     static File discRoot(Context c) {
+        return DeviceBuild.importedImage(c, importDestination(c));
+    }
+    private static File importDestination(Context c) {
         File dir = c.getExternalFilesDir(null);
         return new File(dir != null ? dir : c.getFilesDir(), "disc");
     }
     static File gameFolder(Context c) {
         File data = new File(discRoot(c), "DATA");
-        return new File(data, "sys/main.dol").isFile() ? data : discRoot(c);
+        return complete(data) ? data : discRoot(c);
     }
     private static boolean complete(File folder) {
         return new File(folder, "sys/main.dol").isFile() && new File(folder, "sys/boot.bin").isFile()
@@ -65,13 +88,18 @@ public final class LauncherActivity extends Activity {
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
-        instruction.setText("Choose the folder of your extracted disc: the same one you built this app from on your PC, "
-            + "the folder holding sys and files. It is copied onto this phone, so allow space for a full copy.");
+        instruction.setText(DeviceBuild.installed(this)
+            ? "Choose your own extracted disc folder. The app will copy it and build the game on this device."
+            : "Choose the folder of your extracted disc: the same one you built this app from on your PC, "
+              + "the folder holding sys and files. It is copied onto this phone, so allow space for a full copy.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
         choose.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT));
         play = new Button(this); play.setText("Play"); play.setAllCaps(false); view.addView(play);
-        play.setOnClickListener(v -> startActivity(new Intent(this, GameActivity.class)));
+        play.setOnClickListener(v -> {
+            if (DeviceBuild.ready(this)) startActivity(new Intent(this, GameActivity.class));
+            else buildGame();
+        });
         android.content.SharedPreferences preferences = getSharedPreferences("controls", MODE_PRIVATE);
         CheckBox touch = new CheckBox(this); touch.setText("Use touch controls");
         touch.setChecked(preferences.getBoolean("touch", true)); view.addView(touch);
@@ -87,87 +115,189 @@ public final class LauncherActivity extends Activity {
             + "pointer; switch Tap to A to have it press A too.\n\n"
             + "Tap Settings in-game for the touch-operated settings menu. Switch off touch controls to play with a controller; "
             + "Settings stays available either way.\n\n"
-            + "The game's reset, and restoring a save, close the app. Open it again to restart. Device testing is still needed."));
+            + "The game's reset, and restoring a save, close the game for a moment and open it again. Device testing is still needed."));
         log = new Button(this); log.setText("Save troubleshooting log"); log.setAllCaps(false); view.addView(log);
         log.setOnClickListener(v -> {
-            if (!logFile().isFile()) { message("No log yet", "Start the game first."); return; }
+            if (!logFile().isFile()) { message("No log yet", "Build or start the game first."); return; }
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logFile().getName()), EXPORT_LOG);
+        });
+        // The saves (the game's flash, its Miis, the save history and the settings) in one zip the
+        // player keeps where they like: the app's own folder is private (no backup, no file manager)
+        // and goes with the app when it is uninstalled.
+        saves = new Button(this); saves.setText("Export saves"); saves.setAllCaps(false); view.addView(saves);
+        saves.setOnClickListener(v -> {
+            if (!dataFolder().isDirectory()) { message("No saves yet", "Play the game first."); return; }
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, getString(R.string.qilin_game) + "-saves.zip"), EXPORT_SAVES);
         });
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
         update();
+        // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
+        // Once per launch: not again when the activity is recreated (a rotation, say).
+        if (BuildConfig.DEBUG && state == null && getIntent().getBooleanExtra("qilin.selftest", false)) selfTest();
+    }
+    // The game's reset (or a save restore) ends the game's process after writing this file
+    // (punchout/src/restart.cpp): the game is opened again rather than leaving the player here.
+    static File restartMarker(Context c) { return new File(c.getFilesDir(), "restart-game"); }
+    @Override protected void onResume() {
+        super.onResume();
+        File restart = restartMarker(this);
+        if (restart.isFile() && restart.delete() && !copying && hasVulkan13() && complete(gameFolder(this)) && DeviceBuild.ready(this)) {
+            startActivity(new Intent(this, GameActivity.class));
+            return;
+        }
+        update();
+    }
+    private void selfTest() {
+        begin("Self-test…");
+        new Thread(() -> {
+            String result;
+            try {
+                DeviceBuild.selfTest(this, this::progress);
+                result = "SELFTEST OK\n";
+            } catch (Exception e) {
+                result = "SELFTEST FAILED: " + e + "\n";
+            }
+            try {
+                java.nio.file.Files.write(DeviceBuild.log(this).toPath(), result.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (IOException ignored) {}
+            String shown = result.trim();
+            runOnUiThread(() -> { end(); status.setText(shown); });
+        }, "self-test").start();
+    }
+    // The game's data folders: qilin/<game> and the Miis it shares (qilin/miis).
+    private File dataFolder() { return new File(getFilesDir(), "qilin"); }
+    // Into the zip: everything under qilin/ but logs, the pipeline cache (rebuilt by itself) and
+    // bug-report captures.
+    private static void zipSaves(File folder, String prefix, java.util.zip.ZipOutputStream out, byte[] buffer) throws IOException {
+        File[] entries = folder.listFiles();
+        if (entries == null) return;
+        java.util.Arrays.sort(entries);
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (entry.isDirectory()) {
+                if (!name.equals("captures")) zipSaves(entry, prefix + name + "/", out, buffer);
+                continue;
+            }
+            if (name.endsWith(".log") || name.startsWith("pipelines.") || !entry.isFile()) continue;
+            out.putNextEntry(new java.util.zip.ZipEntry(prefix + name));
+            try (InputStream in = new FileInputStream(entry)) {
+                for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+            }
+            out.closeEntry();
+        }
     }
     private File logFile() {
         String game = getString(R.string.qilin_game);
-        return new File(getFilesDir(), "qilin/" + game + "/" + game + ".log");
+        File gameLog = new File(getFilesDir(), "qilin/" + game + "/" + game + ".log");
+        if (!DeviceBuild.installed(this)) return gameLog;
+        // The one written last: a failed disc check or build after an earlier game was built is in
+        // the build's log, which the game's (older) log hid.
+        File buildLog = DeviceBuild.log(this);
+        if (!gameLog.isFile()) return buildLog;
+        if (!buildLog.isFile()) return gameLog;
+        return buildLog.lastModified() > gameLog.lastModified() ? buildLog : gameLog;
     }
     private void update() {
-        choose.setEnabled(!copying); log.setEnabled(!copying);
+        // A copy of several GB or a build: the screen stays on (a phone asleep stalls them).
+        if (copying) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        choose.setEnabled(!copying); log.setEnabled(!copying); saves.setEnabled(!copying);
         if (copying) { play.setEnabled(false); return; }
-        boolean supported = hasVulkan13(), ready = complete(gameFolder(this));
+        boolean supported = hasVulkan13(), imported = complete(gameFolder(this));
+        boolean ready = imported && DeviceBuild.ready(this);
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
-            : ready ? "Ready to play" : "Choose your game's folder to get started");
-        choose.setText(ready ? "Change game folder" : "Choose game folder");
-        play.setEnabled(supported && ready);
+            : ready ? "Ready to play" : imported ? "Ready to build your game" : "Choose your game's folder to get started");
+        choose.setText(imported ? "Change game folder" : "Choose game folder");
+        play.setText(DeviceBuild.installed(this) && !ready ? "Build game" : "Play");
+        play.setEnabled(supported && imported);
+    }
+    private void buildGame() {
+        begin("Starting the build…");
+        new Thread(() -> {
+            try {
+                DeviceBuild.build(this, this::progress);
+                runOnUiThread(this::end);
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    end();
+                    message("Could not build the game", Troubleshooting.errorText(e));
+                });
+            }
+        }, "device-build").start();
+    }
+    private static boolean discAt(List<DocumentTree.Entry> entries) {
+        boolean sys = false, files = false;
+        for (DocumentTree.Entry entry : entries) {
+            if (entry.folder && entry.name.equals("sys")) sys = true;
+            if (entry.folder && entry.name.equals("files")) files = true;
+        }
+        return sys && files;
     }
     private void message(String title, String text) {
+        // A copy or build that ends after the player left the app: no window to show it in (show()
+        // on a finished activity throws and closes the app).
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
-    private static void delete(File file) {
-        File[] children = file.isDirectory() ? file.listFiles() : null;
-        if (children != null) for (File child : children) delete(child);
-        file.delete();
-    }
-    // One folder of the chosen tree, into `into`: its files and folders by their own names
-    // (none starting with a dot, as a Mac's "._" files, and none that could leave the folder).
-    private long copyTree(Uri tree, String id, File into, long copied) throws IOException {
-        if (!into.isDirectory() && !into.mkdirs()) throw new IOException("Cannot create " + into);
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
-        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE };
-        try (Cursor c = getContentResolver().query(children, columns, null, null, null)) {
-            if (c == null) throw new IOException("Cannot read the chosen folder.");
-            while (c.moveToNext()) {
-                String child = c.getString(0), name = c.getString(1), mime = c.getString(2);
-                if (name == null || name.isEmpty() || name.startsWith(".") || name.contains("/")) continue;
-                File target = new File(into, name);
-                if (Document.MIME_TYPE_DIR.equals(mime)) { copied = copyTree(tree, child, target, copied); continue; }
-                try (InputStream in = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, child));
-                     OutputStream out = new FileOutputStream(target)) {
-                    if (in == null) throw new IOException("Cannot open " + name);
-                    byte[] buffer = new byte[1024 * 1024]; int n; long shown = copied / (64L << 20);
-                    while ((n = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, n); copied += n;
-                        if (copied / (64L << 20) != shown) {
-                            shown = copied / (64L << 20);
-                            long mb = copied >> 20;
-                            runOnUiThread(() -> status.setText("Preparing your game… " + mb + " MB copied"));
-                        }
-                    }
-                }
-            }
-        }
-        return copied;
+    private long copyTree(Uri tree, String id, File into, long copied, long size) throws IOException {
+        return DocumentTree.copy(getContentResolver(), tree, id, into, copied, true, 64L << 20,
+            total -> progress(Troubleshooting.copyProgress(total, size)));
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (copying) return;
         Uri uri = data.getData();
-        copying = true; update();
-        status.setText(request == IMPORT ? "Copying the game…" : "Exporting log…");
+        begin(request == IMPORT ? "Copying the game…" : request == EXPORT_SAVES ? "Exporting saves…" : "Exporting log…");
         new Thread(() -> {
-            File temporary = new File(discRoot(this).getParentFile(), "disc.importing");
             try {
                 if (request == IMPORT) {
-                    delete(temporary);
-                    copyTree(uri, DocumentsContract.getTreeDocumentId(uri), temporary, 0);
-                    File inside = new File(temporary, "DATA");
-                    if (!complete(temporary) && !complete(inside))
-                        throw new IOException("This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, "
-                            + "sys/fst.bin and files (or the DATA folder holding them). Extract the entire disc with Dolphin.");
-                    delete(discRoot(this));
-                    if (!temporary.renameTo(discRoot(this))) throw new IOException("Cannot keep the copied game.");
+                    // Looked at before anything is copied: a wrong folder (files, Download) was copied
+                    // whole, gigabytes perhaps, before it was found not to be a disc. With Dolphin's
+                    // whole-disc folder, only its DATA partition is copied.
+                    String root = DocumentsContract.getTreeDocumentId(uri);
+                    List<DocumentTree.Entry> top = DocumentTree.children(getContentResolver(), uri, root, true);
+                    String inner = null;
+                    if (!discAt(top)) {
+                        for (DocumentTree.Entry entry : top)
+                            if (entry.folder && entry.name.equalsIgnoreCase("DATA")
+                                && discAt(DocumentTree.children(getContentResolver(), uri, entry.id, true))) inner = entry.id;
+                        if (inner == null)
+                            throw new IOException("This folder isn't a whole extracted disc: it needs sys and files (or the DATA "
+                                + "folder holding them). Extract the entire disc with Dolphin, then choose that folder.");
+                    }
+                    final String partition = inner;
+                    // Room for the whole copy, looked at first: the old copy stays until the new one is
+                    // complete, and a phone that filled part way through failed after minutes of copying.
+                    final long size = DocumentTree.size(getContentResolver(), uri, partition == null ? root : partition, true);
+                    File destination = importDestination(this).getParentFile();
+                    String shortfall = Troubleshooting.spaceShortfall(size, destination != null ? destination.getUsableSpace() : -1);
+                    if (shortfall != null) throw new IOException(shortfall);
+                    DeviceBuild.importImage(this, importDestination(this), "disc.importing", temporary -> {
+                        if (partition == null) {
+                            copyTree(uri, root, temporary, 0, size);
+                        } else {
+                            java.nio.file.Files.createDirectory(temporary.toPath());
+                            copyTree(uri, partition, new File(temporary, "DATA"), 0, size);
+                        }
+                        File inside = new File(temporary, "DATA");
+                        if (!complete(temporary) && !complete(inside))
+                            throw new IOException("This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, "
+                                + "sys/fst.bin and files (or the DATA folder holding them). Extract the entire disc with Dolphin.");
+                        if (DeviceBuild.installed(this))
+                            DeviceBuild.checkDisc(this, complete(inside) ? inside : temporary);
+                    });
+                } else if (request == EXPORT_SAVES) {
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) throw new IOException("Cannot write the saves' file.");
+                        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(out)) {
+                            zipSaves(dataFolder(), "qilin/", zip, new byte[65536]);
+                        }
+                    }
                 } else if (request == EXPORT_LOG) {
                     try (InputStream in = new FileInputStream(logFile());
                          OutputStream out = getContentResolver().openOutputStream(uri)) {
@@ -176,10 +306,11 @@ public final class LauncherActivity extends Activity {
                         while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
                     }
                 }
-                runOnUiThread(() -> { copying = false; update(); });
+                runOnUiThread(this::end);
             } catch (Exception e) {
-                if (request == IMPORT) delete(temporary);
-                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", e.toString()); });
+                String title = request == IMPORT ? "Could not copy the game's folder"
+                    : request == EXPORT_SAVES ? "Could not export the saves" : "Could not export the log";
+                runOnUiThread(() -> { end(); message(title, Troubleshooting.errorText(e)); });
             }
         }, "disc-copy").start();
     }

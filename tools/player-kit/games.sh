@@ -6,6 +6,10 @@
 game=punchout
 REPO="Qilin1066/PunchOutWii--QilinRecomp"
 TITLE="Punch-Out"; PACKAGE="PunchOutWii--QilinRecomp"; EXE="Punch-Out.exe"; BOOT="main.dol"
+# BUILD_TITLE, PRODUCT and DISC_VERSION name the supported build (identify --build checks it).
+# identify also takes another region's disc of the game (the USA's R7PE01) once it has a library
+# plan of its own (data/<ID>_<revision>/plan.tsv); until then it is named as recognised, not yet
+# supported. step.1's --plans picks each build's own plan from kit/plans.
 BUILD_TITLE="Punch-Out!! (Europe, Australia)"; PRODUCT="R7PP01"; DISC_VERSION="1"
 RELEASE="the Europe/Australia release, disc R7PP01, revision 1"
 STUDIO="Next Level Games / Nintendo, Wii, 2009"
@@ -14,10 +18,37 @@ STUDIO="Next Level Games / Nintendo, Wii, 2009"
 # whose .bat the launcher then removes from an old folder (tidy.cpp).
 FULL_TITLE="Punch-Out!!"
 # Fills a template's @NAME@ places with the game's details.
-fill() {
-    sed -e "s|@GAME@|$game|g" -e "s|@FULL_TITLE@|$FULL_TITLE|g" -e "s|@TITLE@|$TITLE|g" -e "s|@PACKAGE@|$PACKAGE|g" -e "s|@EXE@|$EXE|g" \
-        -e "s|@BOOT@|$BOOT|g" -e "s|@BUILD_TITLE@|$BUILD_TITLE|g" -e "s|@RELEASE@|$RELEASE|g" -e "s|@STUDIO@|$STUDIO|g" "$1"
-}
+fill() (
+    export FILL_GAME="$game"
+    export FILL_FULL_TITLE="$FULL_TITLE"
+    export FILL_TITLE="$TITLE"
+    export FILL_PACKAGE="$PACKAGE"
+    export FILL_EXE="$EXE"
+    export FILL_BOOT="$BOOT"
+    export FILL_BUILD_TITLE="$BUILD_TITLE"
+    export FILL_RELEASE="$RELEASE"
+    export FILL_STUDIO="$STUDIO"
+    awk '
+        function subst(line,   out, i, rest, j, name) {
+            out = ""
+            while ((i = index(line, "@")) > 0) {
+                rest = substr(line, i + 1)
+                j = index(rest, "@")
+                if (j == 0) break
+                name = substr(rest, 1, j - 1)
+                if (name ~ /^[A-Z][A-Z0-9_]*$/ && ("FILL_" name) in ENVIRON) {
+                    out = out substr(line, 1, i - 1) ENVIRON["FILL_" name]
+                    line = substr(rest, j + 1)
+                } else {
+                    out = out substr(line, 1, i)
+                    line = rest
+                }
+            }
+            return out line
+        }
+        { print subst($0) }
+    ' "$1"
+)
 # Writes kit/game.txt, one name=value a line:
 #   write_game_txt <file> <exe> <compiler> [<compiler_args>]
 # with Windows line ends where GAME_TXT_CRLF=1. Every key is written, the
@@ -25,7 +56,7 @@ fill() {
 # names, the data it builds from (an extracted disc's folder; `build` is
 # recomp/src/dol.cpp's known build's title, which `qilin identify --build`
 # checks), how it is recompiled (one step: qilin lift of sys/main.dol with
-# the library plan, into 32 files, as CMakeLists.txt's punchout target),
+# its build's own library plan, --plans kit/plans/<ID>[_<rev>].tsv, into 32 files, as CMakeLists.txt's punchout target),
 # what a compile needs, how the game starts (punchout <folder>), and where
 # releases are published (tags vX.Y.Z).
 #
@@ -41,10 +72,13 @@ write_game_txt() {
         printf 'game=%s\ntitle=%s\nexe=%s\nboot=%s\n' "$game" "$TITLE" "$2" "$BOOT"
         printf 'build=%s\nproduct=%s\ndisc_version=%s\nrelease=%s\n' "$BUILD_TITLE" "$PRODUCT" "$DISC_VERSION" "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
-        printf 'input=folder\ninput_noun=extracted disc\n'
-        printf 'input_hint=Choose the folder you extracted the disc into with Dolphin (right-click the game, Properties, Filesystem tab, right-click the disc, Extract Entire Disc): the one holding sys and files, or the DATA folder inside it.\n'
+        printf 'input=folder\ninput_noun=disc\ndolphin_images=wbfs;iso;rvz;wia;gcz;ciso\nnative_images=rvz;wia\n'
+        printf 'input_hint=Choose your disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso), or the folder you extracted the disc into (the one holding sys and either files or root, or the DATA folder inside it), or sys/main.dol inside the extracted disc. Nothing is uploaded: an .rvz or .wia image is read by this download, the others by Dolphin\x27s disc tool, which it downloads once from dolphin-emu.org.\n'
+        # The disc's sys folder or its main.dol, chosen or dropped, stands for the disc's folder (the launcher
+        # refused them: "That's a file, not a folder"); ADOPTING.md's input_inside.
+        printf 'input_inside=sys/main.dol\n'
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
-        printf 'step.1={qilin} lift {input}/sys/main.dol -o {gen} --plan {kit}/plan.tsv --files 32\n'
+        printf 'step.1={qilin} lift {input}/sys/main.dol -o {gen} --plans {kit}/plans --files 32\n'
         printf 'compile_memory_mb=1200\nbuild_space_mb=2048\ncache_mb=2048\nrun_args={input}\n'
         # What the downloads before the launcher (Play Punch-Out.bat and
         # kit/play.ps1, up to 0.22.0) left, and where play.ps1 remembered

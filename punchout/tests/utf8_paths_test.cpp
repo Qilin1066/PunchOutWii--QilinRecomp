@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 
+#include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 
 namespace {
@@ -88,6 +89,10 @@ int long_paths() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "long") return long_paths();
     check(GetACP() == CP_UTF8, "the process's code page is UTF-8");
+    // A name NTFS allows but UTF-8 can't hold (a lone surrogate): written with U+FFFD, no exception.
+    check(qilin::utf8_path(fs::path(L"a\xD800.png")) == "a\xEF\xBF\xBD.png" &&
+              qilin::utf8_path(fs::path(L"\xD83D\xDE00\x00E9")) == "\xF0\x9F\x98\x80\xC3\xA9",
+          "utf8_path writes a lone surrogate as U+FFFD instead of throwing");
     const std::string_view manifest = embedded_manifest();
     const size_t aware = manifest.find("longPathAware");
     check(aware != std::string_view::npos && manifest.substr(aware, manifest.find("</", aware) - aware).find(">true") != std::string_view::npos,

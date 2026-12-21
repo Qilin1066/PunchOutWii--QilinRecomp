@@ -2,13 +2,19 @@
 // the host clock, and the frame buffer the game hands over each frame, which
 // the renderer will present (roadmap step 4).
 //
-// The rate is 60 Hz: the console's settings report EuRGB60 (sc.cpp), which
-// this game supports, so it runs at the NTSC rate. VIGetTvFormat says so too.
+// The rate is 60 Hz in every region: an American or Japanese disc's console is
+// NTSC, and a European disc's reports EuRGB60 (sc.cpp), which this game
+// supports, so it runs at the NTSC rate. VIGetTvFormat says which (the disc's
+// region: builds.hpp).
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <atomic>
 
+#include <vector>
+
 #include "boot.hpp"
+#include "build.hpp"
 #include "recorder.hpp"
 #include "texture.hpp"
 #include "audio.hpp"
@@ -27,12 +33,14 @@ namespace {
 constexpr uint64_t kRetraceTicks = kTimerHz / 60;  // 60 Hz until the main thread matches it to the display
 // The retrace period in time-base ticks: set by the main thread, read by the game's.
 std::atomic<uint64_t> g_period{kRetraceTicks};
-constexpr uint32_t kVI_EURGB60 = 5;
+constexpr uint32_t kVI_NTSC = 0;
+constexpr uint32_t kVI_EURGB60 = 5;  // VI_EURGB60: a PAL console's 60 Hz
 constexpr uint32_t kRetraceQueue = 0x00000100u;  // threads in VIWaitForRetrace (a key of our own)
 
 uint32_t g_pre_cb = 0, g_post_cb = 0;
 uint32_t g_retraces = 0;       // VIGetRetraceCount
 uint64_t g_next_retrace = 0;   // time base of the next retrace
+bool g_retrace_pending = false;
 // What the game has set, what VIFlush has passed on for the next retrace, and what is on the
 // screen: as the SDK's shadow registers, which VIFlush copies and the retrace interrupt applies.
 struct Picture {
@@ -166,7 +174,16 @@ void poll_retrace() {
         } else {
             g_next_retrace += period;
         }
+        // Keep counting deadlines while a masked retrace waits for delivery: one waits at most,
+        // as the VI's interrupt is one bit, however many retraces pass meanwhile.
+        if (g_retrace_pending) return;
+        g_retrace_pending = true;
         post_interrupt([](Cpu& c) {
+            // Taken: acknowledged first, as the SDK's __VIRetraceHandler clears the VI's interrupt
+            // before its callbacks (and a periodic alarm is rearmed before its handler, threads.cpp).
+            // A retrace due while the callbacks run is then delivered after them, as on the console,
+            // and the retrace never depends on this handler reaching its end.
+            g_retrace_pending = false;
             park_if_requested();  // the settings menu's pause: here, between frames
             ++g_retraces;
             gx::g_retraces_seen.store(g_retraces, std::memory_order_relaxed);
@@ -224,7 +241,7 @@ void VISetNextFrameBuffer(Cpu& c) {
 }
 void VISetBlack(Cpu& c) { g_set.black = c.r[3] != 0; }
 void VIGetRetraceCount(Cpu& c) { c.r[3] = g_retraces; }
-void VIGetTvFormat(Cpu& c) { c.r[3] = kVI_EURGB60; }
+void VIGetTvFormat(Cpu& c) { c.r[3] = build::running().region->eurgb60 ? kVI_EURGB60 : kVI_NTSC; }
 void VIGetDTVStatus(Cpu& c) { c.r[3] = 0; }  // no component cable: interlaced or EuRGB60 only
 
 // Screen-burn dimming: the Wii dims the picture after minutes without input.
@@ -232,25 +249,28 @@ void VIGetDTVStatus(Cpu& c) { c.r[3] = 0; }  // no component cable: interlaced o
 void VIResetDimmingCount(Cpu& c) { c.r[3] = 1; }
 void VIEnableDimming(Cpu&) {}
 
-const rt::Provided kReplacements[] = {
-    {0x80213B8Cu, "VIResetDimmingCount", VIResetDimmingCount},
-    {0x80215604u, "VIEnableDimming", VIEnableDimming},
-    {0x80212028u, "VIInit", VIInit},
-    {0x80211C78u, "VISetPreRetraceCallback", VISetPreRetraceCallback},
-    {0x80211CBCu, "VISetPostRetraceCallback", VISetPostRetraceCallback},
-    {0x80212570u, "VIWaitForRetrace", VIWaitForRetrace},
-    {0x80212AF0u, "VIConfigure", VIConfigure},
-    {0x80213528u, "VIFlush", VIFlush},
-    {0x8021363Cu, "VISetNextFrameBuffer", VISetNextFrameBuffer},
-    {0x802136A8u, "VISetBlack", VISetBlack},
-    {0x80213720u, "VIGetRetraceCount", VIGetRetraceCount},
-    {0x802137B8u, "VIGetTvFormat", VIGetTvFormat},
-    {0x80213818u, "VIGetDTVStatus", VIGetDTVStatus},
+const build::Native kNatives[] = {
+    {"VIResetDimmingCount", VIResetDimmingCount},
+    {"VIEnableDimming", VIEnableDimming},
+    {"VIInit", VIInit},
+    {"VISetPreRetraceCallback", VISetPreRetraceCallback},
+    {"VISetPostRetraceCallback", VISetPostRetraceCallback},
+    {"VIWaitForRetrace", VIWaitForRetrace},
+    {"VIConfigure", VIConfigure},
+    {"VIFlush", VIFlush},
+    {"VISetNextFrameBuffer", VISetNextFrameBuffer},
+    {"VISetBlack", VISetBlack},
+    {"VIGetRetraceCount", VIGetRetraceCount},
+    {"VIGetTvFormat", VIGetTvFormat},
+    {"VIGetDTVStatus", VIGetDTVStatus},
 };
 
 }  // namespace
 
-std::span<const rt::Provided> vi_replacements() { return kReplacements; }
+std::span<const rt::Provided> vi_replacements() {
+    static std::vector<rt::Provided> resolved;
+    return build::resolve(kNatives, resolved);
+}
 
 uint32_t frame_count() { return g_frames_seen.load(std::memory_order_relaxed); }
 
@@ -269,7 +289,8 @@ void set_retrace_rate(uint32_t num, uint32_t den) {
     apply_period();
 }
 void set_retrace_speed(double speed) {
-    g_speed.store(std::clamp(speed, 0.99, 1.01), std::memory_order_relaxed);
+    // (Not a number, from a steering loop gone wrong, made the period undefined: the clock's own speed instead.)
+    g_speed.store(std::isfinite(speed) ? std::clamp(speed, 0.99, 1.01) : 1.0, std::memory_order_relaxed);
     apply_period();
 }
 

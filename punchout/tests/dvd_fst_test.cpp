@@ -65,13 +65,51 @@ int main(int argc, char** argv) {
     data = Bytes(4*12+6); data[0]=1; put(data,8,4); data[12]=1; put(data,20,3); data[24]=1; put(data,28,1); put(data,32,4);
     put(data,36,4); data[48]='a'; data[50]='b'; data[52]='c'; check(data,false,"child directory escapes parent");
 
+    // The SDK's path lookup (DVDConvertPathToEntrynum), which every file the game opens goes
+    // through: names without case, "." and "..", a leading '/' for the root, and -1 for a name
+    // that isn't there or a file used as a directory. Root -> Sub/ -> Inner.bin, then top.dat.
+    data = Bytes(4*12 + 22); data[0] = 1; put(data,8,4);
+    put(data,12,0x01000000); put(data,16,0); put(data,20,3);  // Sub/, in the root, up to entry 3
+    put(data,24,4); put(data,28,0x10); put(data,32,4);         // Sub/Inner.bin
+    put(data,36,14); put(data,40,0x20); put(data,44,4);        // top.dat
+    std::memcpy(data.data()+48, "Sub\0Inner.bin\0top.dat", 22);
+    check(data,true,"a folder and two files");
+    const auto lookup = [](uint32_t from, const char* path) {
+        punchout::g_current_dir = from;
+        const int32_t found = punchout::path_to_entry(path);
+        punchout::g_current_dir = 0;
+        return found;
+    };
+    const struct { uint32_t from; const char* path; int32_t want; } lookups[] = {
+        {0, "/sub/INNER.BIN", 2}, {0, "Sub/./Inner.bin", 2}, {0, "Sub//Inner.bin", 2}, {0, "Sub/../top.dat", 3},
+        {0, "/", 0}, {0, "..", 0}, {0, "TOP.DAT", 3}, {0, "/top.dat/x", -1}, {0, "missing.bin", -1}, {0, "Sub/top.dat", -1},
+        {1, "inner.bin", 2}, {1, "../top.dat", 3}, {1, "/top.dat", 3}, {1, "top.dat", -1}, {1, ".", 1},
+    };
+    for (const auto& l : lookups)
+        if (lookup(l.from, l.path) != l.want) {
+            std::fprintf(stderr, "FAIL path lookup of \"%s\" from entry %u: %d, not %d\n", l.path, l.from, lookup(l.from, l.path), l.want);
+            ++failures;
+        }
+    {
+        constexpr uint32_t path_at = 0x300;
+        std::memcpy(qilin::rt::guest_ptr(path_at), "/SUB/inner.bin", 15);
+        qilin::rt::Cpu lookup_cpu;
+        lookup_cpu.r[3] = path_at;
+        punchout::DVDConvertPathToEntrynum(lookup_cpu);
+        if (lookup_cpu.r[3] != 2) {
+            std::fprintf(stderr, "FAIL DVDConvertPathToEntrynum: entry %d, not 2\n", static_cast<int32_t>(lookup_cpu.r[3]));
+            ++failures;
+        }
+    }
+
     // A read rounded up to the drive's 32 bytes past a file's end gets what follows it on the
     // disc: the gap after a.dat's five bytes (zeros), then b.dat, 4-byte aligned after it.
-    data = Bytes(3*12 + 12); data[0] = 1; put(data,8,3);
+    data = Bytes(4*12 + 24); data[0] = 1; put(data,8,4);
     put(data,16,0x10); put(data,20,5);                  // a.dat at 0x40, 5 bytes
     put(data,24,6); put(data,28,0x12); put(data,32,8);  // b.dat at 0x48, 8 bytes
-    std::memcpy(data.data()+36, "a.dat\0b.dat", 11);
-    check(data,true,"two packed files");
+    put(data,36,12); put(data,40,0x12);   // an empty entry sharing b.dat's offset
+    std::memcpy(data.data()+48, "a.dat\0b.dat\0empty.dat", 22);
+    check(data,true,"two packed files and an empty alias");
     fs::create_directories(folder/"files");
     { std::ofstream file(folder/"files"/"a.dat",std::ios::binary); file.write("AAAAA",5); }
     { std::ofstream file(folder/"files"/"b.dat",std::ios::binary); file.write("BBBBBBBB",8); }
@@ -86,6 +124,29 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL a read past a file's end: not the next file's bytes\n");
         ++failures;
     }
+    fs::rename(folder / "files", folder / "root");
+    check(data, true, "assets under root");
+    if (punchout::read_file(cpu, 0x12, buffer, 8, 0) != 8 ||
+        std::memcmp(qilin::rt::guest_ptr(buffer), "BBBBBBBB", 8) != 0) {
+        std::fprintf(stderr, "FAIL reading disc data under root/\n");
+        ++failures;
+    }
+    fs::rename(folder / "root", folder / "files");
+    check(data, true, "assets under files again");
+    // The requested range is wholly in the padding after a.dat. Its bytes
+    // come from b.dat even when the nominal file is not present.
+    fs::remove(folder / "files" / "a.dat");
+    bool tail_ok = false;
+    try {
+        tail_ok = punchout::read_file(cpu, 0x10, buffer, 8, 8) == 8 &&
+                  std::memcmp(qilin::rt::guest_ptr(buffer), "BBBBBBBB", 8) == 0;
+    } catch (const std::runtime_error&) {}
+    if (!tail_ok) {
+        std::fprintf(stderr, "FAIL a padding-only read still needed the nominal file\n");
+        ++failures;
+    }
+    { std::ofstream file(folder / "files" / "a.dat", std::ios::binary); file.write("AAAAA", 5); }
+
     // DVDClose of a file whose read waits for its interrupt cancels the read, as the SDK's
     // DVDCancel does: the read hears -3 before it returns, interrupts off, the block reads
     // canceled, and the read's interrupt then does nothing. A read that has ended is left alone.
@@ -112,5 +173,90 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL DVDClose of a file whose read has ended: the read not left as it ended\n");
         ++failures;
     }
+    cpu.r[3] = 1, cpu.r[4] = fi;
+    punchout::DVDFastOpen(cpu);
+    if (cpu.r[3] != 1 || qilin::rt::peek32(fi + 0x20) != 0) {
+        std::fprintf(stderr, "FAIL a newly opened file retained the last transfer count\n");
+        ++failures;
+    }
+    qilin::rt::poke32(fi + 0x20, 32);
+    cpu.r[3] = fi, cpu.r[4] = buffer, cpu.r[5] = 4, cpu.r[6] = 0, cpu.r[7] = 0, cpu.r[8] = 2;
+    punchout::DVDReadAsyncPrio(cpu);
+    punchout::DVDGetDriveStatus(cpu);
+    if (cpu.r[3] != 1 || qilin::rt::peek32(fi + 0x20) != 0) {
+        std::fprintf(stderr, "FAIL an async read awaiting its interrupt reported stale status or count\n");
+        ++failures;
+    }
+    for (auto& work : punchout::posted) work(cpu);
+    punchout::posted.clear();
+    punchout::DVDGetDriveStatus(cpu);
+    if (cpu.r[3] != 0 || qilin::rt::peek32(fi + 0x20) != 4) {
+        std::fprintf(stderr, "FAIL an async read's interrupt did not publish the final status and count\n");
+        ++failures;
+    }
+
+    // A name with a letter outside ASCII (Windows-1252 on the disc, as a European disc's): read from
+    // the file an extractor named in Unicode (Dolphin's "café.dat"), not through the system's code
+    // page (Windows) or as bytes that are no UTF-8 (elsewhere), where it "wasn't there".
+    {
+        Bytes accented = Bytes(2*12 + 10); accented[0] = 1; put(accented,8,2);
+        put(accented,16,0x40); put(accented,20,4);
+        std::memcpy(accented.data()+24, "caf\xE9\x80.dat", 10);
+        check(accented,true,"a name outside ASCII");
+        { std::ofstream file(folder/"files"/qilin::native_path("caf\xC3\xA9\xE2\x82\xAC.dat"),std::ios::binary); file.write("CAFE",4); }
+        bool read_ok = false;
+        try { read_ok = punchout::read_file(cpu, 0x40, buffer, 4, 0) == 4 && std::memcmp(qilin::rt::guest_ptr(buffer), "CAFE", 4) == 0; }
+        catch (const std::runtime_error&) {}
+        if (!read_ok) {
+            std::fprintf(stderr, "FAIL a disc file named outside ASCII isn't read from its Unicode name\n");
+            ++failures;
+        }
+        fs::remove(folder/"files"/qilin::native_path("caf\xC3\xA9\xE2\x82\xAC.dat"));
+        // (the table the tests below read, again)
+        data = Bytes(4*12 + 24); data[0] = 1; put(data,8,4);
+        put(data,16,0x10); put(data,20,5);
+        put(data,24,6); put(data,28,0x12); put(data,32,8);
+        put(data,36,12); put(data,40,0x12);
+        std::memcpy(data.data()+48, "a.dat\0b.dat\0empty.dat", 22);
+        check(data,true,"two packed files and an empty alias, again");
+    }
+    // A missing-file report can be temporarily unwritable. A later read
+    // retries logging, and the first successful append marks it as reported.
+    fs::remove(folder/"files"/"b.dat");
+    const fs::path log = folder/"missing-files.log";
+    fs::create_directory(log);
+#if defined(_WIN32)
+    if (_putenv_s("PUNCHOUT_DEV_MISSING_FILES", log.string().c_str()) != 0) return 2;
+#else
+    if (setenv("PUNCHOUT_DEV_MISSING_FILES", log.c_str(), 1) != 0) return 2;
+#endif
+    const auto missing_read = [&] { return punchout::read_file(cpu, 0x12, buffer, 8, 0); };
+    const bool blocked_read = missing_read() == 8;
+    fs::remove(log);
+    const bool retry_read = missing_read() == 8;
+    const bool duplicate_read = missing_read() == 8;
+    std::ifstream report(log);
+    std::string line, extra;
+    if (!blocked_read || !retry_read || !duplicate_read || !std::getline(report, line) || line != "b.dat" || std::getline(report, extra)) {
+        std::fprintf(stderr, "FAIL missing-file report did not retry or was duplicated\n");
+        ++failures;
+    }
+    const fs::path original_folder = folder;
+#if defined(_WIN32)
+    folder /= "invalid|folder";
+#else
+    folder /= std::string(5000, 'x');
+#endif
+    std::error_code status_error;
+    (void)fs::status(folder/"files"/"b.dat", status_error);
+    if (status_error) {
+        bool failed = false;
+        try { (void)missing_read(); } catch (const std::runtime_error&) { failed = true; }
+        if (!failed) {
+            std::fprintf(stderr, "FAIL a filesystem error was treated as a missing disc file\n");
+            ++failures;
+        }
+    }
+    folder = original_folder;
     return failures ? 1 : 0;
 }

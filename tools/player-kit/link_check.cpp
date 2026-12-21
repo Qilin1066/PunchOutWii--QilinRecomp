@@ -1,6 +1,7 @@
 // Stands in for the code qilin lift makes from main.dol (empty tables), so
 // the player kit can be linked without it: CI builds this to show that
 // libpunchout_kit.a and its system libraries are complete.
+#include "qilin/rt/lifted_build.hpp"
 #include "qilin/rt/system.hpp"
 
 namespace qilin::gen {
@@ -8,4 +9,5 @@ extern const ::qilin::rt::FunctionEntry kFunctions[] = {{0, nullptr}};
 extern const unsigned kFunctionCount = 0;
 extern const ::qilin::rt::ReplacedEntry kReplaced[] = {{0, nullptr, false}};
 extern const unsigned kReplacedCount = 0;
+extern const ::qilin::lifted::Build kLiftedBuild = {"", "", "", 0u, "", {}, nullptr, 0u};  // nothing lifted
 }  // namespace qilin::gen

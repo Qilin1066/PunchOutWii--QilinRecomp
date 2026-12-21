@@ -9,16 +9,30 @@
 //   qilin cfg     <main.dol> [--json out.json]   function discovery + control flow, summary
 //   qilin coverage <main.dol> [--list]           word accounting of the text: code / padding / unknown
 //   qilin suspects <main.dol>                    functions with problems, for review
-//   qilin lift    <main.dol> -o <dir> [--plan plan.tsv] [--files n] [--leaf-single] [--no-ps-vectors] [--full-sync]
-//                                                the game's code as C++ (--out is -o)
+//   qilin lift    <main.dol> -o <dir> [--plan plan.tsv | --plans <dir>] [--files n] [--game ID] [--leaf-single] [--no-ps-vectors] [--full-sync]
+//                                                the game's code as C++ (--out is -o), and build_record.cpp:
+//                                                the build, its start-up addresses and the places the
+//                                                runtime uses, found by their shape (sdk_match.hpp);
+//                                                --game names the game when there's no sys/boot.bin;
+//                                                --plans takes the build's own plan from <dir>:
+//                                                <ID>.tsv for a supported build, else <ID>_<rr>.tsv
+//                                                (identify's "plan"; the kit's plans/)
+//   qilin sdk     <main.dol> [--game ID] [-o out.txt]
+//                                                the places found by their shape (exit 0 all found,
+//                                                and as the description says for a known build)
 //   qilin identify <extracted disc folder> --json [--build <title>]
 //                                                what the folder is, for the downloads' launcher: one
 //                                                JSON object on stdout (identify.hpp); exit 0 the
 //                                                supported build, 3 another, 2 unreadable
+//   qilin extract <image> --out <folder>         a disc image (RVZ, WIA; a GameCube disc as ISO or GCZ too)
+//                                                unpacked in Dolphin's layout (extract.hpp): exit 0
+//                                                extracted, 4 an encrypted Wii image (ISO, WBFS, CISO,
+//                                                GCZ: Dolphin's disc tool unpacks it), 2 any other failure
 //
 // Listings are one line per word: address, word, text ("8000310c 4e800020 bclr 20,lt,0").
 // Exit status is non-zero on any error; nothing fails silently.
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
@@ -37,9 +51,12 @@
 #include "cfg.hpp"
 #include "decoder.hpp"
 #include "dol.hpp"
+#include "extract.hpp"
 #include "identify.hpp"
 #include "sha256.hpp"
 #include "lift.hpp"
+#include "builds.hpp"
+#include "sdk_match.hpp"
 #include "qilin/command_line.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
@@ -67,15 +84,17 @@ int usage() {
                "  qilin cfg     <main.dol> [--json out.json]\n"
                "  qilin coverage <main.dol> [--list]\n"
                "  qilin suspects <main.dol>\n"
-               "  qilin lift    <main.dol> -o <dir> [--plan plan.tsv] [--files n] [--leaf-single] [--no-ps-vectors] [--full-sync]\n"
+               "  qilin lift    <main.dol> -o <dir> [--plan plan.tsv | --plans <dir>] [--files n] [--game ID] [--leaf-single] [--no-ps-vectors] [--full-sync]\n"
+               "  qilin sdk     <main.dol> [--game ID] [-o out.txt]\n"
                "  qilin identify <extracted disc folder> --json [--build <title>]\n"
+               "  qilin extract <image> --out <folder>\n"
                "  qilin --version\n");
     return 2;
 }
 
 struct Args {
     std::string command, input;
-    std::optional<std::string> out, json, plan;
+    std::optional<std::string> out, json, plan, plans, game;
     uint32_t base = 0, files = 0;
     bool list = false, leaf_single = false, full_sync = false, no_ps_vectors = false;
 };
@@ -105,6 +124,8 @@ Args parse_args(std::span<char*> argv) {
         else if (arg == "--json") a.json = value();
         else if (arg == "--base") a.base = parse_u32(value());
         else if (arg == "--plan") a.plan = value();
+        else if (arg == "--plans") a.plans = value();
+        else if (arg == "--game") a.game = value();
         else if (arg == "--files") a.files = parse_u32(value());
         else if (arg == "--list") a.list = true;
         else if (arg == "--leaf-single") a.leaf_single = true;
@@ -139,9 +160,24 @@ public:
     Output& operator=(const Output&) = delete;
     std::FILE* get() const { return file_ ? file_ : stdout; }
 
+    void finish() {
+        std::FILE* out = get();
+        const bool ok = std::ferror(out) == 0;
+        const int result = file_ ? std::fclose(out) : std::fflush(out);
+        file_ = nullptr;
+        if (result != 0 || !ok) throw Failure{"cannot finish writing the listing"};
+    }
+
 private:
     std::FILE* file_ = nullptr;
 };
+
+void write_text_file(const std::filesystem::path& path, std::string_view text) {
+    std::ofstream f(path, std::ios::binary);
+    f << text;
+    f.close();
+    if (!f) throw Failure{std::format("cannot write {}", utf8_path(path))};
+}
 
 void list_words(std::FILE* out, std::span<const uint8_t> bytes, uint32_t base) {
     for (size_t i = 0; i + 4 <= bytes.size(); i += 4) {
@@ -155,8 +191,7 @@ int cmd_info(const Args& a) {
     const Dol dol = load_dol(a.input);
     const std::string json = to_json(dol);
     if (a.json) {
-        std::ofstream f(native_path(*a.json), std::ios::binary);
-        if (!(f << json)) throw Failure{std::format("cannot write {}", *a.json)};
+        write_text_file(native_path(*a.json), json);
     } else {
         std::print("{}", json);
     }
@@ -168,16 +203,41 @@ int cmd_insns(const Args& a) {
     Output out(a.out);
     for (const DolSection& s : dol.sections)
         if (s.text) list_words(out.get(), dol.image().subspan(s.address - dol.base(), s.size), s.address);
+    out.finish();
     return 0;
 }
 
 int cmd_disasm(const Args& a) {
-    std::ifstream f(native_path(a.input), std::ios::binary);
+    if (a.base % 4 != 0) throw Failure{"the disassembly base must be a multiple of 4"};
+    const auto input = native_path(a.input);
+    std::ifstream f(input, std::ios::binary);
     if (!f) throw Failure{std::format("cannot open {}", a.input)};
-    const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-    if (bytes.size() % 4) throw Failure{std::format("{}: size is not a multiple of 4", a.input)};
+    std::error_code ec;
+    const auto measured = std::filesystem::file_size(input, ec);
+    const bool known_size = !ec;
+    constexpr uint64_t address_space = uint64_t{1} << 32;
+    if (known_size && measured % 4) throw Failure{std::format("{}: size is not a multiple of 4", a.input)};
+    if (known_size && measured > address_space - a.base)
+        throw Failure{std::format("{}: input extends beyond the 32-bit address space", a.input)};
+    if (a.out && std::filesystem::equivalent(input, native_path(*a.out), ec))
+        throw Failure{"the disassembly input and listing must be different files"};
+
     Output out(a.out);
-    list_words(out.get(), bytes, a.base);
+    std::array<uint8_t, 16 * 1024> bytes;
+    uint64_t address = a.base;
+    do {
+        f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (f.bad() || (f.fail() && !f.eof())) throw Failure{std::format("cannot read {}", a.input)};
+        const auto count = static_cast<size_t>(f.gcount());
+        if (count % 4) throw Failure{std::format("{}: size is not a multiple of 4", a.input)};
+        if (count > address_space - address)
+            throw Failure{std::format("{}: input extends beyond the 32-bit address space", a.input)};
+        if (count) list_words(out.get(), std::span(bytes).first(count), static_cast<uint32_t>(address));
+        address += count;
+    } while (!f.eof());
+    if (known_size && address - a.base != measured)
+        throw Failure{std::format("{} changed during disassembly", a.input)};
+    out.finish();
     return 0;
 }
 
@@ -190,7 +250,13 @@ int cmd_profile(const Args& a) {
         for (uint32_t pc = s.address; pc < s.end(); pc += 4, ++words) ++counts[ppc::decode(dol.u32(pc)).op];
     }
     std::vector<std::pair<ppc::Op, uint64_t>> sorted(counts.begin(), counts.end());
-    std::ranges::sort(sorted, [](const auto& x, const auto& y) { return x.second > y.second; });
+    const auto label = [](ppc::Op op) -> std::string_view {
+        return op == ppc::Op::invalid ? "(not an instruction)" : ppc::spec(op).name;
+    };
+    std::ranges::sort(sorted, [&](const auto& x, const auto& y) {
+        if (x.second != y.second) return x.second > y.second;
+        return label(x.first) < label(y.first);
+    });
     std::println("{} words in text sections, {} distinct instructions", words,
                  sorted.size() - (counts.contains(ppc::Op::invalid) ? 1 : 0));
     uint64_t paired = 0, privileged = 0, floating = 0;
@@ -199,8 +265,7 @@ int cmd_profile(const Args& a) {
         if (s.flags & ppc::kPaired) paired += n;
         if (s.flags & ppc::kPrivileged) privileged += n;
         if (s.flags & ppc::kFloat) floating += n;
-        std::println("{:>10} {:6.3f}%  {}", n, 100.0 * double(n) / double(words),
-                     op == ppc::Op::invalid ? std::string_view("(not an instruction)") : s.name);
+        std::println("{:>10} {:6.3f}%  {}", n, 100.0 * double(n) / double(words), label(op));
     }
     std::println("floating point {}, paired single {}, privileged {}", floating, paired, privileged);
     return 0;
@@ -212,8 +277,7 @@ int cmd_cfg(const Args& a) {
     cfg.run();
     std::print("{}", cfg.summary());
     if (a.json) {
-        std::ofstream f(native_path(*a.json), std::ios::binary);
-        if (!(f << cfg.to_json())) throw Failure{std::format("cannot write {}", *a.json)};
+        write_text_file(native_path(*a.json), cfg.to_json());
     }
     return 0;
 }
@@ -258,11 +322,14 @@ struct PlanRange {
     std::string plan, library;
 };
 std::vector<PlanRange> load_plan(const std::string& path) {
-    std::ifstream f(native_path(path));
+    std::ifstream f(native_path(path), std::ios::binary);
     if (!f) throw Failure{std::format("cannot read {}", path)};
     std::vector<PlanRange> out;
     std::string line;
     for (unsigned n = 1; std::getline(f, line); ++n) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.find('\0') != std::string::npos)
+            throw Failure{std::format("{}:{}: embedded NUL in plan", path, n)};
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> col;
         for (size_t i = 0;;) {
@@ -273,13 +340,23 @@ std::vector<PlanRange> load_plan(const std::string& path) {
         }
         if (col.size() != 4 || (col[2] != "lift" && col[2] != "replace" && col[2] != "drop"))
             throw Failure{std::format("{}:{}: expected start, end, lift|replace|drop, library", path, n)};
-        PlanRange r{parse_u32("0x" + col[0]), parse_u32("0x" + col[1]), col[2], col[3]};
+        PlanRange r{0, 0, col[2], col[3]};
+        try {  // (a bad number said with the plan's file and line, as every other mistake in it)
+            r.start = parse_u32("0x" + col[0]);
+            r.end = parse_u32("0x" + col[1]);
+        } catch (const Failure& error) {
+            throw Failure{std::format("{}:{}: {}", path, n, error.message)};
+        }
         if (r.end <= r.start) throw Failure{std::format("{}:{}: empty range", path, n)};
-        for (const PlanRange& o : out)  // disjoint, or one inside the other
+        for (const PlanRange& o : out) {  // disjoint, or one inside the other
+            if (r.start == o.start && r.end == o.end && (r.plan != o.plan || r.library != o.library))
+                throw Failure{std::format("{}:{}: {:08X}-{:08X} has conflicting plan rows", path, n, r.start, r.end)};
             if (r.start < o.end && o.start < r.end && !(r.start >= o.start && r.end <= o.end) && !(o.start >= r.start && o.end <= r.end))
                 throw Failure{std::format("{}:{}: {:08X}-{:08X} overlaps {:08X}-{:08X} without nesting", path, n, r.start, r.end, o.start, o.end)};
+        }
         out.push_back(std::move(r));
     }
+    if (!f.eof() || f.bad()) throw Failure{std::format("cannot read the complete plan {}", path)};
     return out;
 }
 
@@ -294,19 +371,14 @@ std::string cpp_string(std::string_view s) {
     return q + "\"";
 }
 
-const char* native_memory_helper(const Dol& dol, const Function& f) {
+// A memory routine with a native fast path (builds.hpp's MemoryRoutine) at its address in the build lifted.
+struct NativeRoutine {
+    uint32_t address, size;
+    std::string_view digest;
+    const char* helper;
+};
+const char* native_memory_helper(const Dol& dol, const Function& f, std::span<const NativeRoutine> routines) {
     // Only use a fast path when the lifted routine has the verified SDK instructions.
-    static constexpr struct {
-        uint32_t address, size;
-        std::string_view digest;
-        const char* helper;
-    } routines[] = {
-        {0x80005FB4u, 0x50, "2ae30d938e412adf2364d7d2c9768f1b36c4b0bcefaf934345ec62b428b2a046", "try_native_memcpy_2007"},
-        {0x80006004u, 0xB4, "5c05dd3ef66ec373c547f7d833fbd49a94758ee85bb65eea3509074be3e9c792", "try_native_fill_mem"},
-        {0x801DAF34u, 0x1C, "f58f7c8d679971405aab2dad8962c759a9df2175d01e58db592f9ae361e706db", "try_native_strlen"},
-        {0x801CEA8Cu, 0x4C, "ab681fe16038d8d49dd2cb6d793333d30bdf07835454dd43af45f03296fe3bcd", "try_native_memcmp"},
-        {0x801D2BDCu, 0x40, "24e8c9534c8f394b64dc4a77d2b554b37dffe12239c2edb866851283eac57039", "try_native_strncmp"},
-    };
     for (const auto& routine : routines) {
         if (f.start == routine.address && f.end - f.start == routine.size &&
             sha256_hex(dol.image().subspan(f.start - dol.base(), routine.size)) == routine.digest)
@@ -315,11 +387,203 @@ const char* native_memory_helper(const Dol& dol, const Function& f) {
     return nullptr;
 }
 
-int cmd_lift(const Args& a) {
-    if (!a.out) throw Failure{"lift needs -o <directory>"};
+constexpr std::string_view kLiftedBanner = "// Generated by qilin lift: do not edit, do not commit.\n";
+
+void remove_old_chunks(const std::filesystem::path& dir, size_t files) {
+    std::vector<std::filesystem::path> obsolete;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        const std::string name = utf8_path(entry.path().filename());
+        if (!name.starts_with("lifted_") || !name.ends_with(".cpp")) continue;
+        const auto number = std::string_view(name).substr(7, name.size() - 11);
+        size_t index = 0;
+        const auto [end, ec] = std::from_chars(number.data(), number.data() + number.size(), index);
+        if (ec != std::errc{} || end != number.data() + number.size() ||
+            index < files || name != std::format("lifted_{:03}.cpp", index)) continue;
+        if (entry.symlink_status().type() != std::filesystem::file_type::regular) continue;
+        std::ifstream old(entry.path(), std::ios::binary);
+        std::array<char, kLiftedBanner.size()> header;
+        old.read(header.data(), static_cast<std::streamsize>(header.size()));
+        const bool generated = old && std::string_view(header.data(), header.size()) == kLiftedBanner;
+        old.close();
+        if (generated) obsolete.push_back(entry.path());
+    }
+    for (const auto& path : obsolete) std::filesystem::remove(path);
+}
+
+// The disc a main.dol is from: its game ID from the disc header beside it (sys/boot.bin), and its
+// revision from the disc's own header (disc/header.bin in Dolphin's layout: the partition's
+// sys/boot.bin says 0 on Punch-Out!!'s revision 1 too), else from sys/boot.bin; else --game's ID; else,
+// for a main.dol that is a described build, that build's. Empty without any of them.
+struct Disc {
+    std::string id;
+    int revision = -1;
+};
+Disc disc_of(const Args& a, const Dol& dol) {
+    Disc d;
+    const auto sys = native_path(a.input).parent_path();
+    const auto read_header = [](const std::filesystem::path& p, char (&header)[8]) {
+        std::ifstream f(p, std::ios::binary);
+        return f && f.read(header, sizeof header);
+    };
+    char header[8] = {};
+    if (read_header(sys / "boot.bin", header)) {
+        d.id.assign(header, 6);
+        d.revision = static_cast<unsigned char>(header[7]);
+        for (const char c : d.id)
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')))
+                throw Failure{std::format("{} isn't a disc header (its game ID is unreadable)", utf8_path(sys / "boot.bin"))};
+        char disc[8] = {};
+        if (read_header(sys.parent_path() / "disc" / "header.bin", disc) && std::string_view(disc, 6) == d.id)
+            d.revision = static_cast<unsigned char>(disc[7]);
+    }
+    if (a.game) {
+        // (It goes into the generated build_record.cpp and the plan's file name: the same letters a disc header's ID may have.)
+        if (a.game->size() != 6 || !std::ranges::all_of(*a.game, [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'); }))
+            throw Failure{std::format("--game {}: a disc's game ID, as R7PE01", *a.game)};
+        if (d.id.empty()) d.id = *a.game;
+        else if (family(d.id) != family(*a.game))
+            throw Failure{std::format("{} is the disc header of {}, not of {} (--game)", utf8_path(sys / "boot.bin"), d.id, *a.game)};
+    }
+    const Build* known = build_for(dol.sha256, "");
+    if (d.id.empty() && known) d.id = std::string(known->disc_id);
+    if (known && family(known->disc_id) == family(d.id)) d.revision = static_cast<int>(known->revision);
+    return d;
+}
+
+std::string file_sha1(const std::string& path) {
+    std::ifstream f(native_path(path), std::ios::binary);
+    if (!f) throw Failure{std::format("cannot read {}", path)};
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (f.bad()) throw Failure{std::format("cannot read {}", path)};
+    return sha1_hex(bytes);
+}
+
+// The places in `dol`, by their shape (a Failure for a game the tool has no description of).
+sdk::Result find_places(const Dol& dol, const std::string& sha1, const Disc& disc) {
+    sdk::Result r = sdk::match(dol, sha1, disc.id);
+    if (!r.problem.empty()) throw Failure{r.problem};
+    return r;
+}
+std::string build_name(const sdk::Result& r, const Disc& disc) {
+    std::string text = std::format("{} revision {} ({} {} build", disc.id, disc.revision, r.standing() == "unchecked" ? "an" : "a", r.standing());
+    if (r.build) text += std::format(": {}", r.build->source);
+    return text + ")";
+}
+// What the game needs and wasn't found, by name; where a known build's description says otherwise.
+std::string places_failure(const sdk::Result& r, const Disc& disc) {
+    std::string text = build_name(r, disc);
+    if (!r.missing.empty()) {
+        text += std::format(": {} of the {} places the runtime uses weren't found by their shape:", r.missing.size(), r.found.size());
+        for (const std::string_view m : r.missing) text += std::format(" {}", m);
+        text += std::format(". Its code differs there from every build the tool knows ({}): recomp/src/builds.cpp and "
+                            "tools/analysis/sdk_fingerprints.py say how to describe it.", r.game ? r.game->disc_id : "");
+    }
+    if (!r.disagree.empty()) text += ": found elsewhere than its description says:";
+    for (const std::string& d : r.disagree) text += std::format("\n  {}", d);
+    return text;
+}
+std::string absent_note(const sdk::Result& r) {
+    std::string text;
+    for (const std::string_view m : r.absent) text += std::format(" {}", m);
+    return text.empty() ? text : std::format("not found (only a feature needs them, which is off in this build):{}", text);
+}
+
+int cmd_sdk(const Args& a) {
     const Dol dol = load_dol(a.input);
+    const Disc disc = disc_of(a, dol);
+    if (disc.id.empty()) throw Failure{"no disc header beside the main.dol (sys/boot.bin): name the game with --game <ID>"};
+    const sdk::Result r = find_places(dol, file_sha1(a.input), disc);
+    Output out(a.out);
+    std::println(out.get(), "// {}, main.dol SHA-256 {}", build_name(r, disc), dol.sha256);
+    for (const auto& [name, address] : r.found) std::println(out.get(), "{:08X} {}", address, name);
+    out.finish();
+    size_t n = 0;
+    for (const auto& f : r.found) n += f.second != 0;
+    std::println(stderr, "{} of {} found{}", n, r.found.size(), r.ok() ? std::string() : "; " + places_failure(r, disc));
+    if (r.ok() && !r.absent.empty()) std::println(stderr, "{}", absent_note(r));
+    return r.ok() ? 0 : 1;
+}
+
+// build_record.cpp (runtime/include/qilin/rt/lifted_build.hpp): what the runtime chooses its description of the game by.
+std::string build_record(const Dol& dol, const std::string& sha1, const Disc& disc, const sdk::Result* r, const sdk::Boot& boot) {
+    std::string text = "// Generated by qilin lift: do not edit, do not commit.\n"
+                       "// The build lifted (qilin/rt/lifted_build.hpp): its hashes, its disc, its start-up addresses and where\n"
+                       "// the places the runtime uses were found by their shape.\n"
+                       "#include \"qilin/rt/lifted_build.hpp\"\n\nnamespace qilin::gen {\nnamespace {\n"
+                       "constexpr ::qilin::lifted::Symbol kSymbols[] = {\n";
+    unsigned count = 0;
+    if (r)
+        for (const auto& [name, address] : r->found) {
+            text += std::format("    {{\"{}\", 0x{:08X}u}},\n", name, address);
+            ++count;
+        }
+    if (!count) text += "    {\"\", 0u},\n";
+    text += "};\n}  // namespace\n";
+    text += std::format("extern const ::qilin::lifted::Build kLiftedBuild = {{\"{}\", \"{}\", \"{}\", {}u, \"{}\",\n"
+                        "    {{0x{:08X}u, 0x{:08X}u, 0x{:08X}u, 0x{:08X}u, 0x{:08X}u, 0x{:08X}u, 0x{:08X}u, 0x{:08X}u}},\n"
+                        "    kSymbols, {}u}};\n}}  // namespace qilin::gen\n",
+                        dol.sha256, sha1, r ? disc.id : std::string(), disc.revision < 0 ? 0 : disc.revision,
+                        r ? r->standing() : std::string_view(), boot.stack_top, boot.sda_base, boot.sda2_base, boot.rom_copy_info,
+                        boot.bss_init_info, boot.init_user, boot.main, boot.exit, count);
+    return text;
+}
+
+// --plans <dir>: the build's own library plan, <dir>/<ID>.tsv for a supported build, else
+// <dir>/<ID>_<rr>.tsv (identify's "plan"), into a.plan. A plan taken so is the build's own.
+void take_plan(Args& a, const Disc& disc, bool supported, const std::string& name) {
+    if (!a.plans) return;
+    if (a.plan) throw Failure{"lift takes --plan or --plans, not both"};
+    if (disc.id.empty()) throw Failure{"--plans needs the disc header beside main.dol (sys/boot.bin), or --game <ID>"};
+    const std::string plan = supported ? disc.id : std::format("{}_{:02}", disc.id, disc.revision < 0 ? 0 : disc.revision);
+    const auto root = native_path(*a.plans);
+    auto path = root / (plan + ".tsv");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) path = root / plan / "plan.tsv";
+    if (!std::filesystem::is_regular_file(path, ec))
+        throw Failure{std::format("{}: no library plan of its own in {} ({}.tsv). It needs one (data/{}/plan.tsv, made from this main.dol "
+                                  "with tools/analysis/identify_libraries.py --plan-out)",
+                                  name, *a.plans, plan, plan)};
+    a.plan = utf8_path(path);
+    a.plans.reset();
+}
+
+int cmd_lift(const Args& given) {
+    Args a = given;
+    if (!a.out) throw Failure{"lift needs -o <directory>"};
+    if (a.plan && a.plans) throw Failure{"lift takes --plan or --plans, not both"};
+    const Dol dol = load_dol(a.input);
+    // The build: with a disc header (or --game, or a main.dol a description knows by its SHA-256),
+    // its places by their shape and its start-up by __start's, stopping here, naming them, if what
+    // the runtime needs isn't found (sdk_match.hpp).
+    const Disc disc = disc_of(a, dol);
+    const std::string sha1 = file_sha1(a.input);
+    std::optional<sdk::Result> places;
+    const sdk::Boot boot = sdk::find_boot(dol);
+    std::vector<NativeRoutine> routines;
+    if (!disc.id.empty()) {
+        places = find_places(dol, sha1, disc);
+        if (!places->ok()) throw Failure{places_failure(*places, disc)};
+        const bool supported = places->build && places->build->checked();
+        const bool own_plan = a.plans.has_value();
+        take_plan(a, disc, supported, std::format("{}, main.dol SHA-256 {}", build_name(*places, disc), dol.sha256));
+        if (!boot.complete() && !supported)
+            throw Failure{std::format("{}: __start's shape isn't the one the tool knows; not found: {}", build_name(*places, disc), boot.missing())};
+        // A library plan is a supported build's address ranges: another build's code is elsewhere.
+        if (a.plan && !supported && !own_plan)
+            throw Failure{std::format("{}, main.dol SHA-256 {}: the places the runtime uses were all found by their shape, but the "
+                                      "library plan {} is {}'s address ranges, and this build needs its own "
+                                      "(tools/analysis/identify_libraries.py --plan-out, from this main.dol)",
+                                      build_name(*places, disc), dol.sha256, *a.plan, places->game->disc_id)};
+        if (!places->absent.empty()) std::println(stderr, "qilin: {}: {}", build_name(*places, disc), absent_note(*places));
+        for (const MemoryRoutine& m : places->game->memory_routines)
+            if (const uint32_t at = (*places)[m.place]) routines.push_back({at, m.size, m.digest, m.helper});
+    }
     Cfg cfg(dol);
     cfg.run();
+    if (places && places->build && places->build->checked()) {  // its description against its own code (builds.hpp)
+        const std::string wrong = verify_build(*places->build, dol, [&](uint32_t at) { return cfg.functions().contains(at); });
+        if (!wrong.empty()) throw Failure{std::format("{}: its description doesn't agree with its code:\n{}", build_name(*places, disc), wrong)};
+    }
     const std::vector<PlanRange> plan = a.plan ? load_plan(*a.plan) : std::vector<PlanRange>{};
     auto plan_of = [&](uint32_t start) -> const PlanRange* {
         if (!a.plan) return nullptr;
@@ -338,8 +602,7 @@ int cmd_lift(const Args& a) {
             std::ifstream old(dir / name, std::ios::binary);
             if (old && std::string(std::istreambuf_iterator<char>(old), {}) == text) return;
         }
-        std::ofstream f(dir / name, std::ios::binary);
-        if (!(f << text)) throw Failure{std::format("cannot write {}", utf8_path(dir / name))};
+        write_text_file(dir / name, text);
     };
 
     const size_t total = cfg.functions().size();
@@ -376,7 +639,7 @@ int cmd_lift(const Args& a) {
     auto flush = [&] {
         if (chunk.empty() && !a.files) return;
         write(std::format("lifted_{:03}.cpp", files++),
-              std::string("// Generated by qilin lift: do not edit, do not commit.\n#include \"functions.hpp\"\n") +
+              std::string(kLiftedBanner) + "#include \"functions.hpp\"\n" +
                   (chunk_has_native ? "#include \"qilin/rt/native_memory.hpp\"\n" : "") +
                   "\nnamespace qilin::gen {\nusing namespace ::qilin::rt;\n\n" + chunk + "}  // namespace qilin::gen\n");
         chunk.clear();
@@ -398,7 +661,7 @@ int cmd_lift(const Args& a) {
         input.single_leaf_only = a.leaf_single;  // (single mode as it was, to measure against)
         input.paired_vectors = !a.no_ps_vectors;  // (paired singles as two floats each, to measure against)
         input.callee_regs = callee_regs;         // (--full-sync: nothing known, everything goes back and forth)
-        const char* native = a.full_sync ? nullptr : native_memory_helper(dol, f);
+        const char* native = a.full_sync ? nullptr : native_memory_helper(dol, f, routines);
         if (native) input.native_entry = std::format("    if ({}(c)) return;\n", native);
         const Lifted l = lift(input);
         if (l.ok) {
@@ -426,6 +689,8 @@ int cmd_lift(const Args& a) {
     write("functions.hpp", header);
     write("table.cpp", table);
     write("unlifted.txt", unlifted);
+    write("build_record.cpp", build_record(dol, sha1, disc, places ? &*places : nullptr, boot));
+    remove_old_chunks(dir, files);
 
     size_t insns = 0;
     for (const auto& [start, f] : cfg.functions()) insns += f.insns.size();
@@ -476,15 +741,62 @@ int cmd_identify(int argc, char** argv) {
     return id.code;
 }
 
+// The launcher's contract (extract.hpp): exit 0 extracted, 4 needs Dolphin, 2 anything else;
+// one line on standard output when it worked, on standard error when it didn't.
+int cmd_extract(int argc, char** argv) {
+    std::optional<std::string> image, out;
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view a = argv[i];
+        if ((a == "--out" || a == "-o") && i + 1 < argc) {
+            out = argv[++i];
+        } else if (!a.starts_with("-") && !image) {
+            image = std::string(a);
+        } else {
+            std::println(stderr, "qilin extract: unexpected argument {}", a);
+            return 2;
+        }
+    }
+    if (!image || !out) {
+        std::println(stderr, "usage: qilin extract <image> --out <folder>");
+        return 2;
+    }
+    Extracted result;
+    try {
+        result = extract_image(native_path(*image), native_path(*out));
+    } catch (const std::exception& e) {
+        result = Extracted{2, std::format("The recompiler failed: {}.", e.what())};
+    }
+    std::println(result.code == 0 ? stdout : stderr, "{}", result.message);
+    std::fflush(stdout);
+    return result.code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     // Windows: the arguments in UTF-8 from the UTF-16 command line, not the
     // ANSI code page (a folder named in Japanese, or one with accents on a Japanese system).
-    const qilin::CommandLine command_line(argc, argv);
-    argc = command_line.count();
-    argv = command_line.values();
+    // A name Windows can't give in UTF-8 (an unpaired surrogate) is said in the commands' own
+    // way, identify's JSON and exit 2, rather than ending the program unexplained.
+    std::optional<qilin::CommandLine> command_line;
+    try {
+        command_line.emplace(argc, argv);
+    } catch (const std::exception& e) {
+        const std::string why = std::format("The command line can't be read ({}): rename the file or folder, whose name has "
+                                            "characters Windows can't pass on, and try again.", e.what());
+        if (argc >= 2 && std::string_view(argv[1]) == "identify") {
+            Identity id;
+            id.message = why;
+            std::print("{}", to_json(id));
+        } else {
+            std::println(stderr, "qilin: {}", why);
+        }
+        return 2;
+    }
+    argc = command_line->count();
+    argv = command_line->values();
     if (argc >= 2 && std::string_view(argv[1]) == "identify") return cmd_identify(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "extract") return cmd_extract(argc, argv);
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
         std::println("qilin " QILIN_VERSION);
         return 0;
@@ -500,6 +812,7 @@ int main(int argc, char** argv) {
         if (a.command == "coverage") return cmd_coverage(a);
         if (a.command == "suspects") return cmd_suspects(a);
         if (a.command == "lift") return cmd_lift(a);
+        if (a.command == "sdk") return cmd_sdk(a);
         return usage();
     } catch (const Failure& f) {
         std::println(stderr, "qilin: {}", f.message);

@@ -157,11 +157,15 @@ def main():
     env["CMAKE_BUILD_PARALLEL_LEVEL"] = str(a.jobs)
     java_home = env.get("JAVA_HOME")
     sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
-    if not java_home or not sdk:
-        raise RuntimeError("Open " + SETUP + " to prepare this PC, or follow the manual setup in README.txt.")
+    # (Named: on Linux or macOS, following the manual steps, "open the setup .exe" helped nobody.)
+    missing = [name for name, value in (("JAVA_HOME (a JDK 17)", java_home), ("ANDROID_HOME (the Android SDK)", sdk)) if not value]
+    if missing:
+        raise RuntimeError("Set " + " and ".join(missing) + " (README.txt, the manual build), or on Windows open " + SETUP +
+                           " to prepare this PC.")
     java = Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")
     if not java.is_file():
-        raise RuntimeError("Java was not found. Click Install dependencies in the desktop builder.")
+        raise RuntimeError("Java was not found in JAVA_HOME (" + java_home + "): set it to a JDK 17, or on Windows click "
+                           "Install dependencies in " + SETUP + ".")
     identity = fingerprint(kit, disc, tools)
     marker = work / ".qilin-android-build.json"
     if work.exists() and any(work.iterdir()):

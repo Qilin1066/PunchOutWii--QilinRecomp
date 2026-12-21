@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -34,6 +35,7 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "disc_folder.hpp"
 #include "audio.hpp"
 #include "enhance.hpp"
 #include "interp.hpp"
@@ -42,6 +44,7 @@
 #include "gpu.hpp"
 #include "input.hpp"
 #include "menu.hpp"
+#include "mii_db.hpp"
 #include "os.hpp"
 #include "priority.hpp"
 #include "profile.hpp"
@@ -51,8 +54,10 @@
 #include "build.hpp"
 #include "qilin/command_line.hpp"
 #include "qilin/host/paths.hpp"
+#include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/options.hpp"
 #include "qilin/rt/report.hpp"
 #include "renderer.hpp"
 #include "texture.hpp"
@@ -60,6 +65,8 @@
 #include "qilin/host/audio.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/host/pacing.hpp"
+#include "qilin/host/refresh_rate.hpp"
+#include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_messagebox.h>
 #include <SDL3/SDL_timer.h>
@@ -101,17 +108,24 @@
 #define PUNCHOUT_VERSION "?"
 #endif
 
-// The lifted code's tables (qilin lift's table.cpp and replaced.cpp), declared
-// here rather than through its functions.hpp, so this file builds without the
+// The lifted code's tables (qilin lift's table.cpp and replaced.cpp) and its
+// record of the build it was lifted from (build_record.cpp), declared here
+// rather than through its functions.hpp, so this file builds without the
 // lifted code (the Windows download's prebuilt part, tools/player-kit).
 namespace qilin::gen {
 extern const ::qilin::rt::FunctionEntry kFunctions[];
 extern const unsigned kFunctionCount;
 extern const ::qilin::rt::ReplacedEntry kReplaced[];
 extern const unsigned kReplacedCount;
+extern const ::qilin::lifted::Build kLiftedBuild;
 }  // namespace qilin::gen
+// Handed over before main runs: boot.cpp chooses the build by it (build.hpp).
+[[maybe_unused]] static const bool g_lifted_build_known = (qilin::lifted::g_build = &qilin::gen::kLiftedBuild, true);
 
 namespace {
+// Where the OK of the game's one-button notices is, as the pointer's y (-1 to 1, up): measured on the
+// save and no-Mii notices, and where the picture checks' scripts point to press it (picture_scenes.json).
+constexpr float kNoticeOkY = -0.55f;
 struct Press {
     double at;
     uint32_t button;
@@ -123,7 +137,8 @@ std::vector<Press> scripted_input(const char* text) {
         uint32_t bit;
     } kNames[] = {{"Up", h::kPadUp}, {"Down", h::kPadDown}, {"Left", h::kPadLeft}, {"Right", h::kPadRight}, {"A", h::kPadA},
                   {"B", h::kPadB},   {"X", h::kPadX},       {"Y", h::kPadY},       {"Start", h::kPadStart}, {"Back", h::kPadBack},
-                  {"Guide", h::kPadGuide}};
+                  {"Guide", h::kPadGuide}, {"Click", h::kPadClick}, {"LB", h::kPadLB}, {"RB", h::kPadRB},
+                  {"LT", h::kPadLT},  {"RT", h::kPadRT}, {"L3", h::kPadL3}, {"R3", h::kPadR3}};
     std::vector<Press> out;
     std::string all = text ? text : "";
     size_t at = 0;
@@ -131,8 +146,18 @@ std::vector<Press> scripted_input(const char* text) {
         const size_t end = std::min(all.find(',', at), all.size());
         const std::string item = all.substr(at, end - at);
         const size_t sep = item.find('@');
-        for (const auto& n : kNames)
-            if (sep != std::string::npos && item.substr(0, sep) == n.name) out.push_back({std::atof(item.c_str() + sep + 1), n.bit});
+        // (A mistake is said: a scripted check that silently lost a press failed far from the cause.)
+        bool taken = false;
+        if (sep != std::string::npos) {
+            const auto seconds = qilin::rt::parse_finite_real(std::string_view(item).substr(sep + 1));
+            if (seconds && *seconds >= 0.0) {
+                for (const auto& n : kNames)
+                    if (std::string_view(item).substr(0, sep) == n.name) out.push_back({*seconds, n.bit}), taken = true;
+            }
+        }
+        if (!taken && !item.empty())
+            qilin::rt::log("scripted input: '%s' isn't <button>@<seconds> (buttons: Up Down Left Right A B X Y Start Back Guide "
+                           "Click LB RB LT RT L3 R3): left out", item.c_str());
         at = end + 1;
     }
     return out;
@@ -205,8 +230,8 @@ void match_retrace_to_display(qilin::host::Display& display) {
         auto* window = static_cast<SDL_Window*>(display.sdl_window());
         const SDL_DisplayMode* m = window ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)) : nullptr;
         if (m) {
-            uint32_t n = static_cast<uint32_t>(m->refresh_rate_numerator), d = static_cast<uint32_t>(m->refresh_rate_denominator);
-            if (n == 0 || d == 0) n = static_cast<uint32_t>(std::lround(m->refresh_rate * 1000.0)), d = 1000;
+            const auto refresh = qilin::host::display_refresh(m->refresh_rate_numerator, m->refresh_rate_denominator, m->refresh_rate);
+            uint32_t n = refresh.num, d = refresh.den;
             display_hz = d ? double(n) / double(d) : 0;
             // (Fullscreen may pick a 300, 360 or 480 Hz mode as even: locking only to
             // multiples up to 4 left such a mode free-running, with uneven frames.)
@@ -402,7 +427,11 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
 // there (wherever the SDK keeps them). No game runs: only that one function.
 static int check_speaker_decoder() {
     namespace rt = qilin::rt;
-    constexpr uint32_t kEncode = 0x802166B4u, kState = 0x80F00000u, kPcm = 0x80F00100u, kOut = 0x80F00200u;
+    constexpr uint32_t kState = 0x80F00000u, kPcm = 0x80F00100u, kOut = 0x80F00200u;  // (scratch MEM1)
+    const uint32_t kEncode = punchout::build::find("WENCGetEncodeData");
+    if (!kEncode) rt::fatal(nullptr, "--check-speaker: this build's WENCGetEncodeData wasn't found when it was lifted");
+    const uint32_t stack_top = punchout::build::at("_stack_addr"), sda2 = punchout::build::at("_SDA2_BASE_"),
+                   sda = punchout::build::at("_SDA_BASE_");
     rt::Cpu c = rt::new_cpu();
     rt::set_thread_cpu(&c);
     unsigned blocks = 0, exact = 0;
@@ -425,7 +454,7 @@ static int check_speaker_decoder() {
                 pcm[i] = static_cast<int16_t>(std::clamp(v, -32768.0, 32767.0));
                 rt::poke16(kPcm + 2 * uint32_t(i), static_cast<uint16_t>(pcm[i]));
             }
-            c.r[1] = punchout::build::kStackTop - 0x100, c.r[2] = punchout::build::kSdaBase2, c.r[13] = punchout::build::kSdaBase;
+            c.r[1] = stack_top - 0x100, c.r[2] = sda2, c.r[13] = sda;
             c.r[3] = kState, c.r[4] = block == 0 ? 0 : 1, c.r[5] = kPcm, c.r[6] = 40, c.r[7] = kOut;
             rt::call(c, kEncode);
             int16_t out[40];
@@ -462,6 +491,10 @@ static int run(int argc, char** argv) {  // (main is at the end: iOS's disc from
 int main(int argc, char** argv) {
 #endif
     namespace rt = qilin::rt;
+    // The build (rt::build: the game, its version and the platform), before a usage error's message,
+    // first in the log and named in a fatal error's or a crash's report (which may be sent on its own,
+    // or be all that is left of a log past its 64 MiB).
+    rt::set_build("Punch-Out!! QilinRecomp " PUNCHOUT_VERSION);
     // Windows: the arguments in UTF-8 from the UTF-16 command line, not the
     // ANSI code page (a disc folder named in Japanese, or one with accents on a Japanese system).
     const qilin::CommandLine command_line(argc, argv);
@@ -474,17 +507,37 @@ int main(int argc, char** argv) {
     // sleep to a retrace could end a whole frame late. Ended with the process.
     timeBeginPeriod(1);
 #endif
-    punchout::tune_process();  // Windows 11: no throttling when the window is hidden or covered
+    punchout::tune_process();  // Windows: above-normal priority; no throttling when the window is hidden or covered
     // The main loop presents frames: ahead of shader compiles and cache saves.
     punchout::set_this_thread_priority(punchout::Priority::high);
     bool headless = false, offscreen = false;
+    // PUNCHOUT_SCALE: 1 to 8, or 0 for the settings' own (auto included); anything else is said and
+    // left out, where it was dropped without a word.
+    const auto scale_override = [] () -> std::optional<int> {
+        const char* text = std::getenv("PUNCHOUT_SCALE");
+        if (!text || !*text) return std::nullopt;
+        const auto n = rt::env_integer<int>("PUNCHOUT_SCALE");
+        if (!n || *n < 0 || *n > 8) {
+            rt::log("PUNCHOUT_SCALE=%s isn't an internal resolution (1 to 8, or 0 for the settings'): left out", text);
+            return std::nullopt;
+        }
+        if (*n == 0) return std::nullopt;
+        return n;
+    }();
     const char* folder = nullptr;
     // --bench-record <file.dff> [times]: time the recorder on a captured frame (gpu.hpp).
     const char* bench_dff = nullptr;
     unsigned bench_times = 200;
     if (argc >= 3 && std::strcmp(argv[1], "--bench-record") == 0) {
         bench_dff = argv[2];
-        if (argc >= 4) bench_times = unsigned(std::max(1, std::atoi(argv[3])));
+        if (argc >= 4) {
+            const auto times = rt::parse_integer<int>(argv[3]);
+            if (!times) {
+                std::fprintf(stderr, "%s\n--bench-record: invalid count: %s\n", rt::build(), argv[3]);
+                return 2;
+            }
+            bench_times = static_cast<unsigned>(std::max(1, *times));
+        }
         folder = argv[2];
         argc = 1;  // nothing else to read
     }
@@ -494,7 +547,14 @@ int main(int argc, char** argv) {
     unsigned render_loops = 1;
     if (argc >= 4 && std::strcmp(argv[1], "--render-dff") == 0) {
         render_dff = argv[2], render_out = argv[3];
-        if (argc >= 5) render_loops = unsigned(std::max(1, std::atoi(argv[4])));
+        if (argc >= 5) {
+            const auto loops = rt::parse_integer<int>(argv[4]);
+            if (!loops) {
+                std::fprintf(stderr, "%s\n--render-dff: invalid count: %s\n", rt::build(), argv[4]);
+                return 2;
+            }
+            render_loops = static_cast<unsigned>(std::max(1, *loops));
+        }
         folder = argv[2];
         argc = 1;
     }
@@ -508,6 +568,7 @@ int main(int argc, char** argv) {
         else folder = nullptr, i = argc;  // too many: usage
     }
     if (!folder) {
+        std::fprintf(stderr, "%s\n", rt::build());
         std::fprintf(stderr, "usage: punchout [--headless | --offscreen] <folder with the extracted disc: sys/main.dol, sys/boot.bin, files/>\n"
                              "       punchout --bench-record <file.dff> [times] | --render-dff <file.dff> <out.ppm> [loops]\n"
                              "       punchout --check-speaker <folder>\n");
@@ -520,7 +581,7 @@ int main(int argc, char** argv) {
     if (!bench_dff && !render_dff && !check_speaker && !qilin::host::lock_user_folder(3000)) {
         const std::string text = "Punch-Out!! is already running with the data folder " + qilin::utf8_path(qilin::host::user_folder()) +
                                  ". Close it first: two copies would overwrite each other's saves and settings.";
-        std::fprintf(stderr, "punchout: %s\n", text.c_str());
+        std::fprintf(stderr, "%s\npunchout: %s\n", rt::build(), text.c_str());
         if (!headless && !offscreen) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Punch-Out!!", text.c_str(), nullptr);
         return 3;
     }
@@ -557,20 +618,25 @@ int main(int argc, char** argv) {
         }
     }
 #endif
-    // The build, first in the log and named again in a fatal error's or a crash's report (which may
-    // be sent on its own, or be all that is left of a log past its 64 MiB).
-    rt::set_build("Punch-Out!! QilinRecomp " PUNCHOUT_VERSION);
-    rt::log("Punch-Out!! QilinRecomp %s", PUNCHOUT_VERSION);
+#if defined(_WIN32)
+    // A fatal error (a disc folder that isn't one, a file that can't be read) in a box too, when
+    // the game has a window and nobody reads its output: started from Explorer, a shortcut or the
+    // Play .bat files, its console closes with it and takes the message along. Not when stderr
+    // goes to a file or a pipe: the launcher shows run-errors.log itself, and the tests read it.
+    // (From Wii Fit QilinRecomp.)
+    if (!headless && !offscreen && !bench_dff && !render_dff && !check_speaker) {
+        const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+        if (err == nullptr || err == INVALID_HANDLE_VALUE || GetFileType(err) == FILE_TYPE_CHAR) {
+            static const std::string where = "\n\nThe log has more: " + qilin::utf8_path(qilin::host::user_folder() / "punchout.log");
+            rt::on_fatal([](const char* message) {
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Punch-Out!!", (message + where).c_str(), nullptr);
+            });
+        }
+    }
+#endif
+    rt::log("%s", rt::build());  // (the build, first in the log)
     rt::init({std::span(qilin::gen::kFunctions, qilin::gen::kFunctionCount),
               std::span(qilin::gen::kReplaced, qilin::gen::kReplacedCount)});
-    rt::provide(punchout::os_replacements());
-    rt::provide(punchout::dvd_replacements());
-    rt::provide(punchout::vi_replacements());
-    rt::provide(punchout::thread_replacements());
-    rt::provide(punchout::sc_replacements());
-    rt::provide(punchout::wpad_replacements());
-    rt::provide(punchout::nand_replacements());
-    rt::provide(punchout::mtxtag::replacements());  // the tagged matrix loader: pictures between frames (interp.hpp)
     punchout::init_hardware();
     if (bench_dff) {  // then out at once: the GPU thread is waiting, and exit's destructors would wait for it
         const int code = punchout::bench_recording(bench_dff, bench_times);
@@ -589,7 +655,7 @@ int main(int argc, char** argv) {
         o.picture.smooth = false;
         qilin::host::Display display(o);
         unsigned scale = 1;
-        if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
+        if (scale_override) scale = static_cast<unsigned>(std::clamp(*scale_override, 1, 8));
         punchout::Renderer renderer(display.gpu(), scale, 1);
         renderer.set_true_color(std::getenv("PUNCHOUT_TRUE_COLOR") != nullptr);  // (the console's 18 bits unless asked)
         // Shown at its own size, a pixel for a pixel (4:3 for a 640x480 picture, in the middle of
@@ -600,12 +666,11 @@ int main(int argc, char** argv) {
         // picture from a captured frame, without the game).
         float wide_shape = 0;
         if (const char* a = std::getenv("PUNCHOUT_ASPECT")) {
-            unsigned aw = 0, ah = 0;
-            char hud[16] = "edges";
-            if (std::sscanf(a, "%u:%u,%15s", &aw, &ah, hud) < 2 || !aw || !ah) rt::fatal(nullptr, "PUNCHOUT_ASPECT: expected w:h[,hud], got %s", a);
-            const punchout::Hud place = std::strcmp(hud, "middle") == 0 ? punchout::Hud::middle
-                                        : std::strcmp(hud, "stretched") == 0 ? punchout::Hud::stretched : punchout::Hud::edges;
-            wide_shape = float(aw) / float(ah);
+            const auto aspect = rt::parse_diagnostic_aspect(a);
+            if (!aspect) rt::fatal(nullptr, "PUNCHOUT_ASPECT: expected w:h[,edges|middle|stretched], got %s", a);
+            const punchout::Hud place = aspect->hud == "middle" ? punchout::Hud::middle
+                                       : aspect->hud == "stretched" ? punchout::Hud::stretched : punchout::Hud::edges;
+            wide_shape = float(aspect->width) / float(aspect->height);
             punchout::enhance::set_aspect(wide_shape, 16.0f / 9.0f, place);
         }
         uint32_t shown_w = 0, shown_h = 0;
@@ -622,20 +687,47 @@ int main(int argc, char** argv) {
         if (!shown_w) rt::fatal(nullptr, "--render-dff: %s has no copy to the screen", render_dff);
         if (shown_w > 1280 || shown_h > 720) rt::fatal(nullptr, "--render-dff: a %ux%u picture doesn't fit the 1280x720 read back", shown_w, shown_h);
         const std::vector<uint8_t> px = display.read_back();
-        FILE* fp = rt::open_file(qilin::native_path(render_out), "wb");
-        if (!fp) rt::fatal(nullptr, "--render-dff: %s can't be written", render_out);
-        std::fprintf(fp, "P6\n%u %u\n255\n", shown_w, shown_h);
-        const uint32_t x0 = (1280 - shown_w) / 2, y0 = (720 - shown_h) / 2;
-        for (uint32_t y = 0; y < shown_h; ++y)
-            for (uint32_t x = 0; x < shown_w; ++x) std::fwrite(&px[(size_t(y0 + y) * 1280 + x0 + x) * 4], 1, 3, fp);
-        std::fclose(fp);
+        if (!rt::write_ppm(qilin::native_path(render_out), px, 1280, 720, shown_w, shown_h))
+            rt::fatal(nullptr, "--render-dff: %s can't be written", render_out);
         std::fflush(nullptr);
         std::_Exit(0);
     }
-    std::string restore_error;
-    if (!punchout::apply_save_restore(qilin::host::user_folder(), restore_error))
-        rt::fatal(nullptr, "save recovery: %s", restore_error.c_str());
-    punchout::load_game(qilin::native_path(folder));
+    // A restore that can't be carried out (the save locked by a sync or antivirus program, a
+    // read-only folder) is said on screen and the game starts with the save as it is: before, the
+    // game stopped, and a request kept for a retry stopped it at every start, with the menu that
+    // can cancel it out of reach.
+    std::string restore_error, restore_notice;
+    std::vector<std::filesystem::path> restored_files;
+    const bool restore_ok = punchout::apply_save_restore(qilin::host::user_folder(), restore_error, &restored_files);
+    // The Miis restored (even if a later request then failed): shared from now (nand_init's
+    // mii::prepare), not put back under the shared ones.
+    for (const auto& restored : restored_files) {
+        std::error_code same_error;
+        if (std::filesystem::equivalent(restored, qilin::host::user_folder() / "nand" / punchout::mii::kDatabasePath, same_error)) {
+            punchout::mii::restored_from_history();
+            break;
+        }
+    }
+    if (!restore_ok) {
+        rt::log("save recovery: %s; the game starts with the save as it is", restore_error.c_str());
+        restore_notice = "The save you chose couldn't be restored: " + restore_error +
+                         ". The game starts with the current save; choose the copy again in Game, Previous saves "
+                         "(or cancel it there), and close any program that may hold the save folder open.";
+    }
+    // The disc's folder as given, its DATA partition's inside it, or the disc around its sys folder;
+    // else what is wrong with it and what to do, before any file of it is opened (disc_folder.hpp).
+    const punchout::DiscFolder disc = punchout::find_disc_folder(qilin::native_path(folder));
+    if (!disc.problem.empty()) rt::fatal(nullptr, "%s", disc.problem.c_str());
+    if (!disc.note.empty()) rt::log("%s", disc.note.c_str());
+    punchout::load_game(disc.folder);  // (which build main.dol is: its natives at its places, from here on)
+    rt::provide(punchout::os_replacements());
+    rt::provide(punchout::dvd_replacements());
+    rt::provide(punchout::vi_replacements());
+    rt::provide(punchout::thread_replacements());
+    rt::provide(punchout::sc_replacements());
+    rt::provide(punchout::wpad_replacements());
+    rt::provide(punchout::nand_replacements());
+    rt::provide(punchout::mtxtag::replacements());  // the tagged matrix loader: pictures between frames (interp.hpp)
     if (check_speaker) std::_Exit(check_speaker_decoder());
 
     const std::filesystem::path data = qilin::host::user_folder();
@@ -670,6 +762,7 @@ int main(int argc, char** argv) {
         qilin::host::Display::Options o;
         o.title = "Punch-Out!!";
         o.headless = offscreen;
+        if (!offscreen) o.controller_history = data / "controller-paths";
         o.fullscreen = settings.fullscreen;
         o.monitor = settings.monitor;
         o.picture = punchout::picture_of(settings);
@@ -693,11 +786,26 @@ int main(int argc, char** argv) {
 #endif
             rt::log("internal resolution auto: %ux for a screen %d pixels high", scale, h);
         }
-        if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
+        if (scale_override) {
+            scale = static_cast<unsigned>(std::clamp(*scale_override, 1, 8));
+            rt::log("internal resolution %ux from PUNCHOUT_SCALE (the settings' choice is used without it)", scale);
+        }
         renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy, settings.msaa);
+        renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
         saving = renderer.get();
-        punchout::g_before_exit = [] { saving->save_now(); };
+        // The game leaving (its menu, a reset) ends the program without SDL running again: a pad
+        // rumbling then was never told to stop, and some (XInput, HIDAPI) kept buzzing. Stopped
+        // first, through SDL's own lock (this runs on a game thread).
+        punchout::g_before_exit = [] {
+            int n = 0;
+            if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
+                for (int i = 0; i < n; ++i)
+                    if (SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i])) SDL_RumbleGamepad(pad, 0, 0, 0);
+                SDL_free(ids);
+            }
+            saving->save_now();
+        };
         punchout::gx::set_rendering(true);
         rt::log("drawing with %s, the EFB at %ux%s%s", display->device_name().c_str(), scale,
                 display->gpu().dynamic_blend ? "; blend state set per draw (no pipeline to build for a new one)" : "",
@@ -706,6 +814,7 @@ int main(int argc, char** argv) {
         if (!offscreen) {
             menu = std::make_unique<punchout::Menu>(*display, settings, data);
             menu->set_running_scale(scale);
+            if (!restore_notice.empty()) settings_problems.push_back(restore_notice);
             if (!settings_problems.empty()) {  // (said on screen: the log is where few players look)
                 std::string text;
                 for (const std::string& line : settings_problems) text += (text.empty() ? "" : "\n") + line;
@@ -756,22 +865,30 @@ int main(int argc, char** argv) {
     };
     look_up_controls();
 
-    const char* dump = offscreen ? std::getenv("PUNCHOUT_DUMP") : nullptr;
+    const auto dump_root = offscreen ? rt::environment_path("PUNCHOUT_DUMP") : std::filesystem::path{};
+    std::filesystem::path dump;
     std::ofstream dump_index;
-    if (dump) {
-        std::filesystem::create_directories(dump);
-        dump_index.open(std::filesystem::path(dump) / "frames.csv", std::ios::trunc);
-        if (!dump_index) rt::fatal(nullptr, "cannot write capture frame index");
-        dump_index << "file,vi_retrace\n";
+    if (!dump_root.empty()) {
+        std::error_code error;
+        dump = rt::open_frame_dump(dump_root, error);
+        if (error) rt::fatal(nullptr, "cannot prepare capture folder %s: %s", qilin::utf8_path(dump_root).c_str(),
+                             error.message().c_str());
+        const auto index = dump / "frames.csv";
+        dump_index.open(index, std::ios::app);
+        if (!dump_index) rt::fatal(nullptr, "cannot open capture frame index %s", qilin::utf8_path(index).c_str());
+        rt::log("writing frame dumps to %s", qilin::utf8_path(dump).c_str());
     }
-    const char* every_text = std::getenv("PUNCHOUT_DUMP_EVERY");
-    const uint64_t every = every_text ? std::max<uint64_t>(1, std::strtoull(every_text, nullptr, 10)) : 60;
+    const uint64_t every = std::max<uint64_t>(1, rt::env_integer<uint64_t>("PUNCHOUT_DUMP_EVERY").value_or(60));
     const std::vector<Press> presses = scripted_input(std::getenv("PUNCHOUT_INPUT"));
     // PUNCHOUT_INPUT2: a second player's controller and its presses (the second Wii Remote is there from the start).
     const bool scripted_player2 = std::getenv("PUNCHOUT_INPUT2") != nullptr;
     const std::vector<Press> presses2 = scripted_input(std::getenv("PUNCHOUT_INPUT2"));
     const auto t0 = std::chrono::steady_clock::now();
-    float cursor_x = 0, cursor_y = 0, cursor2_x = 0, cursor2_y = 0;  // the second player's: from the middle
+    // Player one's pointer starts on the OK of the game's notices ("Save Data will be created", "There are
+    // no Mii characters available"), the first thing a new player sees, until the mouse or the right stick
+    // moves it: they take only A with the pointer on OK, so from the middle a player on the keyboard or a
+    // controller (A: Space, C, the pad's X or Y) couldn't get past them. The second player's from the middle.
+    float cursor_x = 0, cursor_y = kNoticeOkY, cursor2_x = 0, cursor2_y = 0;
     struct Point {
         double at;
         float x, y;
@@ -791,6 +908,8 @@ int main(int argc, char** argv) {
                 if (std::sscanf(at + 1, "%lf%n", &pt.at, &used) != 1) rt::fatal(nullptr, "%s: expected seconds after @", variable);
                 at += 1 + used;
             }
+            if (!std::isfinite(pt.x) || !std::isfinite(pt.y) || !std::isfinite(pt.at) || pt.at < 0.0)
+                rt::fatal(nullptr, "%s: coordinates and times must be finite, with nonnegative times", variable);
             if (!points.empty() && pt.at < points.back().at) rt::fatal(nullptr, "%s: times must increase", variable);
             points.push_back(pt);
             if (*at == ';') ++at;
@@ -833,8 +952,7 @@ int main(int argc, char** argv) {
     // drew before is shown (and hashed), and the program exits (the same end every time).
     static std::atomic<bool> replay_ended{false};
     static const uint32_t replay_end = [] {
-        const char* e = std::getenv("PUNCHOUT_REPLAY_RETRACES");
-        return e ? static_cast<uint32_t>(std::strtoul(e, nullptr, 10)) : 0u;
+        return rt::env_integer<uint32_t>("PUNCHOUT_REPLAY_RETRACES").value_or(0);
     }();
     if (punchout::replay() || hashes)
         punchout::g_on_retrace = [scripted_controls](uint32_t retrace) {
@@ -862,12 +980,11 @@ int main(int argc, char** argv) {
     // clock for presents that nothing else paces. PUNCHOUT_PRESENT_HZ stands in for a display's
     // refresh where there is none (--offscreen), for tests; PUNCHOUT_DUMP_BURST: see the dump.
     const double present_hz_override = [] {
-        const char* t = std::getenv("PUNCHOUT_PRESENT_HZ");
-        return t ? std::clamp(std::atof(t), 1.0, 1000.0) : 0.0;
+        const auto hz = rt::env_finite_real("PUNCHOUT_PRESENT_HZ");
+        return hz ? std::clamp(*hz, 1.0, 1000.0) : 0.0;
     }();
     const uint32_t dump_burst = [] {
-        const char* t = std::getenv("PUNCHOUT_DUMP_BURST");
-        return t ? uint32_t(std::clamp(std::atoi(t), 1, 16)) : 1u;
+        return static_cast<uint32_t>(std::clamp(rt::env_integer<int>("PUNCHOUT_DUMP_BURST").value_or(1), 1, 16));
     }();
     const auto clock_ns = [] {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -908,6 +1025,7 @@ int main(int argc, char** argv) {
         if (audio) audio->set_volume(settings.volume, settings.mute_unfocused && display && display->sdl_window() && !display->focused());
         if (display && !display->poll()) {
             rt::log("window closed");
+            if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
@@ -941,19 +1059,25 @@ int main(int argc, char** argv) {
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
-            if (!punchout::save_settings(data, settings)) rt::log("the settings can't be saved");
+            if (!punchout::save_settings(data, settings))
+                rt::log("settings: full screen not kept for the next start: %s %s", qilin::utf8_path(punchout::settings_file(data)).c_str(),
+                        settings.save_allowed ? "can't be written (a read-only or full folder?)"
+                                              : "is left as it was this run (it couldn't be read or backed up at the start)");
         }
         if (menu) {
 #if defined(QILIN_ANDROID)
             if (punchout::android_touch::take_menu_request()) menu->request_toggle();  // (the app's Settings button)
 #endif
             menu->tick();
+            // A save that couldn't be written (nand.cpp): on screen, with what to do about it.
+            if (const std::string warning = punchout::take_save_warning(); !warning.empty()) menu->notify(warning, 30000);
 #if defined(QILIN_ANDROID)
             // The open menu has every touch: the overlay hides, and holds nothing for the game.
             punchout::android_touch::update_ui(menu->is_active(), menu->is_active());
 #endif
             if (menu->quit_requested()) {
                 rt::log("quit from the settings menu");
+                if (menu) menu->finish_pending_capture();
                 punchout::before_exit();
                 std::fflush(nullptr);
                 std::_Exit(0);
@@ -975,11 +1099,12 @@ int main(int argc, char** argv) {
         if (renderer) renderer->set_lod_bias(float(settings.lod_bias) / 4.0f);
         if (renderer) renderer->set_true_color(settings.true_color);
         if (renderer) renderer->set_msaa(settings.msaa);  // (applied at the next frame's start, when changed)
+        if (renderer) renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         apply_texture_packs();
         if (display) {  // the picture's shape and the HUD's place, as they are now (auto: the window's own)
             int ww = 0, wh = 0;
             if (auto* w = static_cast<SDL_Window*>(display->sdl_window())) SDL_GetWindowSizeInPixels(w, &ww, &wh);
-            punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape), console_shape, settings.hud);
+            punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape, console_shape), console_shape, settings.hud);
             punchout::enhance::set_hud_insets(settings);
         }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
@@ -988,7 +1113,10 @@ int main(int argc, char** argv) {
             // controller is theirs; with two, controllers go by the order each first had a
             // button pressed, and the keyboard and mouse are always player one's.
             const unsigned two = player_mode;
-            const int place1 = two == 0 ? (settings.controller1.empty() ? -1 : 0) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;  // -1 all, -2 none
+            // (One player with a chosen controller that is unplugged: every controller plays, as with
+            // none chosen, rather than none at all until that one comes back.)
+            const bool chosen_here = !settings.controller1.empty() && display && display->pad_connected(0);
+            const int place1 = two == 0 ? (chosen_here ? 0 : -1) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;  // -1 all, -2 none
             const uint32_t all = display ? display->buttons() : 0;
             uint32_t held = (place1 == -1 ? all : place1 >= 0 && display ? display->pad_buttons(place1) : 0) | (all & qilin::host::kPadClick);
             uint32_t held2 = place2 >= 0 && display ? display->pad_buttons(place2) : 0;
@@ -1016,8 +1144,23 @@ int main(int argc, char** argv) {
 #if defined(QILIN_ANDROID)
             controls |= punchout::android_touch::held();  // the touch controls (android_touch.hpp): player one's, as the keyboard's keys
 #endif
-            if (wait_control_release) {
-                if (!(controls | controls2)) wait_control_release = false;
+            float sx = 0, sy = 0, sx2 = 0, sy2 = 0;
+            if (display) {
+                if (place1 == -1) display->right_stick(sx, sy);
+                else display->pad_right_stick(place1, sx, sy);
+                display->pad_right_stick(place2, sx2, sy2);
+            }
+            // (--offscreen has a display but no window, so nothing to lose focus: its scripted presses count.)
+            const bool input_focused = !display || !display->sdl_window() || display->focused();
+            if (!input_focused) wait_control_release = true;
+            const bool block_controls = wait_control_release;
+            // Released when no button is held: a right stick resting past 10% (a worn stick, with the
+            // pointer dead zone at 0%) kept every input of both players blocked after the menu closed
+            // or the window came back, with nothing to say why. (The pointer isn't a press.)
+            if (block_controls) {
+                if (input_focused && !(controls | controls2))
+                    wait_control_release = false;
+                sx = sy = sx2 = sy2 = 0;
                 controls = controls2 = 0;
             }
             punchout::g_controls.store(controls, std::memory_order_relaxed);
@@ -1027,19 +1170,15 @@ int main(int argc, char** argv) {
             const auto tick = std::chrono::steady_clock::now();
             const float dt = std::clamp(std::chrono::duration<float>(tick - last).count(), 0.0f, 0.05f);
             last = tick;
-            float mx, my, sx = 0, sy = 0;
-            if (display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
+            float mx, my;
+            if (!block_controls && display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
             for (const Point& p : points)
                 if (now >= p.at && now < p.at + 0.2) cursor_x = p.x, cursor_y = p.y;
             // (With two players each controller's stick moves its own player's pointer; the mouse is player one's.)
-            if (display && place1 == -1) display->right_stick(sx, sy);
-            else if (display) display->pad_right_stick(place1, sx, sy);
             cursor_x = std::clamp(cursor_x + sx * dt * 2.0f, -1.2f, 1.2f);
             cursor_y = std::clamp(cursor_y + sy * dt * 2.0f, -1.2f, 1.2f);
             punchout::g_pointer_x.store(int32_t(cursor_x * 1000), std::memory_order_relaxed);
             punchout::g_pointer_y.store(int32_t(cursor_y * 1000), std::memory_order_relaxed);
-            float sx2 = 0, sy2 = 0;
-            if (display) display->pad_right_stick(place2, sx2, sy2);
             for (const Point& p : points2)
                 if (now >= p.at && now < p.at + 0.2) cursor2_x = p.x, cursor2_y = p.y;
             cursor2_x = std::clamp(cursor2_x + sx2 * dt * 2.0f, -1.0f, 1.0f);  // (kept on the screen: it has no mouse to bring it back)
@@ -1048,8 +1187,8 @@ int main(int argc, char** argv) {
             punchout::g_pointer2_y.store(int32_t(cursor2_y * 1000), std::memory_order_relaxed);
             punchout::g_pointer_on.store((!display || !display->sdl_window() || display->focused()) && std::fabs(cursor_x) <= 1.1f && std::fabs(cursor_y) <= 1.1f, std::memory_order_relaxed);
             if (display) {
-                const bool r1 = settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
-                const bool r2 = settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
+                const bool r1 = !block_controls && settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
+                const bool r2 = !block_controls && settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
                 if (place1 == -1) {
                     display->rumble(r1);
                 } else {
@@ -1067,8 +1206,7 @@ int main(int argc, char** argv) {
         // PUNCHOUT_SPECIALIZE_FROM=<seconds of game time>: the ubershader until
         // then (for comparing the two on the same scene).
         static const double specialize_from = [] {
-            const char* t = std::getenv("PUNCHOUT_SPECIALIZE_FROM");
-            return t ? std::atof(t) : -1.0;
+            return rt::env_finite_real("PUNCHOUT_SPECIALIZE_FROM").value_or(-1.0);
         }();
         if (specialize_from >= 0) renderer->set_specialization(punchout::frame_count() / 60.0 >= specialize_from);
         // The frame rate (interp.hpp): the game's own, or pictures between its frames at the
@@ -1124,22 +1262,21 @@ int main(int argc, char** argv) {
                             renderer->set_shown(x);
                             display->present_image(x->image, x->view, x->width, x->height, aspect_for(c.dest), x->height / renderer_scale);
                             const std::vector<uint8_t> px = display->read_back();
-                            std::string name = std::getenv("PUNCHOUT_DFF");
+                            std::string name = qilin::utf8_path(rt::environment_path("PUNCHOUT_DFF"));
                             name = name.substr(0, name.rfind('@')) + ".ppm";
-                            if (FILE* fp = std::fopen(name.c_str(), "wb")) {
-                                std::fprintf(fp, "P6\n1280 720\n255\n");
-                                for (size_t k = 0; k + 3 < px.size(); k += 4) std::fwrite(&px[k], 1, 3, fp);
-                                std::fclose(fp);
+                            if (rt::write_ppm(qilin::native_path(name), px, 1280, 720, 1280, 720))
                                 rt::log("PUNCHOUT_DFF: our picture of the frame: %s", name.c_str());
-                            }
+                            else
+                                rt::log("PUNCHOUT_DFF: can't write %s", name.c_str());
                         }
                 }
-                punchout::gx::recycle_frame(std::move(f));
+                renderer->finished(std::move(f));  // (kept for FSR 3's motion, else back to the recorder)
             }
             else break;
         if (replay_ended.load(std::memory_order_acquire)) {  // the frames drawn before the end, then out
             if ((waiting_frame = punchout::gx::next_frame(500))) continue;
             rt::log("PUNCHOUT_REPLAY_RETRACES: every frame shown");
+            if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
             std::_Exit(0);
@@ -1163,6 +1300,7 @@ int main(int argc, char** argv) {
         // after it came). Not while VI shows nothing or before a frame is held: then, and at the
         // game's own rate, the path below, which shows each frame as VI shows it and nothing else.
         const punchout::gx::Frame* newest = between ? renderer->held() : nullptr;
+        bool presented = false;
         if (newest && vi_xfb) {
             const bool vsynced = display->sdl_window() && display->picture().vsync;
             uint64_t now = clock_ns(), seen = now;
@@ -1171,7 +1309,10 @@ int main(int argc, char** argv) {
             } else if (vsynced) {
                 // The present itself waits for the display; the picture is seen at the next vblank.
                 uint64_t vblank = 0, period = 0;
-                if (punchout::display_vblank(vblank, period) && period) seen = vblank + ((now > vblank ? (now - vblank) / period : 0) + 1) * period;
+                // The first vblank from now: DWM's may be one still ahead (priority.cpp), which is that one
+                // itself, not a refresh after it (that put every picture's phase a whole refresh late).
+                if (punchout::display_vblank(vblank, period) && period)
+                    seen = now >= vblank ? vblank + ((now - vblank) / period + 1) * period : vblank - (vblank - now) / period * period;
             } else {
                 // No vsync, or no window: a clock at the display's rate (60 if that isn't known).
                 const uint64_t period = static_cast<uint64_t>(1e9 / (present_hz > 0 ? present_hz : 60.0));
@@ -1199,10 +1340,10 @@ int main(int argc, char** argv) {
             }
             if (!x) continue;  // (no picture of it yet)
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-            display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
+            presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
             shown_image = x;
-            if (menu) menu->frame_shown();  // (F9: a capture takes it)
-            if (frame_came) steer_to_vblank();
+            if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
+            if (presented && frame_came) steer_to_vblank();
         } else {
             if (!vi_new) {
                 if (between) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // (frames aren't waited for above)
@@ -1211,34 +1352,32 @@ int main(int argc, char** argv) {
             shown_phase = 1.0;
             if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
                 renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
-                display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
+                presented = display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
                 shown_image = x;
-                if (menu) menu->frame_shown();  // (F9: a capture takes it)
-                steer_to_vblank();
+                if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
+                if (presented) steer_to_vblank();
             } else {
                 uint64_t s2 = sequence - 1;
                 if (punchout::take_frame(&s2, 0, rgba, w, h)) {
                     if (renderer) renderer->set_shown(nullptr);
-                    display->present(w, h, rgba.data(), console_shape, h);
+                    presented = display->present(w, h, rgba.data(), console_shape, h);
                     shown_image = nullptr, shown_w = w, shown_h = h;
-                    if (menu) menu->frame_shown();  // (F9: a capture takes it)
+                    if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
                 }
             }
         }
-        if (dump && ++shown % every == 0) {
+        if (presented && !dump.empty() && ++shown % every == 0) {
             const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
-                FILE* fp = std::fopen(name, "wb");
-                if (!fp) return;
-                std::fprintf(fp, "P6\n1280 720\n255\n");
-                for (size_t i = 0; i + 3 < px.size(); i += 4) std::fwrite(&px[i], 1, 3, fp);
-                std::fclose(fp);
-                dump_index << std::filesystem::path(name).filename().string() << ',' << sequence << '\n';
+                const auto path = dump / name;
+                if (!rt::write_ppm(path, px, 1280, 720, 1280, 720))
+                    rt::fatal(nullptr, "cannot write capture frame %s", qilin::utf8_path(path).c_str());
+                dump_index << name << ',' << sequence << '\n';
                 dump_index.flush();
-                if (!dump_index) rt::fatal(nullptr, "capture frame index write failed");
+                if (!dump_index) rt::fatal(nullptr, "cannot write capture frame index %s (a full disk?)", qilin::utf8_path(dump / "frames.csv").c_str());
                 rt::log("dumped %s at %.1f s of game time (phase %.3f)", name, punchout::frame_count() / 60.0, phase);
             };
-            char name[512];
-            std::snprintf(name, sizeof name, "%s/frame%05llu.ppm", dump, static_cast<unsigned long long>(shown / every));
+            char name[80];
+            std::snprintf(name, sizeof name, "frame%05llu.ppm", static_cast<unsigned long long>(shown / every));
             write(name, display->read_back(), shown_phase);
             // PUNCHOUT_DUMP_BURST=n, with pictures between frames: the same two frames at phases 1/n
             // to n/n as well (whatever the clock says), for comparing a picture between with its
@@ -1256,9 +1395,9 @@ int main(int argc, char** argv) {
                     }
                     if (!x) break;
                     renderer->set_shown(x);
-                    display->present_image(x->image, x->view, x->width, x->height, console_shape * kept->widening,
-                                           vi_h ? vi_h : x->height / renderer_scale);
-                    std::snprintf(name, sizeof name, "%s/frame%05llu_%uof%u%s.ppm", dump, static_cast<unsigned long long>(shown / every), k,
+                    if (!display->present_image(x->image, x->view, x->width, x->height, console_shape * kept->widening,
+                                                vi_h ? vi_h : x->height / renderer_scale)) continue;
+                    std::snprintf(name, sizeof name, "frame%05llu_%uof%u%s.ppm", static_cast<unsigned long long>(shown / every), k,
                                   dump_burst, blended || k == dump_burst ? "" : "_unblended");
                     write(name, display->read_back(), phase);
                 }
@@ -1296,7 +1435,7 @@ std::string disc_in_documents() {
         if (const fs::path here = disc_folder_in(documents); !here.empty()) found.push_back(here);
         for (fs::directory_iterator it(documents, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = qilin::utf8_path(it->path().filename());
-            if (name.empty() || name[0] == '.' || name == "sys" || name == "files" || name == "DATA") continue;
+            if (name.empty() || name[0] == '.' || name == "sys" || name == "files" || name == "root" || name == "DATA") continue;
             std::error_code type_ec;
             if (!it->is_directory(type_ec)) continue;
             if (const fs::path disc = disc_folder_in(it->path()); !disc.empty()) found.push_back(disc);
@@ -1311,7 +1450,7 @@ std::string disc_in_documents() {
             const fs::path& disc = found[0];
             std::error_code e1, e2, e3;
             if (fs::is_regular_file(disc / "sys" / "boot.bin", e1) && fs::is_regular_file(disc / "sys" / "fst.bin", e2) &&
-                fs::is_directory(disc / "files", e3))
+                fs::is_directory(qilin::disc_assets(disc), e3))
                 return qilin::utf8_path(disc);
             title = "The disc isn't all there";
             text = shown(disc) + " has the game's main.dol but not the rest of the disc (sys/boot.bin, sys/fst.bin and files). Copy "

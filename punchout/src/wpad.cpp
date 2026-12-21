@@ -18,7 +18,10 @@
 // is its RIGHT, left its UP, down its LEFT, right its DOWN.
 #include <algorithm>
 
+#include <vector>
+
 #include "boot.hpp"
+#include "build.hpp"
 #include "input.hpp"
 #include "os.hpp"
 #include "settings.hpp"
@@ -40,17 +43,24 @@ enum : uint16_t {
 };
 constexpr int16_t kOneG = 104;  // the accelerometer's 1 g, as Dolphin's default calibration gives it
 constexpr uint64_t kSampleTicks = kTimerHz / 200;  // the remote reports at 200 Hz
+constexpr uint64_t kQueuedSamples = 8;  // At most 40 ms of reports await guest interrupt delivery.
 
 uint32_t g_connect_cb[4] = {}, g_extension_cb[4] = {}, g_sampling_cb[4] = {};
 uint32_t g_format[4] = {};
 constexpr uint32_t kRemotes = 2;
 bool g_connected[kRemotes] = {};  // once the channel's connect callback has run
+bool g_connecting[kRemotes] = {}, g_disconnecting[kRemotes] = {};
+uint64_t g_pending_samples[kRemotes] = {}, g_sample_epoch[kRemotes] = {};
 bool g_motor_enabled = true, g_dpd[4] = {}, g_speaker[4] = {};
 uint8_t g_speaker_volume = 0x40;
 uint64_t g_next_sample[kRemotes] = {};
 uint64_t g_next_look = 0;  // when to look again for the second player's controller coming or going
 
 bool here(uint32_t ch) { return ch < kRemotes && g_connected[ch]; }
+
+bool present(uint32_t ch) {
+    return ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed));
+}
 
 uint16_t wii_buttons(uint32_t ch) {
     static constexpr uint16_t kBits[kControlCount] = {
@@ -73,7 +83,11 @@ void later(uint32_t cb, uint32_t a0, uint32_t a1) {
 // when a callback is set on a remote that is already on: the console's remotes take seconds to
 // connect, after everything has set its callback, so each one set learns of the remote.
 void connect(uint32_t ch) {
+    if (g_connecting[ch]) return;
+    g_connecting[ch] = true;
     post_interrupt([ch](Cpu& c) {
+        g_connecting[ch] = false;
+        if (!g_connect_cb[ch] || !present(ch)) return;
         if (!g_connected[ch]) g_next_sample[ch] = 0;
         g_connected[ch] = true;
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNone);
@@ -81,10 +95,18 @@ void connect(uint32_t ch) {
     });
 }
 void disconnect(uint32_t ch) {
+    if (g_disconnecting[ch]) return;
+    g_disconnecting[ch] = true;
     post_interrupt([ch](Cpu& c) {
-        if (!g_connected[ch]) return;
+        g_disconnecting[ch] = false;
+        if (!g_connected[ch] || present(ch)) return;
         g_connected[ch] = false;
+        ++g_sample_epoch[ch];
+        g_pending_samples[ch] = 0;
         g_dpd[ch] = g_speaker[ch] = false;
+        g_speakers[ch].reset();
+        g_speakers[ch].set_muted(false);
+        if (ch == 1) g_rumble2.store(false, std::memory_order_relaxed);
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNoController);
     });
 }
@@ -94,19 +116,24 @@ void poll_remotes() {
     // The second player's controller, coming or going (looked for 20 times a second).
     if (now >= g_next_look) {
         g_next_look = now + kTimerHz / 20;
-        const bool there = g_player2.load(std::memory_order_relaxed);
+        const bool there = present(1);
         if (there && !g_connected[1] && g_connect_cb[1]) connect(1);
-        if (!there && g_connected[1]) {
-            g_rumble2.store(false, std::memory_order_relaxed);
-            disconnect(1);
-        }
+        if (!there && g_connected[1]) disconnect(1);
     }
     for (uint32_t ch = 0; ch < kRemotes; ++ch) {
         if (!g_connected[ch] || !g_sampling_cb[ch]) continue;
         if (g_next_sample[ch] == 0) g_next_sample[ch] = now;
-        while (now >= g_next_sample[ch]) {
-            g_next_sample[ch] += kSampleTicks;
-            later(g_sampling_cb[ch], ch, 0);
+        if (now < g_next_sample[ch]) continue;
+        const uint64_t elapsed = (now - g_next_sample[ch]) / kSampleTicks + 1;
+        g_next_sample[ch] += elapsed * kSampleTicks;
+        const uint64_t count = std::min(elapsed, kQueuedSamples - g_pending_samples[ch]);
+        g_pending_samples[ch] += count;
+        for (uint64_t i = 0; i < count; ++i) {
+            post_interrupt([ch, epoch = g_sample_epoch[ch]](Cpu& c) {
+                if (g_sample_epoch[ch] != epoch) return;
+                --g_pending_samples[ch];
+                if (g_connected[ch] && g_sampling_cb[ch]) guest_callback(c, g_sampling_cb[ch], ch, 0);
+            });
         }
     }
 }
@@ -142,7 +169,7 @@ void WPADSetConnectCallback(Cpu& c) {  // (chan, cb) -> the previous one
     g_connect_cb[ch] = c.r[4];
     c.r[3] = was;
     // A remote that is already on connects: the first always is, the second while its player's controller is there.
-    if (g_connect_cb[ch] && (ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed)))) connect(ch);
+    if (g_connect_cb[ch] && present(ch)) connect(ch);
 }
 void WPADSetExtensionCallback(Cpu& c) {
     const uint32_t ch = c.r[3] & 3, was = g_extension_cb[ch];
@@ -159,7 +186,12 @@ void WPADProbe(Cpu& c) {  // (chan, u32* type) -> error
     if (c.r[4]) rt::poke32(c.r[4], on ? kDevCore : kDevNotFound);
     c.r[3] = on ? kErrNone : kErrNoController;
 }
-void WPADDisconnect(Cpu& c) { c.r[3] = here(c.r[3]) ? kErrNone : kErrNoController; }  // (the player's controller stays: so does the remote)
+void WPADDisconnect(Cpu& c) {  // (the player's controller stays: so does the remote)
+    // A disconnected remote's motor stops (the game does this before leaving for the Wii Menu):
+    // a rumble on at that moment kept the player's controller buzzing.
+    if (here(c.r[3])) ((c.r[3] & 3) == 0 ? g_rumble : g_rumble2).store(false, std::memory_order_relaxed);
+    c.r[3] = here(c.r[3]) ? kErrNone : kErrNoController;
+}
 void WPADGetDataFormat(Cpu& c) { c.r[3] = g_format[c.r[3] & 3]; }
 void WPADSetDataFormat(Cpu& c) {
     g_format[c.r[3] & 3] = c.r[4];
@@ -275,12 +307,12 @@ void WPADSetSpeakerVolume(Cpu& c) {
 }
 void WPADCanSendStreamData(Cpu& c) { c.r[3] = here(c.r[3]); }
 void WPADSendStreamData(Cpu& c) {  // (chan, data, length): 20 bytes of 4-bit ADPCM, 40 samples at 6 kHz
-    const uint32_t ch = c.r[3], n = c.r[5];
+    const uint32_t ch = c.r[3], n = c.r[5] & 0xFFFF;  // (the length is a u16: the register's upper half isn't it)
     if (!here(ch)) {
         c.r[3] = kErrNoController;
         return;
     }
-    if (n > 64) rt::fatal(&c, "WPADSendStreamData(%u, %08X, %u): more than a report holds", ch, c.r[4], n);
+    if (n > 64) rt::fatal(&c, "WPADSendStreamData(%u, %08X, %u): more than 64 bytes (a speaker report holds 20)", ch, c.r[4], n);
     if (g_speaker[ch]) g_speakers[ch].send(rt::guest_ptr(c.r[4]), n);
     c.r[3] = kErrNone;
 }
@@ -302,48 +334,51 @@ void WPADControlDpd(Cpu& c) {  // (chan, cmd, cb)
 // ---- the Balance Board and extensions: none
 void no_controller(Cpu& c) { c.r[3] = kErrNoController; }
 
-const rt::Provided kReplacements[] = {
-    {0x802188D4u, "WPADInit", WPADInit},
+const build::Native kNatives[] = {
+    {"WPADInit", WPADInit},
     // One-instruction branches into WUD, the Bluetooth device layer (their targets name them).
-    {0x80218944u, "WPADStartSimpleSync", returns_zero},
-    {0x80218948u, "WPADStopSimpleSync", returns_zero},
-    {0x8021894Cu, "WPADSetSimpleSyncCallback", WPADSetSimpleSyncCallback},
-    {0x80218950u, "WPADRegisterAllocator", nothing},
-    {0x80218954u, "WPADGetStatus", WPADGetStatus},
-    {0x80218958u, "WPADGetRadioSensitivity", WPADGetRadioSensitivity},
-    {0x8021899Cu, "WPADGetSensorBarPosition", WPADGetSensorBarPosition},
-    {0x80219A94u, "WPADGetAccGravityUnit", WPADGetAccGravityUnit},
-    {0x80219B90u, "WPADDisconnect", WPADDisconnect},
-    {0x80219C50u, "WPADProbe", WPADProbe},
-    {0x80219CDCu, "WPADSetSamplingCallback", WPADSetSamplingCallback},
-    {0x80219D64u, "WPADSetConnectCallback", WPADSetConnectCallback},
-    {0x80219DECu, "WPADSetExtensionCallback", WPADSetExtensionCallback},
-    {0x80219E48u, "WPADGetDataFormat", WPADGetDataFormat},
-    {0x80219E8Cu, "WPADSetDataFormat", WPADSetDataFormat},
-    {0x80219F98u, "WPADGetInfoAsync", WPADGetInfoAsync},
-    {0x8021A1B8u, "WPADControlMotor", WPADControlMotor},
-    {0x8021A284u, "WPADEnableMotor", WPADEnableMotor},
-    {0x8021A2B8u, "WPADIsMotorEnabled", WPADIsMotorEnabled},
-    {0x8021A4D4u, "WPADSaveConfig", WPADSaveConfig},
-    {0x8021A580u, "WPADRead", WPADRead},
-    {0x8021A9D8u, "WPADIsSpeakerEnabled", WPADIsSpeakerEnabled},
-    {0x8021AA1Cu, "WPADControlSpeaker", WPADControlSpeaker},
-    {0x8021C038u, "WPADGetSpeakerVolume", WPADGetSpeakerVolume},
-    {0x8021C06Cu, "WPADSetSpeakerVolume", WPADSetSpeakerVolume},
-    {0x8021C1F4u, "WPADCanSendStreamData", WPADCanSendStreamData},
-    {0x8021C278u, "WPADSendStreamData", WPADSendStreamData},
-    {0x8021C488u, "WPADGetDpdSensitivity", WPADGetDpdSensitivity},
-    {0x8021C4BCu, "WPADIsDpdEnabled", WPADIsDpdEnabled},
-    {0x8021C500u, "WPADGetDpdFormat", WPADGetDpdFormat},
-    {0x8021C590u, "WPADControlDpd", WPADControlDpd},
-    {0x8021D610u, "WPADControlBLC (Balance Board)", no_controller},
-    {0x8021D824u, "WPADWriteExtReg", no_controller},
-    {0x8021D8BCu, "WPADReadExtReg", no_controller},
-    {0x8021E138u, "WPADIsUsedCallbackByKPAD", WPADIsUsedCallbackByKPAD},
+    {"WPADStartSimpleSync", returns_zero},
+    {"WPADStopSimpleSync", returns_zero},
+    {"WPADSetSimpleSyncCallback", WPADSetSimpleSyncCallback},
+    {"WPADRegisterAllocator", nothing},
+    {"WPADGetStatus", WPADGetStatus},
+    {"WPADGetRadioSensitivity", WPADGetRadioSensitivity},
+    {"WPADGetSensorBarPosition", WPADGetSensorBarPosition},
+    {"WPADGetAccGravityUnit", WPADGetAccGravityUnit},
+    {"WPADDisconnect", WPADDisconnect},
+    {"WPADProbe", WPADProbe},
+    {"WPADSetSamplingCallback", WPADSetSamplingCallback},
+    {"WPADSetConnectCallback", WPADSetConnectCallback},
+    {"WPADSetExtensionCallback", WPADSetExtensionCallback},
+    {"WPADGetDataFormat", WPADGetDataFormat},
+    {"WPADSetDataFormat", WPADSetDataFormat},
+    {"WPADGetInfoAsync", WPADGetInfoAsync},
+    {"WPADControlMotor", WPADControlMotor},
+    {"WPADEnableMotor", WPADEnableMotor},
+    {"WPADIsMotorEnabled", WPADIsMotorEnabled},
+    {"WPADSaveConfig", WPADSaveConfig},
+    {"WPADRead", WPADRead},
+    {"WPADIsSpeakerEnabled", WPADIsSpeakerEnabled},
+    {"WPADControlSpeaker", WPADControlSpeaker},
+    {"WPADGetSpeakerVolume", WPADGetSpeakerVolume},
+    {"WPADSetSpeakerVolume", WPADSetSpeakerVolume},
+    {"WPADCanSendStreamData", WPADCanSendStreamData},
+    {"WPADSendStreamData", WPADSendStreamData},
+    {"WPADGetDpdSensitivity", WPADGetDpdSensitivity},
+    {"WPADIsDpdEnabled", WPADIsDpdEnabled},
+    {"WPADGetDpdFormat", WPADGetDpdFormat},
+    {"WPADControlDpd", WPADControlDpd},
+    {"WPADControlBLC", no_controller, "WPADControlBLC (Balance Board)"},
+    {"WPADWriteExtReg", no_controller},
+    {"WPADReadExtReg", no_controller},
+    {"WPADIsUsedCallbackByKPAD", WPADIsUsedCallbackByKPAD},
 };
 
 }  // namespace
 
-std::span<const rt::Provided> wpad_replacements() { return kReplacements; }
+std::span<const rt::Provided> wpad_replacements() {
+    static std::vector<rt::Provided> resolved;
+    return build::resolve(kNatives, resolved);
+}
 
 }  // namespace punchout

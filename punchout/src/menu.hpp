@@ -19,6 +19,9 @@
 // the main thread. Runtime code: no std::format.
 #pragma once
 
+#include "qilin/host/menu_shortcut.hpp"
+#include "qilin/host/menu_preview_input.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -75,7 +78,11 @@ public:
     }
     void frame_shown();
 
+    void finish_pending_capture();
+
 private:
+    qilin::MenuShortcut menu_shortcut_;
+    qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();
     void close();
@@ -86,14 +93,18 @@ private:
     void game_page();
     void draw_hint();
     void draw_frame_times();
+    void begin_capture(int control);
+    void end_capture(uint32_t release_buttons);
+    bool capture_ready();
     void bind(const Binding& b);
-    void take_capture_frame();
-    void finish_capture();
+    bool take_capture_frame();
+    void finish_capture(bool exiting = false);
 
     qilin::host::Display& display_;
     Settings& s_;
     std::filesystem::path folder_;
     bool ok_ = false, opening_ = false, open_ = false, quit_ = false, close_asked_ = false;
+    bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     bool sdl_backend_ = false, vulkan_backend_ = false;
     float dpi_ = 1.0f;  // the display's scale the menu is drawn at
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
@@ -105,9 +116,10 @@ private:
     // Setting a control by pressing it.
     int capture_ = -1;          // the Control being set, or -1
     uint64_t capture_until_ = 0;
-    uint32_t capture_held_ = 0;  // the pad's buttons held when it began (they don't count)
+    uint32_t capture_held_ = 0;  // held inputs to ignore during capture, or wait for after it
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
     std::string note_;           // said under the table (what moved where)
+    bool restore_pending_ = false;
     std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)
     bool history_loaded_ = false;
     std::vector<std::string> sound_devices_;  // the playback devices, asked once when the page is first shown
@@ -121,7 +133,7 @@ private:
     std::vector<std::vector<uint8_t>> frames_;
     // When F9 was pressed, and the frames shown by then: with no new frame a
     // second later (the game stuck), the picture as it is, once.
-    uint64_t capture_asked_ms_ = 0, frames_shown_ = 0, capture_asked_frame_ = 0;
+    uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
 };
 

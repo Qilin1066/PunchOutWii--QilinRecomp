@@ -11,8 +11,147 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.26.4] - 2026-12-18
+
+- Include the required disc boot file in the launcher regression test fixture.
+
+## [0.26.3] - 2026-12-18
+
+- Fix a GCC build error in the recompiler plan reader.
+
+## [0.26.2] - 2026-12-18
+
+- Fix Windows downloads built with LLVM-MinGW and Linux ARM64 GCC builds. The save replacement behavior and Unicode filenames remain supported.
+
+## [0.26.1] - 2026-12-18
+
+- Startup audio initialization can read the Wii sample counter at the expected interval, avoiding repeated retries caused by Windows sleep granularity.
+- Tests: `qilin_padtest` runs on SDL's offscreen video driver by default, so a plain `ctest` on a desktop shows no window and takes no focus (skipped, exit 77, where Vulkan has no `VK_EXT_headless_surface`, as with most Windows drivers); a real window only with `QILIN_WINDOW_TESTS=1` or `QILIN_REQUIRE_GRAPHICS`, which CI's Test steps set.
+- Launcher: choosing or dropping the disc's `sys` folder or its `sys/main.dol` is taken for the disc's folder (`input_inside` in `kit/game.txt`); it was refused with "That's a file, not a folder".
+- Miis: a game's save of the Miis no longer drops Miis another game (or an import) added to the shared database while this one ran; two Mii databases dropped in at once no longer have the second silently replace the first (the newer is imported, the older kept as `.not-imported` and said).
+- Saves: renaming a file onto one that exists replaces it, as on a Wii (it failed, and the game's save could be left half done), the replaced save kept in Previous saves; a save held open by a sync or backup program no longer stops the game's safe write on Windows; names longer than a Wii's 12 characters are refused as on a Wii.
+- Choosing a save in Previous saves while the game saves no longer risks restoring a copy the save has just pruned.
+- Disc files with accented names (for example `café.dat`) are found on every system, as Dolphin extracts them.
+- Texture dumps dropped because the writer was busy are dumped later, when the texture is met again (they were never written).
+- The texture upload buffer, grown by a frame with many large replacement textures, is given back after ten seconds of smaller frames; FSR 3 turned off gives its GPU memory back after five seconds (both kept it for the rest of the run).
+- `punchout.ini` saved by Notepad as UTF-16, or with old Mac line ends, is read (it was taken as unreadable and the defaults used).
+- Android: the disc copy and the build go on with the app in the background (a notification shows them); the copy checks free space first and shows "N of M MB"; a failed disc check says why (not just "failed (2)"); Export saves writes the saves, Miis and settings to a zip; the game's reset and a save restore open the game again by themselves.
+- Android setup for Windows: the bundle is refused when its desktop tools aren't this release's (the check always passed). CI compiles the player kit's Python scripts.
+
+- **Restoring the Miis (`RFL_DB.dat`) from Previous saves takes**: at the next start the shared Miis were put back over the restored ones (and the restored copy filed in the history again). Now the restored Miis become the shared ones, for the other games too; the ones before are kept in the history.
+- A save restore that can't be carried out (the save locked by a sync or antivirus program, a read-only folder) no longer stops the game at every start: it is said on screen and the game starts with the current save, so the menu that cancels or repeats the restore can be reached.
+- Ticking Widescreen in the settings menu no longer widens the fights and squeezes the HUD at once: the picture keeps the shape the game started with until the next start, when the game reads the setting.
+- Previous saves can be restored when the settings can't be saved this run (an unreadable `punchout.ini`, a read-only folder): before, the restore was refused with "Settings could not be saved".
+- An old `settings.ini` that can't be read no longer stops the game: it plays with the defaults and says so, as for `punchout.ini`.
+- A folder in the save folder's `tmp` that stops answering part way no longer stops the game at start-up.
+- `qilin extract --out <folder>/` (with a trailing slash, as tab completion and folder pickers give it) works: it copied the whole disc, then failed with "Access is denied" and kept nothing. A folder that can't be created says why (it said "The operation completed successfully"), and running out of memory while extracting is an error message rather than a silent end.
+- `qilin identify` answers in JSON, and every command exits 2 with a message, when Windows can't pass a file name on (an unpaired surrogate); a bad number in a plan file names its file and line; `--game` takes only a disc ID's letters and digits.
+- Source builds: `./punchout.sh` and the Play/Update `.bat` take the folder Dolphin's Extract Entire Disc was given (its `DATA` inside), the disc's `sys` folder or `main.dol`, and name a disc image as one; the `.bat` works with folders whose names have [brackets] (such as `Punch-Out!! [R7PP01]`), asks for a remembered disc that moved instead of stopping, and needs Visual Studio 17.10 or newer with its C++ tools (a newer Visual Studio, 2026, is used with its own generator).
+- `tools/check/arm64_build.sh` takes a `main.dol` whose path has spaces or is relative; the picture check's report is written on Windows (its "≤" stopped it at the end).
+- The Android app no longer closes when a disc copy or build fails after you left its window.
+- The game's console output that never ends its line is logged in pieces, and each game thread's Windows timer is let go when the thread ends.
+- One player with a chosen controller that is unplugged: every controller plays again, as with Automatic, instead of none at all until that controller came back.
+- Settings menu, Controls: only the controller choices the Second player setting uses are shown (player two's did nothing with no second player, yet greyed its controller out of player one's list); two controllers of the same kind are numbered, "(1)" and "(2)"; the sound device list is read again each time it opens, so a headset plugged in later is there; a key kept for the program (F1, F3, F9) pressed while setting a control says so instead of waiting on silently.
+- Quit the game asks first ("Keep playing" or "Quit"): it is one press beside Close, where the menu opens. Close says that a controller's Start closes the menu too.
+- The Texture LOD bias slider moves with a controller or the keyboard (its steps rounded back to the same value, so only the mouse moved it).
+- A start-up notice wraps at the screen's width (its end, which says what to do, ran off the screen), and the way to open the settings stays under it.
+- With Original ticked, the menu says the internal resolution stays as it is until the next start; an F9 report says Original was ticked; the texture dump's file names mention the palette hash of C4, C8 and C14X2 textures; Auto picture shape is called the window's shape, which it follows.
+- FSR 3 frame generation: an old fight picture no longer flashes between frames after frame generation is switched off, in menus and title cards, or when an upscale fails.
+- Texture packs: a replacement counts against the texture cache's memory limit at its own size, not the original's, and replacements are kept to 8192 pixels a side (larger ones are halved), so a 16384-pixel PNG no longer takes gigabytes and ends the game when memory runs out.
+- `PUNCHOUT_SCALE` that isn't 1 to 8 is said in the log and left out (0 means the settings' own, auto included), and the log says when it overrides the settings; scripted presses (`PUNCHOUT_INPUT`) take LB, RB, LT, RT, L3, R3 and Click and name a mistake.
+- Remembered controller records cut short by a closed program are tidied away once an hour old; the log says why FSR 3 couldn't start in words ("vkCreateSampler failed", not "this device has vkCreateSampler"); the advice for a disc image given as the game's folder says the launcher reads `.rvz` and `.wia` itself.
+- After the settings menu closes or the window comes back, a right stick resting slightly off centre no longer keeps every input of both players blocked; the menu says which display settings its Look at the picture can show (the rest show when the game resumes).
+- Previous saves: a newly created save's empty first state is no longer kept as one of the five copies (it pushed a real save out, and restoring it wiped the save), the flash's scratch folder `/tmp` gets no copies ("Wii data" entries that restored scratch files), and the list no longer comes back short when the game saves while it is read.
+- The flash's `/tmp` is emptied at each start, as on the console, so a file left there by a game closed part way through saving can't make the next save there fail; one failed read of a save no longer fails every later read of it until it is closed.
+- A disc file cut short (an interrupted copy or extraction) stops the game at once with its size and the size the disc expects, instead of freezing for six seconds and blaming the drive; a missing `sys/fst.bin` is named. A `dsp_coef.bin` that isn't the DSP's 4096-byte table is refused with a message rather than played as noise. A huge file dropped as `RFL_DB.dat` is refused rather than read whole, and one with extra bytes after the database is imported without them. A file in the texture pack folder whose name Windows can store but UTF-8 can't no longer closes the game at start.
+- The README and runtime docs say which settings apply from the next start, list every Display option, give the Linux and macOS data folders, and name the menu's buttons as they are.
+- With the settings menu open or the game in the background, the game's timer thread no longer wakes hundreds of times a second (a little less CPU and battery while paused). FSR 3 that failed to start once can start on a later try.
+- A controller rumbling when the game leaves to its menu or resets is stopped first (it could keep buzzing after the game closed); save-file names Windows reads as devices (CON, AUX, COM1) or with a trailing dot are refused as the console's other bad names are.
+- Android: the folder you choose is checked before anything is copied (a wrong folder was copied whole, perhaps gigabytes, before being refused), and from Dolphin's whole-disc folder only its DATA partition is copied; the screen stays on while the game is copied or built; errors read as sentences, with a title saying what failed; Export log gives the newer of the game's and the build's logs; changing the font size or language mid-copy no longer re-enables Play. The Android README names the Try again button and says plainly that the app's saves can't be backed up from outside it.
+- The README gives the Mac download's real minimum, macOS 14.5; the runtime notes say every connected controller works; the recovery notes name the "Reset automatic player order" button as the menu does.
+
+## [0.26.0] - 2026-12-17
+
+- Tests no longer fail only because other builds are loading the computer: the guest clock's four-reader test waits with atomic wait/notify instead of spinning with yields (10 to 80 s under load, past its 30 s limit; now about 1 s); the thread model's safe-point checks loop until the alarm's thread has run (up to 30 s) instead of a fixed 100 ms; the periodic-backlog check bounds the next firing by times read before and after it instead of one read late; the thread tests' limit is 300 s (0.3 s idle, 107 s measured with every core busy); the GPU test waits up to 30 s for the renderer thread instead of 200 tries of 10 ms (limit 120 s).
+- Groundwork for other regions' discs, the USA's (R7PE01) first: every address the runtime used in the game (about 220: the start-up, the OS, threads, DVD, VI, SC, WPAD and NAND functions it replaces, the arena and thread variables, the matrix-tag sites) is now a named place in a description of the build (`recomp/src/builds.cpp`), not a number in the code. `qilin lift` finds them by their shape in another build's `main.dol`, as the Wii Sports and Wii Play port does, and writes what it found into the lift; a build it doesn't know is lifted as unchecked, or stops naming each place it couldn't find. `qilin sdk <main.dol>` lists them. The European disc's lift is unchanged, byte for byte.
+- The console's region is the disc's: its language (the European disc's five, or the USA disc's English, French and Spanish), its area, NTSC or PAL with EuRGB60, from the disc ID instead of always Europe. The game still runs at 60 Hz.
+- Every region's disc keeps its save in the one folder (`nand/title/00010000/52375050`), so a save made with the European disc is there with another region's, and the other way round.
+- `qilin identify` calls another build of the game (the USA's R7PE01 first) unchecked, from `recomp/src/builds.cpp` (the supported builds' hashes are kept there only: `known_builds()` comes from it): it names its `main.dol`'s SHA-256 and SHA-1, whether every place the runtime uses was found by its shape, and the library plan it needs (`data/<ID>_<revision>/plan.tsv`); it takes it (`"checked": false`, `"plan"`) once that plan exists, and until then says the disc is recognised but not yet buildable. Its revision is the one `qilin lift` takes. `qilin lift --plans <dir>` picks the build's own plan (the downloads' `kit/plans`, Android's too), so the launcher no longer lifts every disc with the European plan. The game, lifted from another region's disc, plays that disc and names the European one as another region's. The README's "Your disc" has the standing of each release, shared saves, the language per region and 60 Hz.
+- **Starter Miis**: the Mii screens said "There are no Mii characters available" and offered only Punch-Out!!'s own defaults, as the game's Mii library (RFL) finds Miis only in the console's database, which a game never makes. The game now starts with a Mii database holding the starter Miis, as the Wii Sports, Wii Fit and Wii Party ports do (`punchout/src/mii_db.cpp`, Wii Sports and Wii Play QilinRecomp's): it lives in `qilin/miis`, the folder the Wii Sports games share, so Miis made or imported there appear here too, and is copied into the game's flash at each start; with `PUNCHOUT_SAVE_DIR` or the launcher's `QILIN_SAVE_DIR` it is `miis` inside the data folder. An `RFL_DB.dat` from a Wii or Dolphin dropped into the data folder is imported (the one before kept in the save history), and what the game writes to it (Miis met on other remotes) goes back to the shared one. `punchout_mii_test` (the Wii Sports port's) and `punchout_nand_test` cover it.
+- **The first-save notice can be passed with the keyboard or a controller**: "Save Data will be created" (and the no-Mii notice) takes only A with the pointer on OK, and the pointer started in the middle of the picture, so a player who hadn't moved the mouse pressed every key in vain. The pointer now starts on that OK until the mouse or the right stick moves it, so A (Space, C, the pad's X or Y, or a click) passes it.
+- `--offscreen` runs take their scripted presses again (`PUNCHOUT_INPUT`): with no window there is no focus, and the guard that drops input while the window is in the background dropped every press, so the picture checks' scripted scenes never got past the save notice.
+- Disc images work: `.wbfs`, `.iso`, `.rvz`, `.wia`, `.gcz` and `.ciso`, read on your computer (nothing is uploaded, and this project still decrypts nothing itself): `.rvz` and `.wia` by the download, the others by Dolphin's disc tool, which it downloads once, as Wii Sports QilinRecomp does; before, only a folder extracted with Dolphin worked.
+- Disc images need nothing installed. `qilin extract` reads `.rvz` and `.wia` images itself, into the same folder Dolphin's Extract Entire Disc makes (checked byte for byte on Wii Sports: 121 files). For `.wbfs`, `.iso`, `.gcz` and `.ciso`, whose game data is encrypted (this project still decrypts nothing), the launcher downloads Dolphin's disc tool once, Dolphin 2609 from dolphin-emu.org checked against its SHA-256 and kept in `qilin/tools` for every QilinRecomp game, and runs it in the background. A Dolphin you show it or have installed is still used (offline, and on Linux, which has no Dolphin download to fetch); it is also found in a Dolphin folder unzipped into Downloads, the Desktop or Documents, and in winget's packages. The first screen no longer warns about Dolphin, and `qilin identify` says how each format is read. In RecompLauncher a new optional Dolphin row passes an installed Dolphin (`--dolphin=`), for an offline computer or Linux: before, a disc image there failed whenever Dolphin wasn't in one of a few fixed places, with advice to drag Dolphin onto a window RecompLauncher doesn't show.
+- `qilin identify` reads a disc image's header (ISO, WBFS, CISO, WIA and RVZ) and names what it is: the right disc, another revision, another region or another game, with its disc ID, revision and format; a folder holding an image says to choose the image or extract it. The launcher's font no longer falls back to a clipped one when started from Git Bash (Windows' folder is asked of Windows).
+- The launcher says plainly which discs work and what they need: an unsupported disc image or file is named with its game, disc ID, region, revision and format before anything is unpacked or built, a wrong file type says which types this download reads, and the identify answer for an unchanged file is kept, so a restart doesn't check the disc again.
+- The README has a "Your disc" section near the top: the exact release, disc ID and revision, the file types and what each needs, how to dump your own disc, and how a dump is checked.
+- Android: after each rotation, resize or return to the app the swapchain is no longer rebuilt three more times (each with a wait for the GPU, a visible hitch): with the identity pre-transform Android calls every frame suboptimal, which is what is wanted.
+- On Windows the game runs at above-normal priority, so another program's busy threads (a build, a download) don't take the cores the game's threads and its drawing wait for. `PUNCHOUT_PRIORITY=normal` leaves it normal. From Mario Kart: Double Dash!! QilinRecomp.
+- Give the game the folder Dolphin's Extract Entire Disc makes (with `DATA` inside), the `sys` folder or `main.dol` itself, not only the folder holding `sys` and `files`; another region's Punch-Out!! disc is named as such, not reported as a checksum mismatch or as not Punch-Out!!.
+- A save that can't be written (a full disk, a read-only or locked folder) is said on screen, with the file and what to do, and so are settings that can't be saved; on Windows a fatal error is also shown in a message box when the game was started without a console (from Explorer, a shortcut or the Play .bat). From Wii Fit QilinRecomp.
+- With vsync on Windows, pictures between frames (`frame_rate`) are no longer one refresh late when the display reports its next vblank early.
+- Leftover temporary copies of the shader cache, left by a game closed while saving it (each as large as the cache: twenty of them, 570 MB, in one player's folder), are removed at start-up once an hour old.
+- A reset on Linux works when the game was started by name from `PATH` or moved after it started.
+- The launcher: a build that fails because the drive filled up says so, naming the drive and its free space (it said only "failed (exit code 1)", with "No space left on device" in build.log), and its text wraps only between words (a file type such as `.wbfs` was split as "(." and "wbfs").
+- Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
+- Choosing the folder Dolphin's Extract Entire Disc was given (the one holding `DATA`) works: the launcher uses the `DATA` folder in it, rather than asking for it.
+- The README describes the starter Miis (8, kept in `qilin/miis` with the Wii Sports ports', or in `miis` in `PUNCHOUT_SAVE_DIR`/`QILIN_SAVE_DIR`), importing a console's `RFL_DB.dat`, how the game's notices take A, and `QILIN_SAVE_DIR`.
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone from your own extracted disc, with no PC needed. It's signed with the same key every release, so updates install over it; the earlier on-device preview APK must be uninstalled first. CI builds the APK and runs its on-device toolchain (the recompiler on a tiny program, then zig's compiler and linker with the game's runtime) in an Android emulator before each release. The PC-assisted Android setup stays, as the older way.
+
+## [0.25.9] - 2026-12-16
+
+- Fix A and B (and X and Y) swapped on Nintendo controllers (GitHub issue #7): the pad's A, B, X and Y now follow the letters printed on the buttons, so on a Switch Pro controller or Joy-Con the button labelled A is `pad:A` and the one labelled B is `pad:B`, and a GameCube-style pad's B and X are where they are printed. Xbox and PlayStation controllers are unchanged (PlayStation by position: A bottom, B right, X left, Y top). Saved controls are not changed: if you edited `punchout.ini` to swap A and B back on a Nintendo pad, reset them (Controls page, back to the defaults).
+- The settings menu now takes controller and keyboard input every time it is opened, not only the first time.
+- Fix the launcher's volume slider doing nothing: it wrote a section `punchout.ini` does not have.
+- Fix saves on Linux and macOS: a relative `XDG_DATA_HOME` no longer puts saves in a different place depending on where the game was started, and a save interrupted by a signal is retried instead of failing.
+- Try a chosen sound device that refuses to open less and less often instead of every second, which could make the sound run dry, and say a controller that can't be opened once rather than every second (forgotten once it is unplugged).
+- Fix the Linux and Raspberry Pi player README naming presets that no longer exist and showing a broken resolution value.
+- Clearer messages: a disc header that can't be read, a failed reset on Linux or macOS and a failed settings save say why and what to do; an unknown `[controls]` name lists every `[controls]` setting; `punchout.ini` explains `rumble_strength`, and the docs no longer say a settings mistake stops the game and now cover 16 more `punchout.ini` keys.
+- The build's version and platform are now the first line of every log and crash report.
+
+## [0.25.8] - 2026-12-15
+
+- Include the runtime and player-kit fixes integrated on main since the last release candidate.
+
+## [0.25.3] - 2026-12-14
+
+- Fix Windows launchers reporting a complete player kit as incomplete
+- Fix a compiler error in the desktop launcher build
+- Keep guest clock readings consistent across pauses
+- Preserve Wii audio DMA timing across rate changes
+- Keep Wii Remote speaker playback synchronized
+- Guard deferred Wii Remote interrupts across disconnects
+- Keep Nintendo save restores verifiable and retryable
+- Handle long Windows launcher input and tool paths
+- Fix Windows launcher reopening player kit files
+- Publish display state only after a successful present
+- Recover playback across audio device and queue changes
+- Keep Nintendo save restores from replaying after a committed replacement
+- Keep the active Android game intact until its replacement is ready
+- Recover Android on-device builds and serialize game imports
+- Preserve offscreen frame dump runs and validate capture output
+- Record diagnostics only for successfully presented frames
+- Preserve pending F9 reports on exit and track accepted presents
+- Finish F9 reports with the readable frames collected
+- Keep settings navigation in focus and consume picture preview presses
+- Route Escape to active settings widgets and reset menu state between visits
+- Track settings shortcuts in event order and honor binding deadlines
+- Keep settings menus usable after resizing, reopening and controller changes
+- Fix Vulkan settings menu initialization and format recovery
+- Select a compute-capable Vulkan queue from complete device lists
+- Use FSR only for supported viewport upscaling
+
+## [0.25.2] - 2026-12-14
+
+### Fixed
+
+- Fixed Windows launchers reporting a complete player kit as incomplete when opening the icon object or another file with an extended-length path. [Issue #4](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/issues/4)
+
+## [0.25.1] - 2026-12-13
+
 ### Added
 
+- **AMD FSR 3** (FidelityFX Super Resolution 3.1.6, from AMD's FidelityFX SDK v2.4.0, MIT; `third_party/fsr3`): temporal anti-aliasing and upscaling of the 3D scene, in MSAA's place, before the HUD and the EFB copies that read it (`[display] fsr3 = off | native | quality | balanced | performance`, and the settings menu's AMD FSR 3 list; off by default). Each mode is offered only where what FSR 3 is given is at least twice the console's 640x528: `internal_scale` 2 for native, 3 for quality, 4 for balanced and performance; below that the menu greys it with the scale to raise to, and MSAA is used. The scene's draws are jittered by AMD's Halton sequence (and, upscaling, drawn smaller into the EFB's corner); the lens comes from the XF projection, and the motion vectors from every 3D draw drawn again with its position matrices as the frame before had them (the camera is in each one), paired as the pictures between frames pair them. Frame generation (`fsr3_frame_generation`) gives FSR 3's made frames as the pictures between frames, with `frame_rate = display` or `unlimited`. `docs/enhancements.md`, C. AMD's passes are compiled once with DXC by `tools/fsr3_sdk.py` (pinned files and SHA-256s), and the motion shader by `tools/build_shaders.py`.
 - **Experimental Android (ARM64) download** (Mario Kart: Double Dash!! QilinRecomp's design): `...-android-arm64.zip`, the game's runtime (`lib/libpunchout_android_kit.a`) with an SDL3 Gradle app, and `...-android-setup-windows-x64.zip`, a Windows setup (**Set up Punch-Out for Android.exe**) that downloads the build tools, checks the player's extracted disc with `qilin identify`, lifts it with the kit's plan and builds a personal APK (`build-apk.py`, **PunchOut-Android.apk**), saves it or installs it over USB. Android 13+, ARM64 and Vulkan 1.3; the app (`io.github.qilin1066.punchout`) copies the disc's folder in from the phone's storage. Touch controls: the Wii Remote held sideways (the cross pad as a stick, 1, 2, A, −, HOME, +) added to player one's controls as the keyboard's keys are; a touch on the picture is SDL's mouse, the pointer, and its click (A's binding) only when the overlay's Tap says so; a Settings button opens the settings menu, which takes touch. The download carries no game code. Not yet tested on a physical device. `punchout_touch_test`, `punchout_android_builder_test`, `punchout_android_touch_layout_test` (with a JDK), and CI's cross-build, link check and synthetic APK (`player-kit-android.yml`).
 - **Deterministic replays** (Wii Fit QilinRecomp's, first Wii Party QilinRecomp's): `PUNCHOUT_REPLAY=1` runs a scripted game the same way every time on the guest's own clock, the scripted input and pointer sampled at each retrace; `PUNCHOUT_PICTURE_HASHES` hashes every frame and every retrace's sound; `PUNCHOUT_REPLAY_RETRACES` ends the run. `tools/check/replay_check.py` with `replay_scenes.json` (a practice fight from a save with one profile, 7,200 retraces): of three runs two gave the same hashes line for line, and the third differed in one picture of 7,195 (retrace 6497; the sound the same throughout), so something drawn still depends on timing there. The running thread's description in the replay's watchdog lines is `snprintf`, not `std::format` (macOS 10.15).
 

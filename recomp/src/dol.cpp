@@ -5,6 +5,7 @@
 #include <system_error>
 #include <iterator>
 
+#include "builds.hpp"
 #include "qilin/path.hpp"
 #include "sha256.hpp"
 
@@ -12,13 +13,18 @@ namespace qilin {
 
 namespace {
 
-constexpr KnownBuild kKnownBuilds[] = {
-    // Europe/Australia, disc revision 1 (Redump: "Punch-Out!! (Europe,
-    // Australia) (En,Fr,De,Es,It) (Rev 1)"). docs/dol-analysis.md has what
-    // was checked.
-    {"6ae3388ff644758f030bb28de28f898885dc7c2da76bff082faae9eb60e66137", "R7PP01", 1,
-     "Punch-Out!! (Europe, Australia)"},
-};
+// The supported builds (by main.dol's SHA-256) are builds.cpp's checked descriptions: one list of
+// hashes. Europe/Australia, disc revision 1 (Redump: "Punch-Out!! (Europe, Australia)
+// (En,Fr,De,Es,It) (Rev 1)"); docs/dol-analysis.md has what was checked.
+const std::vector<KnownBuild>& known_list() {
+    static const std::vector<KnownBuild> list = [] {
+        std::vector<KnownBuild> out;
+        for (const Build& b : builds())
+            if (b.checked()) out.push_back({b.sha256, b.disc_id, b.revision, b.title});
+        return out;
+    }();
+    return list;
+}
 
 constexpr size_t kHeaderSize = 0x100;
 constexpr unsigned kTextSlots = 7, kDataSlots = 11;
@@ -37,12 +43,12 @@ std::unexpected<std::string> fail(std::string message) { return std::unexpected(
 std::string DolSection::name() const { return (text ? "text" : "data") + std::to_string(index); }
 
 const KnownBuild* known_build(std::string_view sha256_hex) {
-    for (const KnownBuild& b : kKnownBuilds)
+    for (const KnownBuild& b : known_list())
         if (b.sha256 == sha256_hex) return &b;
     return nullptr;
 }
 
-std::span<const KnownBuild> known_builds() { return kKnownBuilds; }
+std::span<const KnownBuild> known_builds() { return known_list(); }
 
 std::expected<Dol, std::string> Dol::load(const std::filesystem::path& path) {
     const auto native = path.u8string();
@@ -99,6 +105,9 @@ std::expected<Dol, std::string> Dol::parse(std::span<const uint8_t> file) {
                          uint64_t(dol.bss_address) + dol.bss_size > uint64_t(kMem1Base) + kMem1Size))
         return fail("BSS (" + hex32(dol.bss_address) + ", " + std::to_string(dol.bss_size) + " bytes) lies outside MEM1");
 
+    const DolSection* entry = dol.text_section_at(dol.entry);
+    if (!entry || dol.entry % 4) return fail("the entry point " + hex32(dol.entry) + " is not an instruction in a text section");
+
     uint32_t lo = dol.sections.front().address, hi = 0;
     for (const DolSection& s : dol.sections) hi = std::max(hi, s.end());
     if (dol.bss_size) {
@@ -109,9 +118,6 @@ std::expected<Dol, std::string> Dol::parse(std::span<const uint8_t> file) {
     dol.image_.assign(hi - lo, 0);
     for (const DolSection& s : dol.sections)
         std::copy_n(file.begin() + s.offset, s.size, dol.image_.begin() + (s.address - lo));
-
-    const DolSection* entry = dol.text_section_at(dol.entry);
-    if (!entry || dol.entry % 4) return fail("the entry point " + hex32(dol.entry) + " is not an instruction in a text section");
 
     dol.sha256 = sha256_hex(file);
     return dol;

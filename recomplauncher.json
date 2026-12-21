@@ -1,0 +1,137 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Punch-Out!!",
+  "repo": "Qilin1066/PunchOutWii--QilinRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Punch-Out!! (R7PP01, revision 1) — Europe/Australia",
+      "help": "Your disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso), or the folder you extracted the disc into (the one holding sys and files), or sys/main.dol inside that folder. Read on this computer, nothing uploaded: .rvz and .wia by this setup itself, the others by Dolphin's disc tool, which setup downloads once from dolphin-emu.org. Keep it for updates.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "wbfs",
+            "rvz",
+            "wia",
+            "gcz",
+            "ciso"
+          ],
+          "requires": [
+            "dolphin"
+          ]
+        },
+        {
+          "type": "file",
+          "extensions": ["dol"]
+        }
+      ]
+    },
+    {
+      "id": "dolphin",
+      "label": "Dolphin (optional: only if this computer is offline)",
+      "help": "Not needed: setup reads .rvz and .wia images itself, and downloads Dolphin's disc tool (once, from dolphin-emu.org) for the others. Pick an installed Dolphin here (Dolphin.exe, Dolphin.app or the folder holding it) only if setup can't download it, or on Linux, where Dolphin has no download to fetch.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file"
+        },
+        {
+          "type": "folder"
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "Play Punch-Out.exe",
+      "Play Punch-Out",
+      "Punch-Out.app"
+    ],
+    "args": [
+      "--recomplauncher-play",
+      "--save-env=PUNCHOUT_SAVE_DIR"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Play Punch-Out.exe",
+      "Play Punch-Out",
+      "Punch-Out.app"
+    ],
+    "args": [
+      "--recomplauncher-prepare",
+      "--save-env=PUNCHOUT_SAVE_DIR",
+      "--disc=game:{input:game}",
+      "--dolphin={input:dolphin}"
+    ],
+    "label": "Build the recomp from your game files",
+    "done": [
+      "{data}/work/built-with.txt",
+      "{data}/launcher-disc.txt"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/punchout.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "in": "main",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "in": "main",
+      "slider": {
+        "key": "controls/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    }
+  ],
+  "saves": [
+    "{data}/nand"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}"
+      }
+    ]
+  }
+}

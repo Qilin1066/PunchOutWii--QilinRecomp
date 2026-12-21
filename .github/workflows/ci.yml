@@ -7,11 +7,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch or pull request replaces the run before it (not on main, where
-# every commit's result is kept).
+# A newer run replaces older work for the same branch or pull request.
+# Release tags and manually dispatched runs each keep their own group.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && github.run_id || 'latest' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
 
 jobs:
   build:
@@ -76,6 +76,8 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         shell: bash
+        env:
+          QILIN_WINDOW_TESTS: 1  # the pads' test in a real window (a desktop's tests stay offscreen); CI has no desktop to disturb
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             # Require a software Vulkan device and a desktop for graphical tests.
@@ -90,13 +92,14 @@ jobs:
       # The analysis scripts need the game to run; check they at least compile.
       - name: Analysis scripts compile
         if: matrix.sweep
-        run: python3 -m py_compile tools/analysis/*.py tools/check/*.py tools/build_shaders.py tools/make_pipeline_seed.py tools/tests/*.py
+        run: python3 -m py_compile tools/analysis/*.py tools/check/*.py tools/build_shaders.py tools/make_pipeline_seed.py tools/tests/*.py tools/player-kit/*.py tools/player-kit/android/*.py tools/player-kit/launcher/*.py
       # The game's shaders are committed as SPIR-V; check that it matches the sources and that they compile.
       - name: Shaders up to date
         if: matrix.sweep
         run: |
           sudo apt-get install -y glslang-tools
           python3 tools/build_shaders.py --check
+          python3 tools/tests/shader_build_test.py
 
   # Every test with AddressSanitizer (and LeakSanitizer) and UndefinedBehaviorSanitizer: GCC 14,
   # the first report fails the run. Graphical tests draw with Mesa's lavapipe under Xvfb, as the
@@ -138,6 +141,7 @@ jobs:
           ASAN_SYMBOLIZER_PATH: /usr/bin/llvm-symbolizer-18
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/check/lsan.supp:print_suppressions=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          QILIN_WINDOW_TESTS: 1  # (the pads' test in a real window, as the build job's)
         run: xvfb-run -a env QILIN_REQUIRE_GRAPHICS=1 ctest --test-dir build --output-on-failure --timeout 1500
 
   # The lifter's tests that compile lifted code (the sequence and differential tests) built for AVX2

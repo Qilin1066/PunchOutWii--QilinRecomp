@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/pinned_sources.cmake")
 # macOS: what players run (the runtime) is built for macOS 10.15, the oldest
 # macOS a Vulkan 1.3 MoltenVK runs on; so runtime code avoids std::format,
 # which Apple's libc++ only has from 13.3. The developer tools (qilin, the
@@ -12,7 +13,7 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "oldest macOS the runtime runs on")
 endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
-project(PunchOutWiiQilinRecomp VERSION 0.25.0 LANGUAGES C CXX)
+project(PunchOutWiiQilinRecomp VERSION 0.26.4 LANGUAGES C CXX)
 
 # ---- Language: C++23 everywhere (recompiler, runtime, generated code) ----
 set(CMAKE_CXX_STANDARD 23)
@@ -69,8 +70,9 @@ endif()
 # (the app's files, the background), SDL_main and the touch controls
 # (punchout/src/android_touch.cpp).
 if(ANDROID)
-    if(NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
-        message(FATAL_ERROR "the experimental Android kit supports arm64-v8a only")
+    # x86_64 only for CI's self-test APK (android-apk.yml), which the emulator runs natively
+    if(NOT CMAKE_ANDROID_ARCH_ABI MATCHES "^(arm64-v8a|x86_64)$")
+        message(FATAL_ERROR "the experimental Android kit supports arm64-v8a (and x86_64, for CI's self-test) only")
     endif()
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     add_compile_definitions(QILIN_ANDROID=1)
@@ -150,10 +152,71 @@ if(WIN32)
     target_link_libraries(qilin_paths INTERFACE shell32)  # CommandLineToArgvW: the UTF-16 command line
 endif()
 
-# ---- The DOL loader: runtime code too (no std::format) ----
-add_library(qilin_dol STATIC recomp/src/dol.cpp recomp/src/sha256.cpp)
+# ---- The DOL loader and the builds' descriptions (builds.hpp): runtime code too (no std::format) ----
+add_library(qilin_dol STATIC recomp/src/dol.cpp recomp/src/sha256.cpp recomp/src/builds.cpp)
 target_include_directories(qilin_dol PUBLIC recomp/src)
 target_link_libraries(qilin_dol PUBLIC qilin_paths PRIVATE qilin_warnings)
+
+# ---- Compressed disc images (compressed_disc.hpp): GCZ, WIA and RVZ, read in place ----
+# The decompressors come from libchdr (BSD-3-Clause) v0.3.0, fetched and
+# pinned as in Toy Commander, of which only the libraries it bundles are built:
+# the LZMA SDK's decoder (public domain; LZMA, and LZMA2's chunks on top of
+# it), miniz (Unlicense; zlib, for GCZ) and zstd's decompressor (taken under
+# its BSD licence; RVZ). Its own CMake project is added by hand (SOURCE_SUBDIR
+# points nowhere) so its test programs stay out of the build; its CHD library
+# is never built (nothing links it). Runtime code: no std::format.
+include(FetchContent)
+FetchContent_Declare(libchdr
+    URL https://github.com/rtissera/libchdr/archive/93d8c239ff0d4e8d7722985992649fce12d2463b.tar.gz
+    URL_HASH SHA256=f38fb1b3e907c8927271a57ad6e3c02347eaa2d5803f910880b4b3c3021b3657
+    SOURCE_SUBDIR no-cmake)
+FetchContent_MakeAvailable(libchdr)
+set(qilin_saved_shared ${BUILD_SHARED_LIBS})
+set(BUILD_SHARED_LIBS OFF)
+set(WITH_SYSTEM_ZLIB OFF CACHE BOOL "" FORCE)
+set(WITH_SYSTEM_ZSTD OFF CACHE BOOL "" FORCE)
+set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)  # plain C: no assembler needed on any target
+add_subdirectory(${libchdr_SOURCE_DIR} ${libchdr_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
+set(BUILD_SHARED_LIBS ${qilin_saved_shared})
+# bzip2 is a separate dependency for WIA and RVZ. Build the library only.
+FetchContent_Declare(bzip2
+    URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+    URL_HASH SHA256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+    SOURCE_SUBDIR no-cmake)
+FetchContent_MakeAvailable(bzip2)
+add_library(qilin_bzip2 STATIC
+    ${bzip2_SOURCE_DIR}/blocksort.c ${bzip2_SOURCE_DIR}/huffman.c
+    ${bzip2_SOURCE_DIR}/crctable.c ${bzip2_SOURCE_DIR}/randtable.c
+    ${bzip2_SOURCE_DIR}/compress.c ${bzip2_SOURCE_DIR}/decompress.c
+    ${bzip2_SOURCE_DIR}/bzlib.c)
+target_include_directories(qilin_bzip2 SYSTEM PUBLIC ${bzip2_SOURCE_DIR})
+# bzlib.h uses DLL function pointers on Windows unless BZ_EXPORT is defined.
+target_compile_definitions(qilin_bzip2 PUBLIC
+    $<$<PLATFORM_ID:Windows>:BZ_EXPORT;NOMINMAX>)
+configure_file("${bzip2_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/_deps/bzip2-LICENSE.txt" COPYONLY)
+set(QILIN_DECOMPRESSORS chdr-lzma miniz zstd qilin_bzip2)
+foreach(library IN LISTS QILIN_DECOMPRESSORS)
+    set_target_properties(${library} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(MSVC)
+        target_compile_options(${library} PRIVATE /W0)  # third-party code: its warnings aren't ours
+    else()
+        target_compile_options(${library} PRIVATE -w)
+    endif()
+endforeach()
+add_library(qilin_compressed STATIC recomp/src/compressed_disc.cpp)
+target_include_directories(qilin_compressed PUBLIC recomp/src)
+target_include_directories(qilin_compressed SYSTEM PRIVATE ${libchdr_SOURCE_DIR}/deps/lzma-25.01/include
+                           ${libchdr_SOURCE_DIR}/deps/miniz-3.1.1 ${libchdr_SOURCE_DIR}/deps/zstd-1.5.7)
+target_link_libraries(qilin_compressed PRIVATE ${QILIN_DECOMPRESSORS} qilin_warnings)
+set_target_properties(qilin_compressed PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# zstd's licence text, which libchdr's copy of its code doesn't carry: for the
+# downloads' LICENSES folder (libchdr's LICENSE.txt, the LZMA SDK's LICENSE and
+# miniz's notice at the top of miniz.c are in ${libchdr_SOURCE_DIR}).
+set(QILIN_ZSTD_LICENSE "${CMAKE_BINARY_DIR}/_deps/zstd-LICENSE.txt")
+if(NOT EXISTS "${QILIN_ZSTD_LICENSE}")
+    file(DOWNLOAD https://raw.githubusercontent.com/facebook/zstd/v1.5.7/LICENSE "${QILIN_ZSTD_LICENSE}"
+         EXPECTED_HASH SHA256=7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8)
+endif()
 
 # ---- Recompiler core ----
 add_library(qilin_core STATIC
@@ -163,10 +226,25 @@ add_library(qilin_core STATIC
     recomp/src/lift.cpp
     recomp/src/idle.cpp
     recomp/src/identify.cpp
+    recomp/src/extract.cpp
+    recomp/src/sdk_match.cpp
 )
 target_include_directories(qilin_core PUBLIC recomp/src)
-target_link_libraries(qilin_core PUBLIC qilin_dol PRIVATE qilin_warnings)
+target_link_libraries(qilin_core PUBLIC qilin_dol qilin_compressed PRIVATE qilin_warnings)
 qilin_tool(qilin_core)
+# identify accepts a build other than the supported ones once it has a library plan of its own
+# (data/<ID>_<revision>/plan.tsv): the plans' folders, as this qilin is built.
+file(GLOB qilin_plan_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/data" CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/*/plan.tsv")
+list(TRANSFORM qilin_plan_files REPLACE "/plan\\.tsv$" "")
+list(SORT qilin_plan_files)
+list(JOIN qilin_plan_files "," qilin_plans)
+# Source builds use the same plan selection as the player kit.
+set(qilin_plan_dir "${CMAKE_CURRENT_SOURCE_DIR}/data")
+set(qilin_plan_dependencies)
+foreach(plan_id IN LISTS qilin_plan_files)
+    list(APPEND qilin_plan_dependencies "${qilin_plan_dir}/${plan_id}/plan.tsv")
+endforeach()
+set_property(SOURCE recomp/src/identify.cpp APPEND PROPERTY COMPILE_DEFINITIONS "QILIN_PLANS=\"${qilin_plans}\"")
 
 add_executable(qilin recomp/src/main.cpp)
 target_link_libraries(qilin PRIVATE qilin_core qilin_warnings)
@@ -280,17 +358,12 @@ if(QILIN_HOST)
     # SMAA's tables and AMD FSR 1's constants (both MIT), pinned in host/shaders/post/third_party.txt
     # (fetched, never committed: as Billy Hatcher's and Mario Kart's).
     set(QILIN_POST_SOURCES ${CMAKE_BINARY_DIR}/_deps/qilin_post)
-    file(STRINGS host/shaders/post/third_party.txt post_pins REGEX "^[0-9a-f]")
-    foreach(pin IN LISTS post_pins)
-        separate_arguments(pin)
-        list(GET pin 0 pin_hash)
-        list(GET pin 1 pin_path)
-        list(GET pin 2 pin_url)
-        file(DOWNLOAD ${pin_url} ${QILIN_POST_SOURCES}/${pin_path} EXPECTED_HASH SHA256=${pin_hash} TLS_VERIFY ON)
-    endforeach()
+    qilin_fetch_pinned_sources("${CMAKE_CURRENT_SOURCE_DIR}/host/shaders/post/third_party.txt" "${QILIN_POST_SOURCES}")
     add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/fsr_constants.cpp
-                host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp)
-    target_include_directories(qilin_host PUBLIC host/include PRIVATE runtime/include ${QILIN_POST_SOURCES})  # (qilin/path.hpp)
+                host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp
+                host/src/fsr3/fsr3_upscale.cpp host/src/fsr3/fsr3_fg.cpp host/src/fsr3/fsr3_inputs.cpp)
+    # (host/src/fsr3: AMD FSR 3's upscaler, frame generation and inputs, which the renderer runs.)
+    target_include_directories(qilin_host PUBLIC host/include host/src/fsr3 PRIVATE runtime/include ${QILIN_POST_SOURCES})  # (qilin/path.hpp)
     target_link_libraries(qilin_host PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
     if(QILIN_IOS)
         target_sources(qilin_host PRIVATE host/src/ios.cpp host/src/moltenvk.cpp)
@@ -299,7 +372,8 @@ if(QILIN_HOST)
     # (On the sources, so it comes after -Wextra on the command line.)
     if(NOT MSVC)
         set_source_files_properties(host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/audio.cpp host/src/paths.cpp
-                                    host/src/ios.cpp host/tests/vktest.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+                                    host/src/ios.cpp host/tests/vktest.cpp host/src/fsr3/fsr3_upscale.cpp host/src/fsr3/fsr3_fg.cpp
+                                    host/src/fsr3/fsr3_inputs.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     endif()
     # AMD's own header, built for the CPU: its warnings aren't ours.
     set_source_files_properties(host/src/fsr_constants.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
@@ -347,6 +421,8 @@ if(QILIN_HOST)
     set_tests_properties(punchout_render_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
     add_test(NAME punchout_render_test_scaled_copy COMMAND punchout_render_test --scaled-copy-test)
     set_tests_properties(punchout_render_test_scaled_copy PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
+    add_test(NAME punchout_render_test_fsr3 COMMAND punchout_render_test --fsr3-test)
+    set_tests_properties(punchout_render_test_fsr3 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     # The same checks on each pixel shader path: the ubershader alone, and
     # every draw specialised to its shape (compiled as it's needed).
     add_test(NAME punchout_render_test_ubershader COMMAND punchout_render_test)
@@ -368,7 +444,7 @@ if(QILIN_HOST)
     set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
     if(QILIN_GRAPHICS_TEST_ENV)
         set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
-                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy punchout_render_test_fsr3 APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
     endif()
 
     # The downloads' launcher, `Play Punch-Out` (Windows: .exe; macOS: the
@@ -403,7 +479,7 @@ endif()
 
 # ---- Tests (no game files needed) ----
 add_executable(qilin_tests recomp/tests/tests.cpp)
-target_link_libraries(qilin_tests PRIVATE qilin_core qilin_rt qilin_warnings)
+target_link_libraries(qilin_tests PRIVATE qilin_core qilin_bzip2 qilin_rt qilin_warnings)
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
 # Paired singles as vectors (cpu.hpp, ps::V) against the scalar single-mode helpers: the
@@ -435,7 +511,7 @@ if(NOT QILIN_SANITIZE)
     target_link_libraries(qilin_crash_report_test PRIVATE qilin_rt qilin_warnings)
     add_test(NAME qilin_crash_report_test_fault COMMAND qilin_crash_report_test fault)
     set_tests_properties(qilin_crash_report_test_fault PROPERTIES TIMEOUT 30
-        PASS_REGULAR_EXPRESSION "crashed: (an access violation|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread[^\n]*\n  build: the test's build 1.2.3")
+        PASS_REGULAR_EXPRESSION "crashed: (an access violation|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread[^\n]*\n  build: the test's build 1.2.3 \\((Windows|Linux|macOS) (x86-64|ARM64)\\)")
     add_test(NAME qilin_crash_report_test_overflow COMMAND qilin_crash_report_test overflow)
     set_tests_properties(qilin_crash_report_test_overflow PROPERTIES TIMEOUT 30
         PASS_REGULAR_EXPRESSION "crashed: (a stack overflow|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread")
@@ -465,15 +541,18 @@ add_test(NAME qilin_audio_transition_test COMMAND qilin_audio_transition_test)
 # functions written in C++: no game files needed.
 add_executable(punchout_threads_test punchout/tests/threads_test.cpp punchout/src/threads.cpp punchout/src/os.cpp punchout/src/restart.cpp punchout/src/priority.cpp)
 target_include_directories(punchout_threads_test PRIVATE punchout/src)
-target_link_libraries(punchout_threads_test PRIVATE qilin_rt qilin_warnings)
+target_link_libraries(punchout_threads_test PRIVATE qilin_rt qilin_dol qilin_warnings)
 qilin_tool(punchout_threads_test)
 add_test(NAME punchout_threads_test COMMAND punchout_threads_test)
-set_tests_properties(punchout_threads_test PROPERTIES TIMEOUT 30)
+# The thread model's tests: 0.3 s on an idle computer, 107 s measured (2026-12-17, Wii Sports) while a
+# parallel build (-j 32 on 16 cores) loaded every core: each guest thread switch waits for a host thread
+# to be woken. 300 s leaves room for a slower runner.
+set_tests_properties(punchout_threads_test PROPERTIES TIMEOUT 300)
 add_test(NAME punchout_threads_test_shutdown COMMAND punchout_threads_test)
-set_tests_properties(punchout_threads_test_shutdown PROPERTIES TIMEOUT 30 ENVIRONMENT THREADS_TEST_LEAVE=shutdown
+set_tests_properties(punchout_threads_test_shutdown PROPERTIES TIMEOUT 300 ENVIRONMENT THREADS_TEST_LEAVE=shutdown
                      PASS_REGULAR_EXPRESSION "the game chose to power off: closing")
 add_test(NAME punchout_threads_test_restart COMMAND punchout_threads_test)
-set_tests_properties(punchout_threads_test_restart PROPERTIES TIMEOUT 30 ENVIRONMENT THREADS_TEST_LEAVE=restart
+set_tests_properties(punchout_threads_test_restart PROPERTIES TIMEOUT 300 ENVIRONMENT THREADS_TEST_LEAVE=restart
                      PASS_REGULAR_EXPRESSION "OSRestart started the program again(.|\n)*all passed")
 
 # The guest's clock: pauses and host stops (sleep, a debugger) left out of the time base.
@@ -570,7 +649,7 @@ if(Python3_FOUND)
 endif()
 
 # The game's runtime: everything in punchout but the code lifted from main.dol.
-set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp)
+set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp)
 if(ANDROID)
     list(APPEND punchout_runtime_sources punchout/src/android_touch.cpp)  # the app's touch controls and their JNI natives
 endif()
@@ -600,6 +679,9 @@ endif()
 # into C++ at build time (into the build tree, never the source tree), with the
 # library plan in data/R7PP01, and the punchout executable is built from that.
 set(QILIN_GAME_DOL "" CACHE FILEPATH "Punch-Out!! (PAL, Rev 1) main.dol: builds the punchout executable")
+# The library plan of that build: R7PP01's by default; another build (another region's disc) needs its own
+# (tools/analysis/identify_libraries.py --plan-out), as qilin lift says (docs/runtime.md, "Builds").
+set(QILIN_GAME_PLAN "${CMAKE_CURRENT_SOURCE_DIR}/data/R7PP01/plan.tsv" CACHE FILEPATH "The library plan of QILIN_GAME_DOL")
 if(QILIN_GAME_DOL)
     if(QILIN_IOS)
         message(FATAL_ERROR "iOS builds make the iOS kit only: the game is linked by its Xcode project (tools/player-kit/ios)")
@@ -607,9 +689,17 @@ if(QILIN_GAME_DOL)
     if(NOT QILIN_HOST)
         message(FATAL_ERROR "the game needs the host platform layer: configure with QILIN_HOST=ON")
     endif()
+    set(plan_args --plans "${qilin_plan_dir}")
+    set(plan_dependencies ${qilin_plan_dependencies})
+    if(QILIN_GAME_PLAN AND NOT QILIN_GAME_PLAN STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/data/R7PP01/plan.tsv")
+        set(plan_args --plan "${QILIN_GAME_PLAN}")
+        set(plan_dependencies "${QILIN_GAME_PLAN}")
+    endif()
+    get_filename_component(sys_dir "${QILIN_GAME_DOL}" DIRECTORY)
+    file(GLOB disc_headers CONFIGURE_DEPENDS "${sys_dir}/boot.bin" "${sys_dir}/../disc/header.bin")
     set(QILIN_LIFT_FILES 32)
     set(gen ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    set(gen_sources ${gen}/table.cpp ${gen}/replaced.cpp)
+    set(gen_sources ${gen}/table.cpp ${gen}/replaced.cpp ${gen}/build_record.cpp)
     math(EXPR last "${QILIN_LIFT_FILES} - 1")
     foreach(i RANGE ${last})
         string(LENGTH "${i}" len)
@@ -622,10 +712,11 @@ if(QILIN_GAME_DOL)
     endforeach()
     add_custom_command(
         OUTPUT ${gen}/functions.hpp ${gen_sources}
-        COMMAND qilin lift ${QILIN_GAME_DOL} -o ${gen} --plan ${CMAKE_CURRENT_SOURCE_DIR}/data/R7PP01/plan.tsv
+        COMMAND qilin lift ${QILIN_GAME_DOL} -o ${gen} ${plan_args}
                 --files ${QILIN_LIFT_FILES}
-        DEPENDS qilin ${QILIN_GAME_DOL} ${CMAKE_CURRENT_SOURCE_DIR}/data/R7PP01/plan.tsv
-        COMMENT "Lifting the game's main.dol to C++")
+        DEPENDS qilin ${QILIN_GAME_DOL} ${disc_headers} ${plan_dependencies}
+        COMMENT "Lifting the game's main.dol to C++"
+        VERBATIM)
     add_executable(punchout ${punchout_runtime_sources} ${gen_sources})
     punchout_manifest(punchout)
     target_include_directories(punchout PRIVATE punchout/src ${gen})
@@ -635,7 +726,7 @@ if(QILIN_GAME_DOL)
     endif()
     target_compile_definitions(punchout PRIVATE PUNCHOUT_VERSION="${PROJECT_VERSION}")
     # Our own sources get the warning set; the lifter's output doesn't (unused labels and locals).
-    set_source_files_properties(punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/settings.cpp
+    set_source_files_properties(punchout/src/main.cpp punchout/src/mii_db.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/settings.cpp
         PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4;/permissive-,-Wall;-Wextra;-Wpedantic;-Wshadow>")
     # The renderer writes Vulkan structures {sType} with the rest zeroed, as the host layer does.
     set_source_files_properties(punchout/src/renderer.cpp punchout/src/menu.cpp
@@ -760,6 +851,11 @@ if(QILIN_PLAYER_KIT)
         install(FILES "${CMAKE_BINARY_DIR}/kit/build-flags.txt" DESTINATION kit COMPONENT punchout)
     endif()
     install(FILES data/R7PP01/plan.tsv DESTINATION kit COMPONENT punchout)
+    # Every build's plan, as `qilin lift --plans {kit}/plans` takes it (games.sh's step.1):
+    # kit/plans/<data folder>.tsv, R7PP01.tsv and any other build's (R7PE01_00.tsv) once made.
+    foreach(plan IN LISTS qilin_plan_files)
+        install(FILES data/${plan}/plan.tsv DESTINATION kit/plans RENAME ${plan}.tsv COMPONENT punchout)
+    endforeach()
     file(GLOB kit_headers runtime/include/qilin/rt/*.hpp)
     install(FILES ${kit_headers} DESTINATION kit/include/qilin/rt COMPONENT punchout)
 endif()
@@ -796,7 +892,8 @@ if(QILIN_HOST AND NOT QILIN_IOS AND NOT ANDROID)
     target_link_libraries(punchout_gpu_test PRIVATE punchout_gpu_test_runtime qilin_warnings)
     add_test(NAME punchout_gpu_test COMMAND punchout_gpu_test)
     add_test(NAME punchout_gpu_test_call_past_memory COMMAND punchout_gpu_test --call-past-memory)
-    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 30)
+    # 0.1 s idle; it waits up to 30 s for the renderer thread (a bound on a hang, for a computer busy with builds).
+    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 120)
     # The texture cache's page watch, and each writer of guest memory against it (77: protection can't be used here).
     add_test(NAME punchout_watch_test COMMAND punchout_gpu_test --watch-test)
     set_tests_properties(punchout_watch_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
@@ -810,11 +907,19 @@ target_link_libraries(punchout_save_history_test PRIVATE qilin_rt qilin_warnings
 qilin_tool(punchout_save_history_test)
 add_test(NAME punchout_save_history_test COMMAND punchout_save_history_test)
 
-add_executable(punchout_nand_test punchout/tests/nand_test.cpp punchout/src/nand.cpp punchout/src/save_history.cpp)
+add_executable(punchout_nand_test punchout/tests/nand_test.cpp punchout/src/nand.cpp punchout/src/mii_db.cpp punchout/src/save_history.cpp)
 target_include_directories(punchout_nand_test PRIVATE punchout/src host/include)
-target_link_libraries(punchout_nand_test PRIVATE qilin_rt qilin_warnings)
+target_link_libraries(punchout_nand_test PRIVATE qilin_rt qilin_dol qilin_warnings)
 qilin_tool(punchout_nand_test)
 add_test(NAME punchout_nand_test COMMAND punchout_nand_test)
+
+# The Mii database: its build and CRC, the starter Miis against RFL's checks, edits, sharing between the games
+# (Wii Sports and Wii Play QilinRecomp's test, whose database this is).
+add_executable(punchout_mii_test punchout/tests/mii_test.cpp punchout/src/mii_db.cpp punchout/src/save_history.cpp)
+target_include_directories(punchout_mii_test PRIVATE punchout/src host/include)
+target_link_libraries(punchout_mii_test PRIVATE qilin_rt qilin_warnings)
+qilin_tool(punchout_mii_test)
+add_test(NAME punchout_mii_test COMMAND punchout_mii_test)
 
 # The DSP's and AI's registers and the audio DMA's clock, without a microcode or a sound device.
 add_executable(punchout_audio_dma_test punchout/tests/audio_dma_test.cpp punchout/src/dsp.cpp)
@@ -836,6 +941,11 @@ target_include_directories(qilin_analog_test PRIVATE host/include)
 target_link_libraries(qilin_analog_test PRIVATE qilin_warnings)
 qilin_tool(qilin_analog_test)
 add_test(NAME qilin_analog_test COMMAND qilin_analog_test)
+add_executable(qilin_pad_faces_test host/tests/pad_faces_test.cpp)
+target_include_directories(qilin_pad_faces_test PRIVATE host/include)
+target_link_libraries(qilin_pad_faces_test PRIVATE qilin_warnings)
+qilin_tool(qilin_pad_faces_test)
+add_test(NAME qilin_pad_faces_test COMMAND qilin_pad_faces_test)
 if(QILIN_HOST)
     add_executable(qilin_audio_callback_test host/tests/audio_callback_test.cpp)
     target_link_libraries(qilin_audio_callback_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
@@ -846,6 +956,8 @@ endif()
 
 if(Python3_FOUND)
     add_test(NAME punchout_timing_check_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/timing_check_test.py)
+    # kit/game.txt's old_files spares what the launcher keeps (work/built-with.txt: else a rebuild at every start).
+    add_test(NAME punchout_game_txt_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/game_txt_test.py)
     # The Android setup's scripts (downloads, the SDK Manager's prompts, recovery), without downloading anything.
     add_test(NAME punchout_android_builder_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_builder_test.py)
     # The Android overlay's own pointer handling and layout, on a desktop Java where there is one.
@@ -882,8 +994,15 @@ if(NOT QILIN_SANITIZE)
 endif()
 
 # Malformed extracted-disc tables must stop before unsafe paths or directory walks.
+# The disc folder the game is given: an extracted disc as given, its DATA partition or its sys folder;
+# a disc image or an incomplete folder refused with what to do (punchout/src/disc_folder.hpp).
+add_executable(punchout_disc_folder_test punchout/tests/disc_folder_test.cpp)
+target_include_directories(punchout_disc_folder_test PRIVATE punchout/src)
+target_link_libraries(punchout_disc_folder_test PRIVATE qilin_paths qilin_warnings)
+qilin_tool(punchout_disc_folder_test)
+add_test(NAME punchout_disc_folder_test COMMAND punchout_disc_folder_test)
 add_executable(qilin_dvd_fst_test punchout/tests/dvd_fst_test.cpp)
 target_include_directories(qilin_dvd_fst_test PRIVATE punchout/src runtime/include host/include)
-target_link_libraries(qilin_dvd_fst_test PRIVATE qilin_warnings)
+target_link_libraries(qilin_dvd_fst_test PRIVATE qilin_warnings qilin_dol)  # dvd.cpp names its natives by the build's places
 qilin_tool(qilin_dvd_fst_test)
 add_test(NAME qilin_dvd_fst_test COMMAND qilin_dvd_fst_test "${CMAKE_CURRENT_BINARY_DIR}/dvd-fst-check-$<CONFIG>")
