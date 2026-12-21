@@ -632,6 +632,11 @@ target_include_directories(qilin_seqtest PRIVATE recomp/tests/difftest)
 target_link_libraries(qilin_seqtest PRIVATE qilin_core qilin_rt qilin_warnings)
 qilin_tool(qilin_seqtest)
 set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/seqtest_cases.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w;/bigobj,-w>")
+# The generated sequence cases are large under GCC's sanitizers. Keep line
+# numbers for diagnostics without generating full type and variable debug data.
+if(QILIN_SANITIZE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE ${CMAKE_CURRENT_BINARY_DIR}/seqtest_cases.cpp APPEND PROPERTY COMPILE_OPTIONS -g1)
+endif()
 add_test(NAME qilin_seqtest COMMAND qilin_seqtest)
 
 # The runtime's floating-point helpers against exact rational arithmetic
