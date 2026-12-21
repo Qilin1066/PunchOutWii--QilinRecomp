@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Punch-Out!! (R7PP01, revision 1) — Europe/Australia",
-      "help": "Your disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso), or the folder you extracted the disc into (the one holding sys and files). Read on this computer, nothing uploaded: .rvz and .wia by this setup itself, the others by Dolphin's disc tool, which setup downloads once from dolphin-emu.org. Keep it for updates.",
+      "help": "Your disc image (.wbfs, .iso, .rvz, .wia, .gcz or .ciso), or the folder you extracted the disc into (the one holding sys and files), or sys/main.dol inside that folder. Read on this computer, nothing uploaded: .rvz and .wia by this setup itself, the others by Dolphin's disc tool, which setup downloads once from dolphin-emu.org. Keep it for updates.",
       "role": "game",
       "formats": [
         {
@@ -26,13 +26,12 @@
           "requires": [
             "dolphin"
           ]
+        },
+        {
+          "type": "file",
+          "extensions": ["dol"]
         }
-      ],
-      "check": {
-        "ids": [
-          "R7PP01"
-        ]
-      }
+      ]
     },
     {
       "id": "dolphin",

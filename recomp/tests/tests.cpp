@@ -593,6 +593,13 @@ void test_identify() {
     CHECK(right.message == "This is Fixture!! (Europe, Australia), disc R7PP01 revision 1: the right disc.");
     CHECK(identify(disc.dir, "Fixture!! (Europe, Australia)", ours).code == 0);
     CHECK(identify(disc.dir, "No Such Build", ours).code == 2);
+    {
+        FakeDisc reissue("reissue");
+        reissue.header("disc/header.bin", "R7PP01", 99, "Fixture");
+        const Identity alternate = identify(reissue.dir, "", ours);
+        CHECK(alternate.ok && alternate.id == "R7PP01" && alternate.version == "99" && !alternate.checked && alternate.plan == "R7PP01");
+        CHECK(alternate.message.find("Its main.dol matches revision ") != std::string::npos);
+    }
     CHECK(identify(disc.dir, "", known_builds()).code == 3);  // the real list: the fixture is no build of it
 
     CHECK(right.checked && right.plan == "R7PP01");
@@ -729,11 +736,9 @@ void test_identify() {
         disc.write("game.wbfs", image("wbfs", "R7PP01", 0));
         const Identity revision = identify(disc.dir / "game.wbfs", "", ours);
         const std::string never = ": a build this project has never checked (this project supports Fixture!! (Europe, Australia), disc R7PP01 revision 1).";
-        CHECK(revision.code == 3 && revision.version == "0" && revision.plan.empty() &&
+        CHECK(revision.ok && revision.version == "0" && revision.plan.empty() &&
               revision.message == "This is Fixture!! (Europe, Australia), disc R7PP01 revision 0, a WBFS image" + never +
-                                      " It is recognised, but can't be built yet: it needs a library plan of its own (data/R7PP01_00/plan.tsv, made "
-                                      "from its main.dol with tools/analysis/identify_libraries.py --plan-out). Please report it, with its main.dol's "
-                                      "SHA-256 (qilin identify on the extracted disc names it).");
+                                      " After extraction, this revision can build if its main.dol exactly matches the supported revision.");
         // The USA disc: recognised; taken, unchecked, once it has a plan of its own.
         disc.write("game.rvz", image("rvz", "R7PE01", 0));
         const Identity region = identify(disc.dir / "game.rvz", "", ours);
@@ -2256,16 +2261,21 @@ void test_extract() {
     const auto part = [&](uint64_t at, uint64_t n) { return std::vector<uint8_t>(wii.data.begin() + std::ptrdiff_t(at), wii.data.begin() + std::ptrdiff_t(at + n)); };
     const auto disc = [&](uint64_t at, uint64_t n) { return std::vector<uint8_t>(wii.iso.begin() + std::ptrdiff_t(at), wii.iso.begin() + std::ptrdiff_t(at + n)); };
     const uint64_t p = wii.partition;
-    for (const t::Spec& spec : {t::Spec{true, t::kZstd, 0x8000}, t::Spec{false, t::kLzma2, 0x200000}}) {
-        const fs::path image = write(spec.rvz ? "game.rvz" : "game.wia", t::write_wia(wii, spec));
-        const fs::path out = root / (spec.rvz ? "rvz" : "wia");
+    const t::Spec specs[] = {{true, t::kZstd, 0x8000}, {false, t::kLzma2, 0x200000},
+                             {true, t::kBzip2, 0x8000}, {false, t::kBzip2, 0x200000}};
+    for (const t::Spec& spec : specs) {
+        const std::string extension = spec.rvz ? "rvz" : "wia";
+        const bool bzip2 = spec.method == t::kBzip2;
+        const std::string filename = (bzip2 ? "bzip2." : "game.") + extension;
+        const fs::path image = write(filename, t::write_wia(wii, spec));
+        const fs::path out = root / (bzip2 ? "bzip2-" + extension : extension);
         const Extracted e = extract_image(image, out);
         CHECK(e.code == 0);
         if (e.code != 0) {
             std::println(stderr, "extract: {}", e.message);
             continue;
         }
-        CHECK(e.message.starts_with(std::format("Extracted game.{} ({}, disc RQLE01 revision 1): 4 files", spec.rvz ? "rvz" : "wia",
+        CHECK(e.message.starts_with(std::format("Extracted {} ({}, disc RQLE01 revision 1): 4 files", filename,
                                                 spec.rvz ? "RVZ" : "WIA")));
         CHECK(slurp(out / "sys/boot.bin") == part(0, 0x440));
         CHECK(slurp(out / "sys/bi2.bin") == part(0x440, 0x2000));

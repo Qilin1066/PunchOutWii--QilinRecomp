@@ -22,6 +22,7 @@
 #include <string>
 #include <system_error>
 
+#include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 
 namespace punchout {
@@ -46,7 +47,7 @@ inline std::string missing(const std::filesystem::path& root) {
     std::string out;
     for (const char* f : {"sys/main.dol", "sys/boot.bin", "sys/fst.bin"})
         if (!is_file(root / f)) out += std::string(out.empty() ? "" : ", ") + f;
-    if (!is_folder(root / "files")) out += std::string(out.empty() ? "" : ", ") + "files/";
+    if (!is_folder(qilin::disc_assets(root))) out += std::string(out.empty() ? "" : ", ") + "files/";
     return out;
 }
 inline std::string lower(std::string s) {

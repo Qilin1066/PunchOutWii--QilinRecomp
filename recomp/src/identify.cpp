@@ -3,6 +3,7 @@
 
 #include "builds.hpp"
 #include "compressed_disc.hpp"
+#include "qilin/disc_assets.hpp"
 #include "qilin/rt/file.hpp"
 #include "sdk_match.hpp"
 #include "sha256.hpp"
@@ -264,7 +265,12 @@ Identity identify_image(const fs::path& input, const KnownBuild* wanted, std::sp
         const std::string what = std::format("This is {}, disc {} revision {}, {}: a build this project has never checked (this project "
                                              "supports {}).",
                                              i.title, h->id, h->revision, kind, describe(*game));
-        if (has_plan(plans, i.plan)) {
+        if (h->id == game->disc_id && !has_plan(plans, i.plan)) {
+            i.code = 0;
+            i.ok = true;
+            i.message = what + " After extraction, this revision can build if its main.dol exactly matches the supported revision.";
+            i.plan.clear();
+        } else if (has_plan(plans, i.plan)) {
             const bool direct = format == "RVZ" || format == "WIA";
             i.code = 0;
             i.ok = true;
@@ -364,7 +370,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
         std::ranges::transform(name, name.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
         std::ranges::transform(ext, ext.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
         if (name == "main.dol")
-            return answer(2, "This is main.dol on its own: choose the folder you extracted the whole disc into, the one holding sys and files.");
+            return answer(2, "This is main.dol on its own: choose the folder you extracted the whole disc into, the one holding sys and either files or root.");
         for (const std::string_view image : {".iso", ".wbfs", ".rvz", ".wia", ".gcz", ".ciso", ".gcm", ".nkit"})
             if (ext == image) return identify_image(input, wanted, builds, plans);
         return answer(2, "This is a file, not the folder of an extracted disc." + extract);
@@ -375,7 +381,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     const fs::path sys = input / "sys", dol_path = sys / "main.dol";
     if (!fs::is_regular_file(dol_path, ec)) {
         if (fs::is_regular_file(input / "main.dol", ec) && fs::is_regular_file(input / "boot.bin", ec))
-            return answer(2, "This is the disc's sys folder: choose the folder above it, the one holding sys and files.");
+            return answer(2, "This is the disc's sys folder: choose the folder above it, the one holding sys and either files or root.");
         if (fs::is_regular_file(input / "DATA" / "sys" / "main.dol", ec))
             return answer(2, "This folder holds the disc's partitions: choose the DATA folder inside it.");
         // A folder holding a disc image (the image itself is what to choose).
@@ -447,9 +453,9 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
                 return i;
             }
             const auto fst_root = read_bytes(sys / "fst.bin", 12);
-            if (!boot || !fst_root || fst_root->size() != 12 || (*fst_root)[0] != 1 || !fs::is_directory(input / "files", ec)) {
+            if (!boot || !fst_root || fst_root->size() != 12 || (*fst_root)[0] != 1 || !fs::is_directory(qilin::disc_assets(input), ec)) {
                 i.code = 2;
-                i.message = text + " But this folder doesn't hold the rest of the disc (sys/boot.bin, sys/fst.bin and files)." + extract;
+                i.message = text + " But this folder doesn't hold the rest of the disc (sys/boot.bin, sys/fst.bin and either files or root)." + extract;
                 return i;
             }
             i.code = 0;
@@ -508,10 +514,10 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     }
     // The right main.dol: the game reads the rest of the disc from the folder too.
     const auto fst_path = sys / "fst.bin";
-    if (!fs::is_regular_file(fst_path, ec) || !fs::is_directory(input / "files", ec)) {
+    if (!fs::is_regular_file(fst_path, ec) || !fs::is_directory(qilin::disc_assets(input), ec)) {
         i.code = 2;
         i.ok = false;
-        i.message = "This folder has the right main.dol but not the rest of the disc (sys/boot.bin, sys/fst.bin and files): "
+        i.message = "This folder has the right main.dol but not the rest of the disc (sys/boot.bin, sys/fst.bin and either files or root): "
                     "extract the whole disc, not only main.dol." + extract;
         return i;
     }
@@ -523,6 +529,13 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
         i.code = 2;
         i.ok = false;
         i.message = "This folder has the right main.dol but sys/fst.bin is incomplete or malformed." + extract;
+        return i;
+    }
+    if (revision && *revision != build->revision) {
+        i.version = std::to_string(*revision);
+        i.checked = false;
+        i.message = std::format("This is {}, disc {} revision {}. Its main.dol matches revision {} exactly. The port can build it; "
+                                "the rest of this revision's disc data is untested.", build->title, build->disc_id, *revision, build->revision);
         return i;
     }
     i.message = "This is " + describe(*build) + ": the right disc.";

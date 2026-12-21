@@ -535,8 +535,10 @@ void take_plan(Args& a, const Disc& disc, bool supported, const std::string& nam
     if (a.plan) throw Failure{"lift takes --plan or --plans, not both"};
     if (disc.id.empty()) throw Failure{"--plans needs the disc header beside main.dol (sys/boot.bin), or --game <ID>"};
     const std::string plan = supported ? disc.id : std::format("{}_{:02}", disc.id, disc.revision < 0 ? 0 : disc.revision);
-    const auto path = native_path(*a.plans) / (plan + ".tsv");
+    const auto root = native_path(*a.plans);
+    auto path = root / (plan + ".tsv");
     std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) path = root / plan / "plan.tsv";
     if (!std::filesystem::is_regular_file(path, ec))
         throw Failure{std::format("{}: no library plan of its own in {} ({}.tsv). It needs one (data/{}/plan.tsv, made from this main.dol "
                                   "with tools/analysis/identify_libraries.py --plan-out)",

@@ -649,7 +649,8 @@ private:
         const bool folder = fs::is_directory(long_path(path), ec);
         return std::any_of(games_.begin(), games_.end(), [&](const Game& g) {
             if (folder) return g.kit.input != InputKind::File;
-            return (g.kit.input != InputKind::Folder && input_name_ok(g.kit, path)) || is_disc_image(g.kit, path);
+            return (g.kit.input != InputKind::Folder && input_name_ok(g.kit, path)) || is_disc_image(g.kit, path) ||
+                   input_folder_for(g.kit, path).has_value();
         });
     }
     bool task_running() const { return busy_ && !in_post_; }
@@ -1083,8 +1084,18 @@ private:
             return;
         }
         // The chooser's filters: game.txt's extensions (kept for the dialog's life).
-        const std::vector<std::string>& extensions = images ? g.kit.disc_images : g.kit.input_extensions;
-        filter_name_ = (images ? std::string("Disc image") : capitalised(g.kit.input_noun)) + " (" + list_extensions(extensions) + ")";
+        auto extensions = images ? g.kit.disc_images : g.kit.input_extensions;
+        std::string label = images ? "Disc image" : capitalised(g.kit.input_noun);
+        if (!extensions.empty()) {
+            for (const auto& inside : g.kit.input_inside) {
+                auto ext = show(fs::path(inside).extension());
+                if (ext.size() < 2) continue;
+                ext.erase(0, 1);
+                if (std::ranges::find(extensions, ext) == extensions.end()) extensions.push_back(ext);
+            }
+            if (images && extensions.size() > g.kit.disc_images.size()) label = "Disc image or boot executable";
+        }
+        filter_name_ = label + " (" + list_extensions(extensions) + ")";
         filter_pattern_.clear();
         for (const std::string& e : extensions) filter_pattern_ += (filter_pattern_.empty() ? "" : ";") + e;
         filters_[0] = {filter_name_.c_str(), filter_pattern_.c_str()};

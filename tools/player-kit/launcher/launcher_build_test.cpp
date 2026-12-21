@@ -1056,6 +1056,7 @@ int main(int argc, char** argv) {
         {
             Kit wii = kit2;
             wii.input_inside = {"sys/main.dol"};
+            wii.disc_images = {"iso", "rvz"};
             const fs::path wii_disc = top2 / fs::path(u8"Punch-Out!! [R7PP01] \u4fdd");
             fs::create_directories(wii_disc / "sys");
             put(wii_disc / "sys" / "main.dol", "dol");
@@ -1063,6 +1064,15 @@ int main(int argc, char** argv) {
             CHECK(input_folder_for(wii, wii_disc / "sys") == wii_disc);
             CHECK(input_folder_for(wii, wii_disc / "SYS" / "Main.dol") == wii_disc || !fs::exists(wii_disc / "SYS"));  // (case: where the system ignores it)
             CHECK(input_folder_for(wii, wii_disc / "sys" / "main.dol") == wii_disc);
+            const auto upper = top2 / "disc with uppercase names";
+            fs::create_directories(upper / "SYS");
+            put(upper / "identity.txt", "right");
+            const auto dol = upper / "SYS" / "MAIN.DOL";
+            put(dol, "boot executable");
+            CHECK(!is_disc_image(wii, dol));
+            const auto prepared = prepare_input(wii, dol, std::nullopt, true);
+            CHECK(prepared.ok && prepared.input == upper && !prepared.unpacked);
+            CHECK(check_input(wii, prepared.input).ok);
             CHECK(input_folder_for(wii, wii_disc / "sys" / "") == wii_disc);  // (with its trailing separator)
             CHECK(!input_folder_for(wii, wii_disc) && !input_folder_for(wii, wii_disc / "files") && !input_folder_for(wii, top2));
             fs::create_directories(top2 / "loose");
@@ -1070,6 +1080,7 @@ int main(int argc, char** argv) {
             CHECK(!input_folder_for(wii, top2 / "loose" / "main.dol"));
             std::error_code rm;
             fs::remove_all(wii_disc, rm);
+            fs::remove_all(upper, rm);
             fs::remove_all(top2 / "loose", rm);
         }
         put(data / "identity.txt", "wrong");

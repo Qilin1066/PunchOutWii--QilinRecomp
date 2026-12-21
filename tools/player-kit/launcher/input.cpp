@@ -68,7 +68,10 @@ std::optional<fs::path> input_folder_for(const Kit& kit, const fs::path& chosen)
                 match = folder.has_filename() && same(show(folder.filename()), parts[i]);
                 folder = folder.parent_path();
             }
-            if (match && !folder.empty() && exists(folder / inside)) return folder;
+            if (!match || folder.empty()) continue;
+            if (exists(folder / inside)) return folder;
+            // Use the actual spelling of a selected file on case-sensitive filesystems.
+            if (k == parts.size() && fs::is_regular_file(long_path(at), ec)) return folder;
         }
     }
     return std::nullopt;

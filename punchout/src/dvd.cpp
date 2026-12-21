@@ -32,6 +32,7 @@
 
 #include "boot.hpp"
 #include "build.hpp"
+#include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 #include "os.hpp"
@@ -80,6 +81,7 @@ std::filesystem::path host_name(const std::string& name) {
     return std::filesystem::path(wide);
 }
 
+std::filesystem::path g_fst_folder, g_files_folder;
 std::vector<Entry> g_fst;
 std::map<uint32_t, uint32_t> g_by_start;  // a file's start -> its entry
 uint32_t g_current_dir = 0;
@@ -167,6 +169,14 @@ void load_fst() {
             if (!added && g_fst[entry->second].size <= x.size) entry->second = i;
         }
     }
+    g_fst_folder = game_folder();
+    g_files_folder = qilin::disc_assets(g_fst_folder);
+}
+
+std::filesystem::path disc_file(const std::filesystem::path& child) {
+    const auto& folder = game_folder();
+    if (folder.native() == g_fst_folder.native()) return g_files_folder / child;
+    return qilin::disc_assets(folder) / child;
 }
 
 bool same_name(const std::string& a, std::string_view b) {
@@ -220,7 +230,7 @@ void read_following(uint64_t at, uint8_t* out, uint32_t count) {
         const Entry& f = g_fst[it->second];
         const uint64_t lo = std::max(at, uint64_t{f.start} << 2), hi = std::min(at + count, (uint64_t{f.start} << 2) + f.size);
         if (lo >= hi) continue;
-        if (FILE* h = rt::open_file(game_folder() / "files" / f.host, "rb")) {
+        if (FILE* h = rt::open_file(disc_file(f.host), "rb")) {
             if (rt::seek_file(h, static_cast<int64_t>(lo - (uint64_t{f.start} << 2)), SEEK_SET))
                 if (rt::read_file_to_guest(h, out + (lo - at), static_cast<size_t>(hi - lo)) != hi - lo) std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
             std::fclose(h);
@@ -254,7 +264,7 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     if (uint64_t{offset} + length > ((uint64_t{e.size} + 31) & ~uint64_t{31}))
         rt::fatal(&c, "DVD read past the end of %s (%u bytes at %u)", e.path.c_str(), length, offset);
     if (length == 0) return 0;
-    const auto host = game_folder() / "files" / e.host;
+    const auto host = disc_file(e.host);
     const uint32_t data_size = offset < e.size ? std::min(length, e.size - offset) : 0;
     const auto read_tail = [&] {
         if (data_size < length)

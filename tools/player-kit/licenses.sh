@@ -46,9 +46,11 @@ project_licenses() {
     cp "$chdr"/deps/lzma-*/LICENSE "$lic/libchdr/LZMA-LICENSE.txt"
     sed -n '/This is free and unencumbered/,/unlicense.org/p' "$chdr"/deps/miniz-*/miniz.c > "$lic/libchdr/miniz-LICENSE.txt"
     cp "$build/_deps/zstd-LICENSE.txt" "$lic/libchdr/zstd-LICENSE.txt"
+    mkdir -p "$lic/bzip2"
+    cp "$build/_deps/bzip2-LICENSE.txt" "$lic/bzip2/LICENSE.txt"
     for f in "$lic/$PACKAGE/LICENSE.txt" "$lic/rhf-decomp/LICENSE.txt" "$lic/SDL3/LICENSE.txt" "$lic/Dear ImGui/LICENSE.txt" "$lic/volk/LICENSE.md" \
              "$lic/SMAA/LICENSE.txt" "$lic/FidelityFX-FSR/license.txt" "$lic/FidelityFX-FSR3/LICENSE.txt" \
-             "$lic/libchdr/LICENSE.txt" "$lic/libchdr/LZMA-LICENSE.txt" "$lic/libchdr/miniz-LICENSE.txt" "$lic/libchdr/zstd-LICENSE.txt"; do
+             "$lic/libchdr/LICENSE.txt" "$lic/libchdr/LZMA-LICENSE.txt" "$lic/libchdr/miniz-LICENSE.txt" "$lic/libchdr/zstd-LICENSE.txt" "$lic/bzip2/LICENSE.txt"; do
         [ -s "$f" ] || { echo "no licence text: $f" >&2; exit 1; }
     done
 }

@@ -8,6 +8,12 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 ## Your disc
 
+WIA and RVZ images support bzip2 compression.
+
+Point the launcher at the extracted folder with `sys/` and either `files/` or `root/`, or its enclosing folder if the data is in `DATA/`.
+
+Another revision of a supported disc ID can use the existing build if its `main.dol` matches exactly. This verifies the executable. Other disc files in that revision may differ.
+
 | Game | Release | Disc ID | Revision | Standing | `main.dol` SHA-256 |
 |---|---|---|---|---|---|
 | Punch-Out!! | Europe, Australia | `R7PP01` | 1 | **supported**: played and checked | `6ae3388ff644758f030bb28de28f898885dc7c2da76bff082faae9eb60e66137` |
@@ -83,7 +89,7 @@ Each [release](https://github.com/Qilin1066/PunchOutWii--QilinRecomp/releases) h
 | iPad or iPhone, iOS 16 or newer, with a controller | through the Mac download | build the game on the Mac, then **Play on iPad** there (needs Xcode and your Apple ID; a free one works) |
 | Android 13 or newer, ARM64 (experimental) | `PunchOutWii--QilinRecomp-<version>-android.apk` on the phone; the older way, `...-android-setup-windows-x64.zip` on a Windows PC or `-android-arm64.zip` for manual builds | see **On Android** below |
 
-In the launcher, choose your disc image (`.wbfs`, `.iso`, `.rvz`, `.wia`, `.gcz` or `.ciso`; the launcher reads an `.rvz` or `.wia` itself, and the others with Dolphin's disc tool, which it downloads once: nothing to install), or a folder you extracted the whole disc into with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*): the one holding `sys` and `files`, or the `DATA` folder inside it. Or drop either onto the window: it says at once whether it is the right game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
+In the launcher, choose your disc image (`.wbfs`, `.iso`, `.rvz`, `.wia`, `.gcz` or `.ciso`; the launcher reads an `.rvz` or `.wia` itself, and the others with Dolphin's disc tool, which it downloads once: nothing to install), or a folder you extracted the whole disc into with Dolphin (right-click the game, *Properties*, the *Filesystem* tab, right-click the disc, *Extract Entire Disc*): the one holding `sys` and `files`, or the `DATA` folder inside it. You can also choose `sys/main.dol` inside the extracted folder or drop any of these selections onto the window. The launcher checks the game, region and revision. The first start then builds the game from it with the compiler the download carries (LLVM-MinGW on Windows, zig on Linux; on a Mac, Apple's command line tools, which the launcher offers to install), which takes a few minutes on a PC and longer on a Raspberry Pi; after that, Play starts the game at once. The launcher remembers the folder, checks GitHub for updates when asked, and rebuilds only what an update changed. Each download's `README.txt` has the details.
 
 The downloads hold everything prebuilt except the game's own code, which is made on your computer from your copy and never distributed. `tools/player-kit/` builds them (`package.sh`, `package-linux.sh`, `package-macos.sh`, with `games.sh`), and `tools/player-kit/launcher/` is the launcher, the same files as in the other QilinRecomp projects (Toy Commander's copy is the master: `ADOPTING.md` there).
 

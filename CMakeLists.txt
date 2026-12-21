@@ -178,7 +178,23 @@ set(WITH_SYSTEM_ZSTD OFF CACHE BOOL "" FORCE)
 set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)  # plain C: no assembler needed on any target
 add_subdirectory(${libchdr_SOURCE_DIR} ${libchdr_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
 set(BUILD_SHARED_LIBS ${qilin_saved_shared})
-set(QILIN_DECOMPRESSORS chdr-lzma miniz zstd)
+# bzip2 is a separate dependency for WIA and RVZ. Build the library only.
+FetchContent_Declare(bzip2
+    URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+    URL_HASH SHA256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+    SOURCE_SUBDIR no-cmake)
+FetchContent_MakeAvailable(bzip2)
+add_library(qilin_bzip2 STATIC
+    ${bzip2_SOURCE_DIR}/blocksort.c ${bzip2_SOURCE_DIR}/huffman.c
+    ${bzip2_SOURCE_DIR}/crctable.c ${bzip2_SOURCE_DIR}/randtable.c
+    ${bzip2_SOURCE_DIR}/compress.c ${bzip2_SOURCE_DIR}/decompress.c
+    ${bzip2_SOURCE_DIR}/bzlib.c)
+target_include_directories(qilin_bzip2 SYSTEM PUBLIC ${bzip2_SOURCE_DIR})
+# bzlib.h uses DLL function pointers on Windows unless BZ_EXPORT is defined.
+target_compile_definitions(qilin_bzip2 PUBLIC
+    $<$<PLATFORM_ID:Windows>:BZ_EXPORT;NOMINMAX>)
+configure_file("${bzip2_SOURCE_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/_deps/bzip2-LICENSE.txt" COPYONLY)
+set(QILIN_DECOMPRESSORS chdr-lzma miniz zstd qilin_bzip2)
 foreach(library IN LISTS QILIN_DECOMPRESSORS)
     set_target_properties(${library} PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if(MSVC)
@@ -222,6 +238,12 @@ file(GLOB qilin_plan_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/data" CONFIGURE
 list(TRANSFORM qilin_plan_files REPLACE "/plan\\.tsv$" "")
 list(SORT qilin_plan_files)
 list(JOIN qilin_plan_files "," qilin_plans)
+# Source builds use the same plan selection as the player kit.
+set(qilin_plan_dir "${CMAKE_CURRENT_SOURCE_DIR}/data")
+set(qilin_plan_dependencies)
+foreach(plan_id IN LISTS qilin_plan_files)
+    list(APPEND qilin_plan_dependencies "${qilin_plan_dir}/${plan_id}/plan.tsv")
+endforeach()
 set_property(SOURCE recomp/src/identify.cpp APPEND PROPERTY COMPILE_DEFINITIONS "QILIN_PLANS=\"${qilin_plans}\"")
 
 add_executable(qilin recomp/src/main.cpp)
@@ -457,7 +479,7 @@ endif()
 
 # ---- Tests (no game files needed) ----
 add_executable(qilin_tests recomp/tests/tests.cpp)
-target_link_libraries(qilin_tests PRIVATE qilin_core qilin_rt qilin_warnings)
+target_link_libraries(qilin_tests PRIVATE qilin_core qilin_bzip2 qilin_rt qilin_warnings)
 qilin_tool(qilin_tests)
 add_test(NAME qilin_tests COMMAND qilin_tests)
 # Paired singles as vectors (cpu.hpp, ps::V) against the scalar single-mode helpers: the
@@ -667,6 +689,14 @@ if(QILIN_GAME_DOL)
     if(NOT QILIN_HOST)
         message(FATAL_ERROR "the game needs the host platform layer: configure with QILIN_HOST=ON")
     endif()
+    set(plan_args --plans "${qilin_plan_dir}")
+    set(plan_dependencies ${qilin_plan_dependencies})
+    if(QILIN_GAME_PLAN AND NOT QILIN_GAME_PLAN STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/data/R7PP01/plan.tsv")
+        set(plan_args --plan "${QILIN_GAME_PLAN}")
+        set(plan_dependencies "${QILIN_GAME_PLAN}")
+    endif()
+    get_filename_component(sys_dir "${QILIN_GAME_DOL}" DIRECTORY)
+    file(GLOB disc_headers CONFIGURE_DEPENDS "${sys_dir}/boot.bin" "${sys_dir}/../disc/header.bin")
     set(QILIN_LIFT_FILES 32)
     set(gen ${CMAKE_CURRENT_BINARY_DIR}/generated)
     set(gen_sources ${gen}/table.cpp ${gen}/replaced.cpp ${gen}/build_record.cpp)
@@ -682,10 +712,11 @@ if(QILIN_GAME_DOL)
     endforeach()
     add_custom_command(
         OUTPUT ${gen}/functions.hpp ${gen_sources}
-        COMMAND qilin lift ${QILIN_GAME_DOL} -o ${gen} --plan ${QILIN_GAME_PLAN}
+        COMMAND qilin lift ${QILIN_GAME_DOL} -o ${gen} ${plan_args}
                 --files ${QILIN_LIFT_FILES}
-        DEPENDS qilin ${QILIN_GAME_DOL} ${QILIN_GAME_PLAN}
-        COMMENT "Lifting the game's main.dol to C++")
+        DEPENDS qilin ${QILIN_GAME_DOL} ${disc_headers} ${plan_dependencies}
+        COMMENT "Lifting the game's main.dol to C++"
+        VERBATIM)
     add_executable(punchout ${punchout_runtime_sources} ${gen_sources})
     punchout_manifest(punchout)
     target_include_directories(punchout PRIVATE punchout/src ${gen})

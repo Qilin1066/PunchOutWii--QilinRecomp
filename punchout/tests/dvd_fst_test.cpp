@@ -124,6 +124,15 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "FAIL a read past a file's end: not the next file's bytes\n");
         ++failures;
     }
+    fs::rename(folder / "files", folder / "root");
+    check(data, true, "assets under root");
+    if (punchout::read_file(cpu, 0x12, buffer, 8, 0) != 8 ||
+        std::memcmp(qilin::rt::guest_ptr(buffer), "BBBBBBBB", 8) != 0) {
+        std::fprintf(stderr, "FAIL reading disc data under root/\n");
+        ++failures;
+    }
+    fs::rename(folder / "root", folder / "files");
+    check(data, true, "assets under files again");
     // The requested range is wholly in the padding after a.dat. Its bytes
     // come from b.dat even when the nominal file is not present.
     fs::remove(folder / "files" / "a.dat");
