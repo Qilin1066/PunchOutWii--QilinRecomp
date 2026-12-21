@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.26.5] - 2026-12-21
+
+- Expand Wii disc compatibility and launcher inputs.
+- Improve the memory use of sanitizer builds.
+- Redact local profile paths in crash reports and GPU captures.
+
 ## [0.26.4] - 2026-12-18
 
 - Include the required disc boot file in the launcher regression test fixture.
