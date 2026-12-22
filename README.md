@@ -8,6 +8,8 @@ A static recompilation of **Punch-Out!!** (Next Level Games / Nintendo, Wii, 200
 
 ## Your disc
 
+**Expanded disc inputs.** RVZ and WIA support bzip2 compression, and the launcher accepts the extracted `DATA` folder or `sys/main.dol`. Revisions of the supported European disc can reuse its build when `main.dol` matches exactly. New executables need their own library plans.
+
 WIA and RVZ images support bzip2 compression.
 
 Point the launcher at the extracted folder with `sys/` and either `files/` or `root/`, or its enclosing folder if the data is in `DATA/`.
@@ -18,7 +20,7 @@ Another revision of a supported disc ID can use the existing build if its `main.
 |---|---|---|---|---|---|
 | Punch-Out!! | Europe, Australia | `R7PP01` | 1 | **supported**: played and checked | `6ae3388ff644758f030bb28de28f898885dc7c2da76bff082faae9eb60e66137` |
 | Punch-Out!! | USA | `R7PE01` | any | **recognised, unchecked**: not yet buildable | not yet known |
-| Punch-Out!! | another region or revision | `R7P..` | any | **unchecked**: not yet buildable | |
+| Punch-Out!! | another region or a revision with a different executable | `R7P..` | any | **unchecked**: not yet buildable | |
 
 The European release is the one this port is made from and played on. Any other build of the game (the USA's R7PE01, Japan's R7PJ01, another revision) is **unchecked**: `qilin identify` names it with its disc ID, revision and `main.dol`'s SHA-256 and SHA-1, and looks for every place the runtime uses in its `main.dol` by its shape (`qilin sdk main.dol` lists them). It can't be built yet, because it needs a library plan of its own, made from its `main.dol` (`data/<disc ID>_<revision>/plan.tsv`, with `tools/analysis/identify_libraries.py --plan-out`): until someone makes one, such a disc is named as recognised but not yet supported. Once a plan is in `data/`, identify takes the disc (`"checked": false`) and the download lifts it with its own plan (`qilin lift --plans kit/plans`); a place its shape isn't found for stops the lift and names it. Please report a USA or other disc with its SHA-256.
 
