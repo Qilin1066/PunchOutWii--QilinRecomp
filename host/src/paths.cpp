@@ -164,10 +164,12 @@ int process_id() {
 void copy_then_delete(const fs::path& before, const fs::path& now, std::error_code& ec) {
     ec.clear();
     const std::u8string staging_prefix = now.filename().u8string() + u8".copying-";
-    for (const auto& e : fs::directory_iterator(now.parent_path(), ec))  // a copy cut short before
-        if (e.path().filename().u8string().starts_with(staging_prefix)) {
+    // A copy cut short before. (Stepped with an error code: the range-for's ++ throws on a read
+    // error, which ended the game at start where the move is meant to fail softly.)
+    for (fs::directory_iterator it(now.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename().u8string().starts_with(staging_prefix)) {
             std::error_code ignored;
-            fs::remove_all(e.path(), ignored);
+            fs::remove_all(it->path(), ignored);
         }
     ec.clear();
     const std::string pid = std::to_string(process_id());
