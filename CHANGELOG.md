@@ -11,6 +11,22 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Controls: the left stick as the cross pad is read by how far it is pushed, not each axis on its own, in eight even directions: at a high stick threshold diagonals press both directions (above 70% they pressed nothing); at a low threshold a stick let go no longer stays pressed where its drift leaves it. The right stick moves the pointer with a round dead zone, in the direction it is pushed (it snapped towards the axes, and small diagonal pushes did nothing).
+- The mouse moving while the controls wait to be let go (after the menu closes, or the window comes back) moves the pointer; it stayed where it was until the mouse moved again.
+- Frame pacing: without a display to lock to (VRR, no vsync, a refresh that isn't a multiple of 60 Hz), the game runs at the console's 59.94 Hz, not 60; the vblank steering's correction is undone when the lock changes (it kept the game up to 0.2% off for the rest of the run); 240 Hz and faster displays no longer hit undefined arithmetic in the steering. Pictures between frames no longer spin a CPU core while the first picture isn't drawn yet.
+- Settings menu: a controller chosen for one player that the other player's hidden choice also named no longer writes a `punchout.ini` that the next start sets aside as damaged.
+- Moving the game to another monitor while full screen lands on that monitor on Linux and macOS (it could come back full screen on the old one).
+- Sound: a sound device that fails or goes quiet is reopened at once (the system's default first) rather than after a second of silence.
+- GX: a pixel-engine interrupt enabled while its token or draw-done is already waiting is raised; BP's write mask of 0 leaves the register as it is; command-processor registers written at their aliases (0x78-0x7F, 0x51-0x5F) reach the vertex format they name, and array strides are 8 bits; a vertex with colour 1 but no colour 0 has a white colour 0.
+- Textures: a texture drawn smaller than it is, without mipmaps, uses the game's minifying filter (Vulkan always magnified it); the texture cache's memory limit is kept with few, very large pack replacements too; EFB copies kept for later are bounded (512).
+- FSR 3: turned off for a while, its motion and output images are given back too; frame generation sees skipped frames as a gap and starts its history again.
+- The DSP's mail interrupt is raised for the right mail when several wait; an AX command list without an end stops at its own length; old AX versions' timed parameter updates land on the right fields.
+- Threads: a message queue made again while a sender waits is written at its new size; a condition or thread queue made again where an old one was doesn't wake the old one's sleepers.
+- Discs: a GCZ image whose last block is padded decompresses to the end; a WBFS file's disc is found in its first used slot; `qilin extract` gives its message when the system won't start more threads, instead of ending.
+- Launcher: an RVZ, WIA, GCZ or CHD extraction checks for twice the image's size free; on macOS, Play keeps each game's own save folder; an update refreshes `recomplauncher.json`; a typed path starting with `~` is the home folder; the progress bar starts at 0 for each build; a game's shortcut returns to the list after another game is played; a program that exits with 130 or 134 on Linux or macOS isn't described as killed by a signal. The Android APK's version code reads a part with a leading zero.
+- The data folder's move at start-up fails softly when its folder can't be listed.
+- Recompiler: the single-precision analysis keeps the float halves a conditional-form call (`bcl`) doesn't touch; an `rlwimi` accumulating round a loop keeps the loop from being taken for a poll; two SDK functions with the same shape are no longer both given the one place found for it.
+
 ## [0.26.5] - 2026-12-21
 
 - Expand Wii disc compatibility and launcher inputs.
