@@ -724,6 +724,10 @@ void Menu::controls_page() {
     const bool both = s_.second_player == 1;
     if (s_.second_player != 2) select_pad("Player one controller", s_.controller1, both ? s_.controller2 : std::string());
     if (s_.second_player != 0) select_pad("Player two controller", s_.controller2, both ? s_.controller1 : std::string());
+    // The hidden player's old choice can't be the shown one's too: punchout.ini with one controller
+    // for both players doesn't read, so the next start set the whole file aside as damaged.
+    if (!both && !s_.controller1.empty() && s_.controller1 == s_.controller2)
+        (s_.second_player == 0 ? s_.controller2 : s_.controller1).clear();
     if (ImGui::Button("Reset automatic player order")) display_.reset_player_order();
     ImGui::TextDisabled("Automatic slots stay reserved while unplugged. Explicit choices are remembered.");
     const auto percent = [](const char* label, unsigned& value, int lo, int hi) {

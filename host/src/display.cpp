@@ -1331,12 +1331,12 @@ bool Display::poll() {
         axis_button(sampled_trigger(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, pad.trigger_tap_l), d.trigger_threshold, kPadLT);
         axis_button(sampled_trigger(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, pad.trigger_tap_r), d.trigger_threshold, kPadRT);
         const int x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
-        axis_button(-x, d.stick_threshold, kPadLeft); axis_button(x, d.stick_threshold, kPadRight);
-        axis_button(-y, d.stick_threshold, kPadUp); axis_button(y, d.stick_threshold, kPadDown);
+        analog |= stick_directions(x, y, d.stick_threshold, pad.analog_held, StickBits{kPadLeft, kPadRight, kPadUp, kPadDown});
         pad.analog_held = analog;
         held |= analog;
-        pad.stick_x = pointer_axis(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), d.pointer_deadzone);
-        pad.stick_y = -pointer_axis(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY), d.pointer_deadzone);
+        pointer_stick(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY), d.pointer_deadzone,
+                      pad.stick_x, pad.stick_y);
+        pad.stick_y = -pad.stick_y;
         // The right stick is whichever controller's is pushed furthest.
         if (pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y > d.stick_x * d.stick_x + d.stick_y * d.stick_y)
             d.stick_x = pad.stick_x, d.stick_y = pad.stick_y;
@@ -1805,9 +1805,12 @@ void Display::move_to(const std::string& monitor) {
     if (!w) return;
     const SDL_DisplayID id = display_named(monitor);
     const bool full = fullscreen();
-    if (full) SDL_SetWindowFullscreen(w, false);
+    // (SDL's window changes are asynchronous on X11, Wayland and macOS: each waited for, or full
+    // screen came back on the window's old display, which it hadn't left yet.)
+    if (full) SDL_SetWindowFullscreen(w, false), SDL_SyncWindow(w);
     const int at = int(SDL_WINDOWPOS_CENTERED_DISPLAY(id));
     SDL_SetWindowPosition(w, at, at);
+    SDL_SyncWindow(w);
     // (Not the mode chosen before: that is the old display's, and would take the window back there.)
     if (full) fullscreen_on(true, id);
 }

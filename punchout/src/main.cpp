@@ -194,7 +194,9 @@ void steer_to_vblank() {
     double since = std::fmod(double(int64_t(now - vblank)), p);
     if (since < 0) since += p;
     const double slack = p - since;  // to the next vblank
-    g_vbl.target = std::clamp(1e6 + 4.0 * std::sqrt(g_vbl.var), 3.0e6, p / 2);
+    // (At most half a refresh: on a 240 Hz or faster display that is under the 3 ms floor, and
+    // std::clamp with its bounds the wrong way round is undefined.)
+    g_vbl.target = std::min(std::max(1e6 + 4.0 * std::sqrt(g_vbl.var), 3.0e6), p / 2);
     double e = slack - g_vbl.target;
     if (e > p / 2) e -= p;
     if (e < -p / 2) e += p;
@@ -223,7 +225,9 @@ void steer_to_vblank() {
 void match_retrace_to_display(qilin::host::Display& display) {
     namespace rt = qilin::rt;
     static uint64_t chosen = 0;  // num << 32 | den
-    uint32_t num = 60, den = 1;
+    // Unlocked, the console's own 59.94 Hz (EuRGB60 is NTSC's timing), as host/pacing.hpp says: a
+    // free 60 Hz ran the game a tenth of a percent fast on VRR displays and without vsync.
+    uint32_t num = qilin::host::kNtscNum, den = qilin::host::kNtscDen;
     double display_hz = 0;
     bool matched = false;
     if (display.picture().vsync && !display.picture().variable_refresh) {  // variable refresh follows the game's own 60 Hz
@@ -246,9 +250,14 @@ void match_retrace_to_display(qilin::host::Display& display) {
     const uint64_t key = uint64_t(num) << 32 | den;
     if (key == chosen) return;
     chosen = key;
+    // The steering's nudge belongs to the lock it was made for: kept, a retrace clock let go of the
+    // display (vsync or VRR switched, the window moved to a 144 Hz display) ran up to 0.2% off for
+    // the rest of the run, and a new lock started from the old one's integral.
+    g_vbl = VblankSteer{};
+    punchout::set_retrace_speed(1.0);
     punchout::set_retrace_rate(num, den);
-    if (num == 60 && den == 1)
-        rt::log("retraces at 60 Hz%s", display_hz > 0 ? " (the display's refresh isn't near a multiple of 60 Hz)" : "");
+    if (!matched)
+        rt::log("retraces at 59.94 Hz, the console's%s", display_hz > 0 ? " (the display's refresh isn't near a multiple of 60 Hz)" : "");
     else
         rt::log("retraces at %.3f Hz, matching the display's %.3f Hz refresh", double(num) / double(den), display_hz);
 }
@@ -1171,7 +1180,9 @@ int main(int argc, char** argv) {
             const float dt = std::clamp(std::chrono::duration<float>(tick - last).count(), 0.0f, 0.05f);
             last = tick;
             float mx, my;
-            if (!block_controls && display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
+            // (Read while blocked too, and applied: the pointer isn't a press, and the move was
+            // forgotten at the next poll, so the pointer stayed put until the mouse moved again.)
+            if (display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
             for (const Point& p : points)
                 if (now >= p.at && now < p.at + 0.2) cursor_x = p.x, cursor_y = p.y;
             // (With two players each controller's stick moves its own player's pointer; the mouse is player one's.)
@@ -1338,7 +1349,10 @@ int main(int argc, char** argv) {
             } else {
                 shown_phase = phase;
             }
-            if (!x) continue;  // (no picture of it yet)
+            if (!x) {  // (no picture of it yet: frames aren't waited for above, so not a spin)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
             presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
             shown_image = x;
