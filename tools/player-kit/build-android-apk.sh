@@ -45,8 +45,13 @@ gradle_licence() {
 }
 case $version in
     *[!0-9.]*|"") code=1 ;;  # a development build
-    *) IFS=. read -r major minor patch <<< "$version"
-       code=$(( major * 1000000 + minor * 1000 + ${patch:-0} )) ;;
+    # (In base ten: a part with a leading zero, "0.13.08", was read as octal and stopped the build;
+    # a fourth part landed in patch as "3.4".)
+    *) IFS=. read -r major minor patch extra <<< "$version"
+       if [ -n "$extra" ] || [ "${minor:-0}" -ge 1000 ] 2>/dev/null || [ "${patch:-0}" -ge 1000 ] 2>/dev/null; then
+           echo "version $version: an Android versionCode needs major.minor.patch with minor and patch under 1000" >&2; exit 1
+       fi
+       code=$(( 10#${major:-0} * 1000000 + 10#${minor:-0} * 1000 + 10#${patch:-0} )) ;;
 esac
 
 stage=$(mktemp -d)

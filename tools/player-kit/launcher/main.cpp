@@ -28,6 +28,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -298,13 +299,14 @@ int recomplauncher_main(bool prepare, int argc, char** argv) {
             auto command = game_command(kit, input);
             if (!command) return fail(command.error());
 #if defined(__APPLE__)
-            command->environment = apple_game_environment(kit);
+            // Added to the command's own (its save folder among them), not in place of it.
+            for (auto& item : apple_game_environment(kit)) command->environment.push_back(std::move(item));
 #endif
             std::erase_if(command->environment, [&](const auto& item) { return item.first == save_env; });
             command->environment.emplace_back(save_env, show(kit.user));
             const auto result = run(*command);
             if (!result) return fail("The game didn't start: " + result.error());
-            return static_cast<int>(*result);
+            return shell_status(*result);
         }
 
         std::printf("progress 0 Checking %s\n", kit.title.c_str());
@@ -590,6 +592,7 @@ public:
 private:
     SDL_Window* window_;
     std::string wanted_game_;   // --game: a game's own shortcut
+    bool returned_to_list_ = false;  // a game has ended back at the list (the shortcut's run is over)
     std::vector<Game> games_;
     bool broken_ = false;       // the download itself is incomplete: only a message
     bool broken_drawn_ = false;
@@ -825,6 +828,10 @@ private:
 #endif
         g.screen = Screen::Building;
         cancel_ = false;
+        // The last build's progress cleared now, not when the build starts checking: its "Done" at
+        // 100% showed on the next game's row meanwhile.
+        build_.stage = Stage::Checking, build_.done = 0, build_.total = 0, build_.cached = 0;
+        build_.shaders = ShaderPreparation::NotRequested;
         run_task([this, index, kit = g.kit, disc = *g.disc, use_cache] {
             // No Vulkan 1.3 device: the game couldn't start, so don't build it.
             if (auto vulkan = check_vulkan(); !vulkan) {
@@ -899,7 +906,9 @@ private:
         }
         Command c = std::move(*command);
 #if defined(__APPLE__)
-        c.environment = apple_game_environment(g.kit);
+        // (Added to: put in its place, the game lost QILIN_SAVE_DIR's own folder for it, and every
+        // game of a download shared one save folder.)
+        for (auto& item : apple_game_environment(g.kit)) c.environment.push_back(std::move(item));
 #endif
         auto started = Process::start(c);
         if (!started) {
@@ -927,10 +936,13 @@ private:
             g.screen = Screen::Ready;
             // Started from the list: back to it. A game's own shortcut (or the
             // only game): done.
-            if (!several() || !wanted_game_.empty()) {
+            // (Only the shortcut's own game: one played from the list after it, or the
+            // shortcut's game started from the list after it had to be built, goes back to it.)
+            if (!several() || (!wanted_game_.empty() && find_game(wanted_game_) == static_cast<int>(&g - games_.data()) && !returned_to_list_)) {
                 quit_ = true;
                 return;
             }
+            returned_to_list_ = true;
             SDL_ShowWindow(window_);
             SDL_RaiseWindow(window_);
             return;
@@ -1146,6 +1158,9 @@ void App::draw_path_box(const Kit& kit) {
         std::string typed = std::string(trim(typed_path_));
         if (typed.size() > 1 && (typed.front() == '\'' || typed.front() == '"') && typed.back() == typed.front())
             typed = typed.substr(1, typed.size() - 2);  // pasted with quotes
+        // "~/Games/disc.rvz", as a shell would read it (it was looked for as a folder named "~").
+        if ((typed == "~" || typed.starts_with("~/")))
+            if (const char* home = std::getenv("HOME"); home && *home) typed = std::string(home) + typed.substr(1);
         offer_disc(from_utf8(typed), dialog_game_);
     }
 }

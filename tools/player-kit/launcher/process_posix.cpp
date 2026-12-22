@@ -58,9 +58,11 @@ std::string describe_command(const Command& command) {
     return text;
 }
 
+// A signal's end is kSignalled | the signal (exit_code), so a program's own exit(130) or exit(134)
+// isn't described as killed by SIGINT or SIGABRT.
 std::string describe_exit(unsigned long code) {
-    if (code > 128 && code < 128 + 65) {
-        const int sig = static_cast<int>(code - 128);
+    if (code & kSignalled) {
+        const int sig = static_cast<int>(code & ~kSignalled);
         const char* name = strsignal(sig);
         return "signal " + std::to_string(sig) + (name ? std::string(" (") + name + ")" : std::string());
     }
@@ -229,7 +231,7 @@ namespace {
 
 unsigned long exit_code(int status) {
     if (WIFEXITED(status)) return static_cast<unsigned long>(WEXITSTATUS(status));
-    if (WIFSIGNALED(status)) return 128ul + static_cast<unsigned long>(WTERMSIG(status));
+    if (WIFSIGNALED(status)) return kSignalled | static_cast<unsigned long>(WTERMSIG(status));
     return 255;
 }
 

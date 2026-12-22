@@ -442,7 +442,11 @@ std::expected<fs::path, std::string> extract_disc_image(const Kit& kit, const fs
     const std::string key = sha256_hex(from).substr(0, 16);
     const std::vector<fs::path> places = disc_places(kit, image);
     if (const auto cached = cached_disc(places, from, nonempty_folder); cached && unchanged(*info)) return *cached;
-    const auto discs = place_with_room(places, space_needed(info->size, false), "Extracting " + name);
+    // (A compressed image unpacks to up to twice its size, as for the other two ways: taken as one
+    // copy, an RVZ, WIA, GCZ or CHD extraction could start on a drive it then filled.)
+    const std::string kind = lower(show(image.extension()));
+    const bool compressed = kind == ".rvz" || kind == ".wia" || kind == ".gcz" || kind == ".chd";
+    const auto discs = place_with_room(places, space_needed(info->size, compressed), "Extracting " + name);
     if (!discs) return std::unexpected(discs.error());
     const auto stage = extraction_stage(*discs);
     if (!stage) return std::unexpected(stage.error());

@@ -128,5 +128,15 @@ void stop_build_tools();
 // "exit code 1"; a crash: "exit code 0xC0000005" (Windows), "signal 11"
 // (Linux, macOS).
 std::string describe_exit(unsigned long code);
+// POSIX: a process ended by a signal waits as kSignalled | the signal (above any exit status);
+// as a shell reports it, 128 + the signal (shell_status).
+inline constexpr unsigned long kSignalled = 0x100;
+inline int shell_status(unsigned long code) {
+#if defined(_WIN32)
+    return static_cast<int>(code);
+#else
+    return (code & kSignalled) ? 128 + static_cast<int>(code & 0xFF) : static_cast<int>(code);
+#endif
+}
 
 }  // namespace qilin::launcher
