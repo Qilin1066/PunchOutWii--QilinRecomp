@@ -266,6 +266,7 @@ private:
     bool using_named_device_ = false;
     bool audio_initialized_ = false, warned_ = false, paused_ = false;
     std::chrono::steady_clock::time_point retry_at_{};
+    std::chrono::steady_clock::time_point stream_failed_at_{};  // the last stream that failed while playing
     // push's look for a device gone quiet: the callbacks seen, when they last moved, the last push.
     std::atomic<uint64_t> feeds_{0};
     uint64_t feeds_seen_ = 0;

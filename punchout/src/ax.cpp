@@ -488,11 +488,24 @@ void process_list(Cpu& c, uint32_t a) {
                 const unsigned n = counts[ms];
                 if (first < 32 && n <= 32 - first)
                     for (unsigned i = first; i < first + n; ++i) {
+                        // The offset is the guest's block's: its word in our struct, past the
+                        // layout's gap (it landed six words early from the remote's fields on, the
+                        // ones in the gap lost), and nothing past the guest's 149 words.
                         const u16 off = upd[2 * i], value = upd[2 * i + 1];
-                        if (off < kPbWords) {
+                        size_t runs_n = 0, at = kPbWords;
+                        const auto r = runs(g_version->layout, runs_n);
+                        for (size_t k = 0, guest = 0; k < runs_n; ++k) {
+                            const size_t words = r[k].end - r[k].begin;
+                            if (off < guest + words) {
+                                at = r[k].begin + (off - guest);
+                                break;
+                            }
+                            guest += words;
+                        }
+                        if (at < kPbWords) {
                             u16 w[kPbWords];
                             std::memcpy(w, &pb, sizeof pb);
-                            w[off] = value;
+                            w[at] = value;
                             std::memcpy(&pb, w, sizeof pb);
                         }
                     }
@@ -646,6 +659,7 @@ void output_remotes(Cpu& c, const uint32_t* addr) {
 }
 
 u16 g_list[512];
+uint16_t g_list_size = 0;  // the halfwords of the list in g_list
 
 void run_list(Cpu& c) {
     // The two numberings: the old one has a separate "PB address" command and
@@ -657,7 +671,9 @@ void run_list(Cpu& c) {
     unsigned i = 0;
     uint32_t pb = 0;
     const auto next = [&] {
-        if (i >= std::size(g_list)) rt::fatal(&c, "an AX command list runs past 512 halfwords");
+        // (Past this list's own end, not the buffer's: a list without its End ran on into an older,
+        // longer list's commands.)
+        if (i >= g_list_size) rt::fatal(&c, "an AX command list runs past its %u halfwords", unsigned(g_list_size));
         return g_list[i++];
     };
     const auto addr = [&] {
@@ -717,7 +733,6 @@ void run_list(Cpu& c) {
 
 enum class State { ListSize, ListAddress, NextTask, Upload };
 State g_state = State::ListSize;
-uint16_t g_list_size = 0;
 
 }  // namespace
 

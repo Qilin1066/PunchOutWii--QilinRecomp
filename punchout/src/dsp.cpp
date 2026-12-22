@@ -476,7 +476,7 @@ void push_mail(uint32_t mail, bool interrupt) {
     ++g_stats.mails_out;
     if (interrupt) {
         if (g_mail.empty()) raise_flag(kDspFlag);
-        else g_mail.front().second = true;
+        else g_mail.back().second = true;  // (the mail just before this one: front() put it on the oldest, early, and lost one of two)
     }
     g_mail.emplace_back(mail, false);
 }

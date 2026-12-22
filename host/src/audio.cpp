@@ -259,7 +259,12 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
         // A named device that opened but failed or went quiet waits longer before it is taken back
         // (a listed device that never asks for sound would otherwise swap with the default every ~2 s).
         if (prefer_default_ && now - opened_at_ < kPreferredHealthy) preferred_backoff_ = std::min(preferred_backoff_ + 1, 5u);
+        // Reopened at once (the system's default first, where a named device failed): the second's
+        // wait before any reopen made each failure at least a second of silence, two for a device
+        // that went quiet. Only a stream failing again within the second waits.
         unavailable("the audio stream failed");
+        if (now - stream_failed_at_ >= std::chrono::seconds(1)) retry_at_ = {};
+        stream_failed_at_ = now;
         close();
     }
     if (!stream_) {
