@@ -678,8 +678,9 @@ uint32_t copy_bits(uint32_t format) {
 // The memory under a copy of `bits` a texel (copy_bits; 0: as 32), all of it: a write anywhere in
 // it (the CPU's, a heap's reuse) is seen. Hashed as textures are (again after a cache invalidation
 // or a frame's end).
+uint32_t copy_span(uint32_t w, uint32_t h, uint32_t bits) { return texture_bytes(bits == 4 ? 0 : bits == 8 ? 1 : bits == 16 ? 3 : 6, w, h); }
 uint64_t ram_hash(uint32_t address, uint32_t w, uint32_t h, uint32_t bits) {
-    const uint32_t n = texture_bytes(bits == 4 ? 0 : bits == 8 ? 1 : bits == 16 ? 3 : 6, w, h);
+    const uint32_t n = copy_span(w, h, bits);
     return hash_texture(address, guest(address, n), n);
 }
 
@@ -1503,10 +1504,23 @@ static int32_t texture_lookup(const uint32_t*, unsigned, Frame& frame, uint32_t&
 
 int32_t texture_from_copy(uint32_t address, uint32_t w, uint32_t h, uint32_t format, Frame& frame) {
     forget_memo();
-    auto& e = g_copies[address & 0x1FFFFFFFu];
+    const uint32_t at = address & 0x1FFFFFFFu, bits = copy_bits(format);
+    auto& e = g_copies[at];
     if (e.id) frame.released.push_back(e.id);
-    e = {g_next_id++, w, h, copy_bits(format), ram_hash(address, w, h, copy_bits(format)), g_frame};
-    return e.id;
+    e = {g_next_id++, w, h, bits, ram_hash(address, w, h, bits), g_frame};
+    // Kept while their memory is unchanged (below), but not without end: a game copying to a new
+    // heap address each time grew GPU images for the whole run. Past kMaxCopies the least recently
+    // used go (never one drawn this frame or the last).
+    constexpr size_t kMaxCopies = 512;
+    while (g_copies.size() > kMaxCopies) {
+        auto oldest = g_copies.end();
+        for (auto it = g_copies.begin(); it != g_copies.end(); ++it)
+            if (it->second.used + 1 < g_frame && (oldest == g_copies.end() || it->second.used < oldest->second.used)) oldest = it;
+        if (oldest == g_copies.end()) break;
+        frame.released.push_back(oldest->second.id);
+        g_copies.erase(oldest);
+    }
+    return g_copies[at].id;
 }
 
 void textures_invalidated() {
@@ -1518,7 +1532,8 @@ void textures_invalidated() {
 // recently drawn go until a quarter of the room is free again, never one the frame just ended drew
 // (a scene that draws more than that keeps them all, as before).
 void bound_cache(Frame& frame) {
-    if (g_cache.size() <= 64) return;  // (64 of GX's largest are under kCacheBytes)
+    // (Counted at any number: a pack's replacements, up to 8192 pixels a side, can be gigabytes in
+    // fewer than 64 textures, which skipped the byte limit when it only counted past 64.)
     size_t bytes = 0;
     for (const auto& [key, e] : g_cache) bytes += e.bytes;
     if (g_cache.size() <= kCacheEntries && bytes <= kCacheBytes) return;

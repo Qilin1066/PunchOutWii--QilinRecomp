@@ -71,6 +71,7 @@ constexpr uint32_t kFifoAddress = 0x1FFFFFE0u & ~0x04000000u;
 // ---- the decoder's state
 std::array<uint32_t, 256> g_cpmem{};  // CP registers set by LOAD_CP_REG (VCD at 0x50/0x60, VAT at 0x70/0x80/0x90 + n)
 std::array<uint32_t, 256> g_bp{};     // BP registers (24-bit)
+uint32_t g_bp_mask = 0xFFFFFFu;        // BP's write mask (0xFE) for the next write: all of it, but after a mask write
 std::vector<uint32_t> g_xf(0x1058);   // XF memory and registers
 Stats g_stats;
 
@@ -240,11 +241,14 @@ void on_bp(Cpu& c, uint32_t reg, uint32_t value) {
     // A BP write is masked by the mask register (0xFE), which then resets.
     const uint32_t before = g_bp[reg];
     if (reg != 0xFE) {
-        const uint32_t mask = g_bp[0xFE] ? g_bp[0xFE] : 0xFFFFFFu;
+        // (The mask resets to all 24 bits after each write: a mask of 0 written on purpose leaves the
+        // next write's register as it is; it was taken for "all of it".)
+        const uint32_t mask = g_bp_mask;
         g_bp[reg] = (g_bp[reg] & ~mask) | (value & mask);
-        g_bp[0xFE] = 0;
+        g_bp_mask = 0xFFFFFFu;
     } else {
         g_bp[0xFE] = value;
+        g_bp_mask = value & 0xFFFFFFu;
         return;
     }
     gx::bp_written(reg, g_bp[reg], g_bp[reg] != before);
@@ -417,6 +421,7 @@ struct LoadedDff {
     uint32_t u32(uint64_t at) const { uint32_t v = 0; if (at <= file.size() && file.size() - at >= 4) std::memcpy(&v, file.data() + at, 4); return v; }
     void registers() const {
         for (int b = 0; b < 256; ++b) g_bp[size_t(b)] = u32(bp_at + 4ull * b), g_cpmem[size_t(b)] = u32(cp_at + 4ull * b);
+        g_bp_mask = 0xFFFFFFu;  // (a log's frame starts with the whole-register mask)
     }
 };
 LoadedDff load_dff(const char* dff_path) {
@@ -451,6 +456,7 @@ LoadedDff load_dff(const char* dff_path) {
         if (mem1 || mem2) std::memcpy(rt::guest_ptr(0x80000000u | address), file.data() + data, size);
     }
     for (int i = 0; i < 256; ++i) g_bp[size_t(i)] = u32(bp_at + 4ull * i), g_cpmem[size_t(i)] = u32(cp_at + 4ull * i);
+    g_bp_mask = 0xFFFFFFu;  // (a log's frame starts with the whole-register mask)
     for (int i = 0; i < 4096; ++i) g_xf[size_t(i)] = u32(xfm_at + 4ull * i);
     for (int i = 0; i < 88; ++i) g_xf[0x1000 + size_t(i)] = u32(xfr_at + 4ull * i);
     out.commands.assign(file.begin() + std::ptrdiff_t(fifo_at), file.begin() + std::ptrdiff_t(fifo_at + fifo_size));  // (not long: 32 bits on Windows)
@@ -517,6 +523,7 @@ int bench_recording(const char* dff_path, unsigned times) {
     for (unsigned i = 0; i < times + 5; ++i) {
         if (i == 5) hashed_before = gx::recorder_stats().hashed_bytes.load();  // five to warm the caches up, not counted
         for (int b = 0; b < 256; ++b) g_bp[size_t(b)] = u32(bp_at + 4ull * b), g_cpmem[size_t(b)] = u32(cp_at + 4ull * b);
+        g_bp_mask = 0xFFFFFFu;  // (a log's frame starts with the whole-register mask)
         gx::state_changed();
         const uint64_t t0 = gx::now_ns();
         size_t used = 0;
@@ -646,8 +653,19 @@ void decode(Cpu& c, const uint8_t* data, size_t size, size_t& used, bool in_disp
             n = 1;
         } else if (op == 0x08) {  // LOAD_CP_REG: register, value
             if (left < 6) return;
-            const uint32_t v = be32(p + 2);
-            g_cpmem[p[1]] = v;  // vertex formats and arrays: read by each primitive, not part of a draw's state
+            uint32_t v = be32(p + 2);
+            // The register as the command processor decodes it: its group by the high nibble, the
+            // vertex format by the low three bits (0x78-0x7F are 0x70-0x77; 0x51-0x5F still the
+            // descriptor), an array's stride 8 bits. Stored at the exact byte, an aliased write was
+            // lost and every later vertex sized by the old format.
+            uint8_t reg = p[1];
+            switch (reg & 0xF0) {
+            case 0x30: case 0x40: case 0x50: case 0x60: reg &= 0xF0; break;
+            case 0x70: case 0x80: case 0x90: reg = uint8_t((reg & 0xF0) | (reg & 7)); break;
+            case 0xB0: v &= 0xFF; break;
+            default: break;
+            }
+            g_cpmem[reg] = v;  // vertex formats and arrays: read by each primitive, not part of a draw's state
             g_cp_writes[g_cp_write_count++ % 8] = {p[1], v, in_display_list};
             n = 6;
         } else if (op == 0x10) {  // LOAD_XF_REG: (count - 1) << 16 | address, then the values
@@ -985,6 +1003,10 @@ void write_reg(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
             if (v & 4) g_token_pending = g_token_raised = false;
             if (v & 8) g_finish_pending = g_finish_raised = false;
             g_pe[i] = static_cast<uint16_t>(v & 3);
+            // The interrupt is its status and its enable together: enabled while a token or a draw
+            // done waits, it is raised now (it was lost: only an event arriving enabled raised it).
+            if ((v & 1) && g_token_pending && !g_token_raised) g_token_raised = true, raise_interrupt(18);
+            if ((v & 2) && g_finish_pending && !g_finish_raised) g_finish_raised = true, raise_interrupt(19);
             return;
         }
         g_pe[i] = static_cast<uint16_t>(v);

@@ -279,7 +279,8 @@ size_t read_vertex(const Registers& r, const Format& f, const uint8_t* p, Vertex
         if (!(has & kHasNormal)) std::memcpy(v.normal, g_last_normal, 12);
         if (!(has & kHasTangent)) std::memcpy(v.tangent, g_last_tangent, 12), std::memcpy(v.binormal, g_last_binormal, 12);
     }
-    // Colours: with only one, both channels get it; with none, white.
+    // Colours: colour 1 missing is colour 0; colour 0 missing is white (it isn't taken from colour 1,
+    // as Dolphin's vertex stage has it); none, white.
     uint8_t col[2][4] = {{255, 255, 255, 255}, {255, 255, 255, 255}};
     for (unsigned c = 0; c < 2; ++c) {
         const unsigned how = (f.vcd_lo >> (13 + 2 * c)) & 3;
@@ -288,7 +289,6 @@ size_t read_vertex(const Registers& r, const Format& f, const uint8_t* p, Vertex
         has |= kHasColor0 << c;
     }
     if ((has & kHasColor0) && !(has & kHasColor1)) std::memcpy(col[1], col[0], 4);
-    if (!(has & kHasColor0) && (has & kHasColor1)) std::memcpy(col[0], col[1], 4);
     std::memcpy(v.color0, col[0], 4);
     std::memcpy(v.color1, col[1], 4);
     // Texture coordinates.
@@ -472,7 +472,6 @@ size_t decode_vertex(const Registers& r, const Format& f, const Plan& pl, const 
     if constexpr (kFull)
         if (!(pl.has & kHasTangent)) std::memcpy(v.tangent, g_last_tangent, 12), std::memcpy(v.binormal, g_last_binormal, 12);
     if ((pl.has & kHasColor0) && !(pl.has & kHasColor1)) std::memcpy(col[1], col[0], 4);
-    if (!(pl.has & kHasColor0) && (pl.has & kHasColor1)) std::memcpy(col[0], col[1], 4);
     std::memcpy(v.color0, col[0], 4);
     std::memcpy(v.color1, col[1], 4);
     v.matrices[0] = mtx[0] | (uint32_t(mtx[1]) << 8) | (uint32_t(mtx[2]) << 16) | (uint32_t(mtx[3]) << 24);
@@ -632,11 +631,11 @@ size_t decode_columns(const Registers& r, const Format& f, const Plan& pl, const
             }
         }
     }
-    // One colour given: both are it (decode_vertex's rule).
+    // Colour 0 alone: colour 1 is it; colour 1 alone: colour 0 white (decode_vertex's rule).
     const bool c0 = pl.has & kHasColor0, c1 = pl.has & kHasColor1;
     if (c0 != c1)
         for (uint32_t i = 0; i < count; ++i)
-            c0 ? std::memcpy(out[i].color1, out[i].color0, 4) : std::memcpy(out[i].color0, out[i].color1, 4);
+            c0 ? std::memcpy(out[i].color1, out[i].color0, 4) : std::memset(out[i].color0, 255, 4);
     return size_t(size) * count;
 }
 

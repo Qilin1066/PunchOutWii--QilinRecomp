@@ -534,7 +534,6 @@ struct Renderer::Impl {
     Image fg_with_hud, fg_out, fg_made[3];
     unsigned fg_next = 0;
     const Image* fg_picture = nullptr;  // the held frame's made picture, or none
-    uint64_t fg_frame = 0;
     host::Fsr3UpscaleInput fsr3_last{};  // what this frame's scene was upscaled with
     bool fsr3_did = false;               // this frame's scene was upscaled
 
@@ -1366,6 +1365,14 @@ struct Renderer::Impl {
         // own reaches -4, past the 2 a device may stop at).
         const float most = gpu.properties.limits.maxSamplerLodBias;
         sci.mipLodBias = s.mip ? std::clamp(float(s.lod_bias) / 32.0f + lod_bias, -most, most) : 0.0f;
+        // A single level with different filters for magnifying and minifying: Vulkan clamps the
+        // LOD before it chooses between them, so a range of exactly 0 always magnified (a texture
+        // drawn small kept its linear filter where the game asked for nearest, or the other way).
+        // A quarter of a level's range picks the minifying filter and still samples level 0.
+        if (sci.maxLod == 0.0f && sci.minLod == 0.0f && sci.magFilter != sci.minFilter) {
+            sci.maxLod = 0.25f;
+            sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        }
         // Anisotropic filtering: the game's own (GX filters up to 4x, a floor
         // at a grazing angle relies on it), or more as an enhancement. Linear
         // filtering throughout while it's on, as Dolphin has it.
@@ -2019,7 +2026,7 @@ struct Renderer::Impl {
             if (scene.on && pi == scene.end) finish_scene(cmd, s, f, states_set), forget();
             if (pk.kind != gx::Packet::kDraw) {
                 resolve_from(pi + 1);  // (for the pass the copy or conversion begins; this one's was set as it began)
-                if (pi == last_xfb && fsr3_did) make_between(cmd, s, f.copies[pk.index]);
+                if (pi == last_xfb && fsr3_did) make_between(cmd, s, f.copies[pk.index], f.serial);
                 if (pk.kind == gx::Packet::kCopy) copy(cmd, s, f.copies[pk.index]);
                 else convert(cmd, s, pk.index);
                 bound = VK_NULL_HANDLE;
@@ -2212,6 +2219,8 @@ struct Renderer::Impl {
         if (fg_ready == 1) host::fsr3_fg_release();
         for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2], &fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
             if (x->image) x->destroy(gpu);
+        // (Its motion image and the upscaler's output at the EFB's size, about 86 MB at 8x, were kept.)
+        fsr3_inputs.release_images();
         fg_picture = nullptr;
         fsr3_reset = true;  // (its history is gone)
         fsr3_released = true;
@@ -2594,7 +2603,7 @@ struct Renderer::Impl {
     // upscaled: the whole EFB (the HUD and all) beside the scene's output (without), and from those,
     // the depth and the motion, the frame halfway between the one before and this one, into fg_out;
     // then that copied to a picture as `c` copies the EFB (fg_picture). Inside the EFB's rendering.
-    void make_between(VkCommandBuffer cmd, Slot& s, const gx::Copy& c) {
+    void make_between(VkCommandBuffer cmd, Slot& s, const gx::Copy& c, uint64_t serial) {
         fg_picture = nullptr;
         if (fg_ready < 0) {
             std::string why;
@@ -2627,7 +2636,9 @@ struct Renderer::Impl {
         in.jitter_x = fsr3_last.jitter_x, in.jitter_y = fsr3_last.jitter_y;
         in.near_z = fsr3_last.near_z, in.far_z = fsr3_last.far_z, in.fov_y = fsr3_last.fov_y, in.dt_ms = fsr3_last.dt_ms;
         in.reset = fsr3_last.reset;
-        in.frame_id = ++fg_frame;
+        // The game's frame (not a count of calls): frames skipped (frame generation off a while, the
+        // frame rate set back to the game's) are seen as a gap, and the history isn't blended over it.
+        in.frame_id = serial;
         in.slot = slot;
         if (host::fsr3_fg_needs_images(in)) vkDeviceWaitIdle(gpu.device);
         if (!host::fsr3_fg_record(cmd, in)) {

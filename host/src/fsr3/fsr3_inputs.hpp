@@ -24,6 +24,9 @@ public:
     // the device idle (make_images, recorded into cmd).
     bool needs_images(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h) const;
     bool make_images(VkCommandBuffer cmd, uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h);
+    // The two images given back (FSR 3 turned off for a while), with the device idle; made again
+    // by make_images when it's on again (needs_images says so).
+    void release_images() { drop(motion_), drop(output_); }
     // The motion vectors, into the motion image (left in GENERAL, the
     // writes made visible to compute): `depth` the depth aspect's view, in
     // DEPTH_STENCIL_READ_ONLY_OPTIMAL or GENERAL as `depth_layout` says;
