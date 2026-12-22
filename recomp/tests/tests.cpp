@@ -733,6 +733,17 @@ void test_identify() {
                   i.message == "This is Fixture!! (Europe, Australia), disc R7PP01 revision 1, " + article + upper +
                                    " image: the right disc. " + how + ", and its main.dol is checked then.");
         }
+        // A WBFS file whose first used slot isn't slot 0: its disc is read from that slot.
+        {
+            std::vector<uint8_t> second = image("wbfs", "R7PP01", 1);
+            const std::vector<uint8_t> disc_header(second.begin() + 0x200, second.end());
+            second.assign(0x400, 0);
+            second[0] = 'W', second[1] = 'B', second[2] = 'F', second[3] = 'S', second[8] = 9, second[13] = 1;  // slot 1 used
+            second.insert(second.end(), disc_header.begin(), disc_header.end());
+            disc.write("slot1.wbfs", second);
+            const Identity slot1 = identify(disc.dir / "slot1.wbfs", "", ours);
+            CHECK(slot1.ok && slot1.code == 0 && slot1.id == "R7PP01");
+        }
         disc.write("game.wbfs", image("wbfs", "R7PP01", 0));
         const Identity revision = identify(disc.dir / "game.wbfs", "", ours);
         const std::string never = ": a build this project has never checked (this project supports Fixture!! (Europe, Australia), disc R7PP01 revision 1).";

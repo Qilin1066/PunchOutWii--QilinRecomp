@@ -55,6 +55,9 @@ bool simple_effects(const Insn& in, RegEffects& e) {
         }
         first = false;
     }
+    // rlwimi inserts into rA's old value: it reads it too (an accumulation round a loop was taken
+    // for a value made afresh each pass, and the loop for a poll).
+    if (n.starts_with("rlwimi")) e.reads |= bit(in.ra());
     if ((s.flags & ppc::kLoad) && (n.ends_with("u") || n.ends_with("ux"))) {  // update forms write the base
         e.reads |= bit(in.ra());
         e.writes |= bit(in.ra());

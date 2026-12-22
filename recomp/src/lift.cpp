@@ -307,7 +307,10 @@ SingleInfo analyse_single(const LiftInput& f) {
         if (branch && in.lk() && !(in.op == Op::b && f.not_calls.contains(a)) && !(in.op == Op::bc && in.branch_target(a) == a + 4)) {
             if (f.single_leaf_only || (in.op != Op::b && (in.rd() & 0x14) != 0x14)) return info;
             kill[k] = ~uint64_t{0};  // ... or only the halves the callee, with all it calls, may touch
-            if (in.op == Op::b && f.callee_regs)
+            // (bc with its link too: the call writes back only the callee's halves, sync_out, so the
+            // rest stay ours; taken as all killed, a half written before an unconditional bcl was
+            // neither written back nor kept, and read again stale from the Cpu after it.)
+            if ((in.op == Op::b || in.op == Op::bc) && f.callee_regs)
                 if (const RegSet* t = f.callee_regs(in.branch_target(a)); t && !t->all) kill[k] = uint64_t{t->fpr1} << 32 | t->fpr0;
             info.call[k] = true;
         }

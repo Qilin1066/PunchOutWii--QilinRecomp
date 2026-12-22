@@ -420,7 +420,15 @@ Extracted extract_image(const fs::path& image, const fs::path& given_out) {
     };
     const unsigned threads = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
     std::vector<std::thread> pool;
-    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
+    // (A thread the system won't start: the others do the work. Thrown out of here, the pool's
+    // joinable threads ended the program instead of the extraction's message.)
+    for (unsigned t = 1; t < threads; ++t) {
+        try {
+            pool.emplace_back(worker);
+        } catch (const std::system_error&) {
+            break;
+        }
+    }
     worker();
     for (std::thread& t : pool) t.join();
     if (!error.empty()) return write_failed(error);

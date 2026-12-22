@@ -170,8 +170,24 @@ std::optional<DiscHeader> image_disc_header(const fs::path& file, std::string& f
     if (magic == "WBFS") {
         format = "WBFS";
         const unsigned shift = (*start)[8];  // the sector size's power of two
+        const unsigned wbfs_shift = (*start)[9];  // the WBFS sector's (a whole number of the disc's 32 KiB sectors)
         if (shift < 9 || shift > 16) return std::nullopt;
-        at = uint64_t{1} << shift;
+        // The disc table (one byte a slot, after the 12-byte header) says which slots hold a
+        // disc: the first that does, not always slot 0 (a WBFS drive's dump, a slot emptied).
+        // Each slot's disc information is a whole number of drive sectors: the 256-byte disc
+        // header and two bytes for each WBFS sector of a dual-layer disc's 286,864.
+        const uint64_t sector = uint64_t{1} << shift;
+        unsigned slot = 0;
+        if (const auto table = read_range(file, 12, static_cast<size_t>(std::min<uint64_t>(sector - 12, 500))); table) {
+            const auto used = std::find_if(table->begin(), table->end(), [](uint8_t b) { return b != 0; });
+            if (used != table->end()) slot = static_cast<unsigned>(used - table->begin());  // (none marked: the first)
+        }
+        uint64_t info_sectors = 1;
+        if (wbfs_shift >= 15 && wbfs_shift < 32) {
+            const uint64_t per_disc = 286864ull >> (wbfs_shift - 15);
+            info_sectors = (0x100 + per_disc * 2 + sector - 1) >> shift;
+        }
+        at = sector * (1 + uint64_t{slot} * info_sectors);
     } else if (magic == "CISO") {
         format = "CISO";
         if (!(*start)[8]) return std::nullopt;  // its block map: the disc's first block isn't stored

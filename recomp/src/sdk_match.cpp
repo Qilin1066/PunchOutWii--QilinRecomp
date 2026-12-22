@@ -6,6 +6,7 @@
 #include <charconv>
 #include <format>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace qilin::sdk {
@@ -223,8 +224,15 @@ Result match(const Dol& dol, std::string_view sha1, std::string_view game_id, co
     for (const Shape* s : shapes)
         if (s->words >= kMinSearchWords) by_length[s->words][s->hash];
     for (auto& [n, wanted] : by_length) text.find(n, wanted);
+    // A shape that two names share (NANDRead and NANDWrite, the two retrace callbacks' setters:
+    // the same code but for an address) tells neither apart: found once, its one place went to both
+    // names. Those are left to their neighbours (below), which place them by distance.
+    std::map<std::pair<uint32_t, uint64_t>, std::set<std::string_view>> names_of_shape;
+    for (const Shape* s : shapes)
+        if (s->words >= kMinSearchWords) names_of_shape[{s->words, s->hash}].insert(s->name);
     for (const Shape* s : shapes) {
         if (found.contains(s->name) || s->words < kMinSearchWords) continue;
+        if (names_of_shape[{s->words, s->hash}].size() > 1) continue;
         const auto& hit = by_length[s->words][s->hash];
         if (hit.first == 1) found[s->name] = hit.second;
     }
