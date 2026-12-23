@@ -34,9 +34,28 @@ void set_aspect(float aspect, float console, Hud hud) {
 
 float widening() { return wanted(); }
 
-void set_hud_insets(const Settings& s) {
+void set_hud_insets(const Settings& s, float safe_across, float safe_down) {
     const bool custom = s.hud_placement == HudPlacement::custom;
-    hud::set_insets(custom ? float(s.hud_inset_x) / 100.0f : 0.0f, custom ? float(s.hud_inset_y) / 100.0f : 0.0f);
+    const float x = custom ? float(s.hud_inset_x) / 100.0f : 0.0f, y = custom ? float(s.hud_inset_y) / 100.0f : 0.0f;
+    hud::set_insets(std::max(x, safe_across), std::max(y, safe_down));
+}
+
+bool safe_area_insets(int window_w, int window_h, int safe_x, int safe_y, int safe_w, int safe_h, float shape, bool stretch,
+                      float& across, float& down) {
+    across = down = 0;
+    if (window_w <= 0 || window_h <= 0 || safe_w <= 0 || safe_h <= 0 || !(shape > 0)) return false;
+    if (safe_x <= 0 && safe_y <= 0 && safe_x + safe_w >= window_w && safe_y + safe_h >= window_h) return false;
+    // The picture's place in the window as Fit shows it (Stretch fills the window; whole multiples
+    // sit further in, so this is the most they can need).
+    float pw = float(window_w), ph = float(window_w) / shape;
+    if (stretch) ph = float(window_h);
+    else if (ph > float(window_h)) ph = float(window_h), pw = float(window_h) * shape;
+    const float px = (float(window_w) - pw) / 2, py = (float(window_h) - ph) / 2;
+    const float cut_x = std::max(float(safe_x) - px, (px + pw) - float(safe_x + safe_w));
+    const float cut_y = std::max(float(safe_y) - py, (py + ph) - float(safe_y + safe_h));
+    if (cut_x > 0) across = std::min(cut_x / pw, 0.25f);
+    if (cut_y > 0) down = std::min(cut_y / ph, 0.25f);
+    return across > 0 || down > 0;
 }
 
 }  // namespace punchout::enhance

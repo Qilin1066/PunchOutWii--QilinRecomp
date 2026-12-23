@@ -109,6 +109,8 @@ struct Flat {
     float sign;            // the vertex shader's flip of x (the viewport's width negative)
     bool follows;
     bool clip;             // its scissor clips a pane: squeezed with it
+    bool by_viewport;      // perspective in a small viewport: placed by moving and narrowing the viewport
+    uint8_t zone;          // its centre's third of the view across: 0 left, 1 middle, 2 right
 };
 
 // The extent of a draw's vertices as the vertex shader places them.
@@ -152,10 +154,13 @@ bool inset_of(float left, float right, float top, float bottom, float x0, float 
     if (!(width > 0) || !(height > 0) || !(ix > 0 || iy > 0)) return false;
     if (std::min(x1, right) - std::max(x0, left) >= kFills * width) return false;
     const float centre = 0.5f * (x0 + x1), middle = 0.5f * (left + right), reach = kReaches * width;
-    // At a side and not reaching the middle (anchor_of's rule): towards the middle across.
+    // At a side and not reaching the middle (anchor_of's rule): towards the middle across. The
+    // middle third, or a part reaching the middle, stays where it is across.
     if (centre < left + width / 3 && x1 < middle - reach) dx = ix * width;
     else if (centre > right - width / 3 && x0 > middle + reach) dx = -ix * width;
-    else return false;  // the middle third, or reaching the middle: stays
+    // ... but not up and down: a part at the top or the bottom moves in from that edge wherever it is
+    // across (a fight's timer and round in the top middle stayed at the very top, under a TV's
+    // overscan or a notch, while the parts beside them came down).
     const float level = 0.5f * (y0 + y1);
     if (level < top + height / 3) dy = iy * height;
     else if (level > bottom - height / 3) dy = -iy * height;
@@ -240,9 +245,38 @@ void widen(gx::Frame& f, float w) {
     thread_local std::vector<Made> made;
     made.clear();
     const float k = 1.0f / w;
-    for (gx::Draw& d : f.draws) {
+    // A part of the frame a later texture copy takes (a model drawn in 3D and copied to a texture
+    // for a portrait or a panel): drawn for that texture, at its own shape, not for the screen. A
+    // camera whose viewport lies inside such a copy's rectangle, smaller than the frame, isn't
+    // widened: widened, the texture came out squeezed by 1/w, a narrowed boxer in its frame.
+    thread_local std::vector<uint32_t> later_copies;  // packet indices of texture copies smaller than the frame
+    later_copies.clear();
+    for (uint32_t pi = 0; pi < f.packets.size(); ++pi)
+        if (f.packets[pi].kind == gx::Packet::kCopy) {
+            const gx::Copy& c = f.copies[f.packets[pi].index];
+            if (!c.to_xfb && (float(c.src[2]) < 0.9f * width || float(c.src[3]) < 0.9f * height)) later_copies.push_back(pi);
+        }
+    const auto for_a_texture = [&](uint32_t pi, const gx::Draw& d) {
+        const Box v = viewport_of(d);
+        for (const uint32_t at : later_copies) {
+            const gx::Copy& c = f.copies[f.packets[at].index];
+            if (at > pi && float(c.src[0]) <= v.x0 + 1 && float(c.src[0] + c.src[2]) >= v.x1 - 1 && float(c.src[1]) <= v.y0 + 1 &&
+                float(c.src[1] + c.src[3]) >= v.y1 - 1)
+                return true;
+        }
+        return false;
+    };
+    // The views (cameras) some draw was widened under: only their projections are widened below.
+    thread_local std::vector<uint8_t> view_widened;
+    view_widened.assign(f.views.size(), 0);
+    const bool infos = f.state_info.size() == f.states.size();
+    for (uint32_t pi = 0; pi < f.packets.size(); ++pi) {
+        if (f.packets[pi].kind != gx::Packet::kDraw) continue;
+        gx::Draw& d = f.draws[f.packets[pi].index];
         // (Asked first: a screen effect can share its state with a camera's draws.)
         if (!scene_view(d, width, height) || flat(f, d.state) || screen_effect(f, d)) continue;
+        if (!later_copies.empty() && for_a_texture(pi, d)) continue;
+        if (infos && f.state_info[d.state].view < view_widened.size()) view_widened[f.state_info[d.state].view] = 1;
         const auto same = std::find_if(made.begin(), made.end(), [&](const Made& m) { return m.from == d.state; });
         if (same != made.end()) {
             d.state = same->to;
@@ -256,12 +290,16 @@ void widen(gx::Frame& f, float w) {
     }
     // The cameras' own projections, as pictures between frames know them (gx::View: XF's values,
     // p0 the x scale and p1 the x offset term): widened alike, so a widened draw is still seen
-    // as drawn through its camera's projection.
-    for (gx::View& v : f.views)
-        if (v.has_projection) v.projection[0] *= k, v.projection[1] *= k;
+    // as drawn through its camera's projection. Only a camera something was widened under: one
+    // whose draws all kept their projection (a model drawn for a texture) keeps its own, or its
+    // draws no longer matched it and lost their pictures between frames.
+    for (size_t v = 0; v < f.views.size(); ++v)
+        if (f.views[v].has_projection && (!infos || view_widened[v])) f.views[v].projection[0] *= k, f.views[v].projection[1] *= k;
 }
 
 void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
+    float frame_w, frame_h;
+    frame_size(f, frame_w, frame_h);
     // The frame's views: what any draw's scissor bounds when it covers most of its viewport.
     thread_local std::vector<Box> ports;
     ports.clear();
@@ -275,6 +313,10 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
             ports.push_back(b);
     }
 
+    // A texture copy of (nearly) the whole frame is the screen taken for later (a pause's or a fade's
+    // snapshot), not an effect's work area: the HUD under it is still the HUD. Taken as a work area,
+    // every part drawn before such a copy was left stretched.
+    const auto whole = [&](const gx::Copy& c) { return float(c.src[2]) >= 0.9f * frame_w && float(c.src[3]) >= 0.9f * frame_h; };
     thread_local std::vector<Flat> flats;
     flats.clear();
     const auto follows = g_follows.load(std::memory_order_relaxed);
@@ -283,8 +325,46 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
     for (uint32_t pi = 0; pi < f.packets.size(); ++pi) {
         if (f.packets[pi].kind != gx::Packet::kDraw) continue;
         const gx::Draw& d = f.draws[f.packets[pi].index];
-        if (d.index_count == 0 || !flat(f, d.state)) continue;  // perspective: the cameras' business
+        if (d.index_count == 0) continue;
+        // Perspective through a camera's view of the scene: the cameras' business (widened). One
+        // through a small viewport (a 3D icon, a boxer's head or a model in a panel among the HUD) is
+        // a part of the HUD: its viewport is its extent, squeezed and moved as the flat parts are.
+        // It was neither, so in a wide frame it stretched by w and stayed at the stretched place.
+        const bool perspective = !flat(f, d.state);
+        if (perspective && (scene_view(d, frame_w, frame_h) || screen_effect(f, d))) continue;
         if (d.state != s_at) f.states.resolve(d.state, s), s_at = d.state;
+        if (perspective) {
+            const Box box = cut(viewport_of(d), d);
+            if (!(box.x1 > box.x0) || !(box.y1 > box.y0)) continue;
+            Flat fl{};
+            fl.draw = f.packets[pi].index;
+            fl.sign = s.pixel_center[0] < 0 ? -1.0f : 1.0f;
+            fl.x0 = box.x0, fl.x1 = box.x1, fl.y0 = box.y0, fl.y1 = box.y1;
+            fl.by_viewport = true;
+            fl.clip = float(d.scissor[2]) < kFills * frame_w;  // (a scissor around it goes with it; the screen's stays)
+            // Its view: the smallest port holding its centre and larger than it, else the frame.
+            Box view{0, 0, frame_w, frame_h};
+            const float cx = 0.5f * (box.x0 + box.x1), cy = 0.5f * (box.y0 + box.y1);
+            float area = 1e30f;
+            for (const Box& q : ports)
+                if (q.x0 <= cx && cx <= q.x1 && q.y0 <= cy && cy <= q.y1 && q.x1 - q.x0 > 1.5f * (box.x1 - box.x0) &&
+                    (q.x1 - q.x0) * (q.y1 - q.y0) < area)
+                    view = q, area = (q.x1 - q.x0) * (q.y1 - q.y0);
+            fl.left = view.x0, fl.right = view.x1, fl.top = view.y0, fl.bottom = view.y1;
+            if (!(fl.right > fl.left) || fl.x1 - fl.x0 >= kFills * (fl.right - fl.left)) continue;
+            // (A model drawn for a texture copy read back later in the frame is a work area: left.)
+            bool copied = false;
+            for (uint32_t pj = pi + 1; pj < f.packets.size() && !copied; ++pj) {
+                if (f.packets[pj].kind != gx::Packet::kCopy) continue;
+                const gx::Copy& c = f.copies[f.packets[pj].index];
+                copied = !c.to_xfb && !c.from_depth && !whole(c) && float(c.src[0]) < fl.x1 && float(c.src[0] + c.src[2]) > fl.x0 &&
+                         float(c.src[1]) < fl.y1 && float(c.src[1] + c.src[3]) > fl.y0;
+            }
+            if (copied) continue;
+            fl.follows = follows && follows(f, d);
+            flats.push_back(fl);
+            continue;
+        }
         float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
         if (d.pipeline.small_vertices) extent(f, d, s, f.small.data(), lo, hi);
         else extent(f, d, s, f.vertices.data(), lo, hi);
@@ -322,7 +402,7 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
         for (uint32_t pj = pi + 1; pj < f.packets.size() && !copied; ++pj) {
             if (f.packets[pj].kind != gx::Packet::kCopy) continue;
             const gx::Copy& c = f.copies[f.packets[pj].index];
-            copied = !c.to_xfb && !c.from_depth && float(c.src[0]) < fl.x1 && float(c.src[0] + c.src[2]) > fl.x0 &&
+            copied = !c.to_xfb && !c.from_depth && !whole(c) && float(c.src[0]) < fl.x1 && float(c.src[0] + c.src[2]) > fl.x0 &&
                      float(c.src[1]) < fl.y1 && float(c.src[1] + c.src[3]) > fl.y0;
         }
         if (copied) continue;
@@ -350,14 +430,51 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
             part[root(i)] = root(j);
         }
     thread_local std::vector<float> x0, x1, y0, y1;
-    x0.assign(flats.size(), 1e30f), x1.assign(flats.size(), -1e30f);
-    y0.assign(flats.size(), 1e30f), y1.assign(flats.size(), -1e30f);
+    const auto extents = [&] {
+        x0.assign(flats.size(), 1e30f), x1.assign(flats.size(), -1e30f);
+        y0.assign(flats.size(), 1e30f), y1.assign(flats.size(), -1e30f);
+        for (uint32_t i = 0; i < flats.size(); ++i) {
+            const uint32_t r = root(i);
+            x0[r] = std::min(x0[r], flats[i].x0), x1[r] = std::max(x1[r], flats[i].x1);
+            y0[r] = std::min(y0[r], flats[i].y0), y1[r] = std::max(y1[r], flats[i].y1);
+        }
+    };
+    extents();
+    // A line across the view (from its left third into its right third: a fight's top line of
+    // portraits, bars, the timer and the round, its pieces near enough to join end to end) is no
+    // one part: taken whole it reached the middle and stayed where the console's picture has it,
+    // the sides' pieces far from the wide picture's edges. Its pieces are joined again by the third
+    // of the view their centres are in, so the sides go to their sides and the middle stays.
+    bool split = false;
+    thread_local std::vector<uint32_t> first;  // each piece's line before the split
+    first.resize(flats.size());
     for (uint32_t i = 0; i < flats.size(); ++i) {
+        Flat& fl = flats[i];
+        const float width = fl.right - fl.left, centre = 0.5f * (fl.x0 + fl.x1);
+        fl.zone = centre < fl.left + width / 3 ? 0 : centre > fl.right - width / 3 ? 2 : 1;
         const uint32_t r = root(i);
-        x0[r] = std::min(x0[r], flats[i].x0), x1[r] = std::max(x1[r], flats[i].x1);
-        y0[r] = std::min(y0[r], flats[i].y0), y1[r] = std::max(y1[r], flats[i].y1);
+        first[i] = r;
+        split |= x0[r] < fl.left + width / 3 && x1[r] > fl.right - width / 3;
     }
-
+    if (split) {
+        thread_local std::vector<uint8_t> across;  // a line's root: the line reaches across the view
+        across.assign(flats.size(), 0);
+        for (uint32_t i = 0; i < flats.size(); ++i) {
+            const uint32_t r = first[i];
+            const float width = flats[i].right - flats[i].left;
+            across[r] = x0[r] < flats[i].left + width / 3 && x1[r] > flats[i].right - width / 3;
+        }
+        std::iota(part.begin(), part.end(), 0u);
+        thread_local std::vector<uint32_t> lead;  // per line and third: the first piece seen there
+        lead.assign(3 * flats.size(), ~0u);
+        for (uint32_t i = 0; i < flats.size(); ++i) {
+            const uint32_t r = first[i];
+            uint32_t& l = lead[3 * r + (across[r] ? flats[i].zone : 0u)];
+            if (l == ~0u) l = i;
+            else part[root(i)] = root(l);
+        }
+        extents();
+    }
     struct Made {
         uint32_t from, to;
         float anchor, tx, ty;
@@ -372,12 +489,25 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
         const bool moved = !fl.follows && inset_of(fl.left, fl.right, fl.top, fl.bottom, x0[r], x1[r], y0[r], y1[r], ix, iy, dx, dy);
         if (!squeezed && !moved) continue;
         const float k = squeezed ? 1.0f / w : 1.0f;
+        // In the middle box (Place::middle) the HUD's sides are the console picture's, which is k of
+        // the view: moved in by a share of that box's width, not of the whole wide picture's (on 32:9
+        // a part went twice as far as asked, past the box's middle with a large inset).
+        if (squeezed && p == Place::middle) dx *= k;
         gx::Draw& d = f.draws[fl.draw];
         if (fl.clip) {  // the pane's clip goes with it (to whole EFB pixels, the scissor's unit)
             const int sl = int(std::lround(at + (float(d.scissor[0]) - at) * k + dx));
             const int sr = int(std::lround(at + (float(d.scissor[0] + d.scissor[2]) - at) * k + dx));
             d.scissor[0] = sl, d.scissor[2] = std::max(1, sr - sl);
             d.scissor[1] = int(std::lround(float(d.scissor[1]) + dy));
+        }
+        if (fl.by_viewport) {
+            // A perspective part: its viewport narrowed by k about the anchor and moved, which places
+            // what it draws exactly as the flat parts' projection does, without taking any of it out
+            // of its own clip volume (a projection moving it past its small viewport cut it off).
+            d.viewport[0] = at + (d.viewport[0] - at) * k + dx;
+            d.viewport[2] *= k;
+            d.viewport[1] += dy;
+            continue;
         }
         // In clip space, before the flips: the anchor, and the move (x as the shader places it:
         // vx + (sign c + 1) vw / 2; y: vy + (1 - flip c) vh / 2).

@@ -486,9 +486,12 @@ void test_hud() {
     check(hud::inset_of(0, 640, 0, 480, 20, 120, 20, 60, 0.1f, 0.1f, dx, dy) && dx == 64 && dy == 48, "top left: in and down by 10%");
     check(hud::inset_of(0, 640, 0, 480, 520, 620, 400, 440, 0.1f, 0.1f, dx, dy) && dx == -64 && dy == -48, "bottom right: in and up");
     check(hud::inset_of(0, 640, 0, 480, 20, 120, 200, 240, 0.1f, 0.1f, dx, dy) && dx == 64 && dy == 0, "left, half way down: in across only");
-    check(!hud::inset_of(0, 640, 0, 480, 270, 370, 20, 60, 0.1f, 0.1f, dx, dy) && dx == 0 && dy == 0, "the middle third stays");
-    check(!hud::inset_of(0, 640, 0, 480, 80, 300, 20, 60, 0.1f, 0.1f, dx, dy), "a part reaching the middle stays");
-    check(!hud::inset_of(0, 640, 0, 480, 33, 607, 20, 60, 0.1f, 0.1f, dx, dy), "a bar across the view stays");
+    check(hud::inset_of(0, 640, 0, 480, 270, 370, 20, 60, 0.1f, 0.1f, dx, dy) && dx == 0 && dy == 48, "the top of the middle third: down only");
+    check(!hud::inset_of(0, 640, 0, 480, 270, 370, 200, 240, 0.1f, 0.1f, dx, dy) && dx == 0 && dy == 0, "the very middle stays");
+    check(hud::inset_of(0, 640, 0, 480, 80, 300, 20, 60, 0.1f, 0.1f, dx, dy) && dx == 0 && dy == 48, "a top part reaching the middle: down only");
+    check(!hud::inset_of(0, 640, 0, 480, 80, 300, 200, 240, 0.1f, 0.1f, dx, dy), "half way down and reaching the middle: stays");
+    check(hud::inset_of(0, 640, 0, 480, 33, 607, 400, 440, 0.1f, 0.1f, dx, dy) && dx == 0 && dy == -48, "a bar across the bottom: up only");
+    check(!hud::inset_of(0, 640, 0, 480, 32, 608, 20, 60, 0.1f, 0.1f, dx, dy), "a bar filling the width stays");
     check(!hud::inset_of(0, 640, 0, 480, 20, 120, 20, 60, 0, 0, dx, dy), "no inset: nothing moves");
     // And through the recorder: at the console's own shape, and widened (squeezed to the edge, then moved in).
     const auto ys = [](const gx::Frame& f, size_t i) {

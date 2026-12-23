@@ -26,7 +26,11 @@ bool scene_projection(const float p[4][4], const gx::Frame& f, uint16_t view) {
     if (p[3][2] != -1.0f || view >= f.views.size()) return false;
     const auto& v = f.views[view];
     if (!v.has_projection) return true;
-    const float values[6] = {p[0][0], p[0][2], p[1][1], p[1][2], p[2][2], p[2][3]};
+    // The lens alone (the field of view and its offset): a draw under the camera with near and far
+    // planes of its own (a close-up, a pass drawn nearer, the crowd against the ring) is still the
+    // camera's and moves with it. Kept out, it was drawn as the newer frame had it and slid against
+    // the blended world at high frame rates.
+    const float values[4] = {p[0][0], p[0][2], p[1][1], p[1][2]};
     return std::memcmp(values, v.projection, sizeof values) == 0;
 }
 
@@ -302,7 +306,12 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
         for (int i = 0; i < 3; ++i) step += (vp.to.t[i] - vp.from.t[i]) * (vp.to.t[i] - vp.from.t[i]);
         step = std::sqrt(step);
         const float dot = std::fabs(pa.q[0] * pb.q[0] + pa.q[1] * pb.q[1] + pa.q[2] * pb.q[2] + pa.q[3] * pb.q[3]);
-        const bool rigid = pa.rigid && pb.rigid && std::fabs(pa.s[0] - 1) < 1e-2f && std::fabs(pb.s[0] - 1) < 1e-2f && pa.s[2] > 0 && pb.s[2] > 0;
+        // Every axis of unit scale, not only the first: a view squashed in Y or Z passed, and the rigid
+        // inverse that takes it off the models was wrong (models stretched in the pictures between).
+        const auto unit = [](const PoseParts& q) {
+            return std::fabs(q.s[0] - 1) < 1e-2f && std::fabs(q.s[1] - 1) < 1e-2f && std::fabs(std::fabs(q.s[2]) - 1) < 1e-2f;
+        };
+        const bool rigid = pa.rigid && pb.rigid && unit(pa) && unit(pb) && pa.s[2] > 0 && pb.s[2] > 0;
         const bool cut = !rigid || dot < kCutTurn || (step > kCutStep * far_z && last_step_[v] >= 0 && step > 6.0f * last_step_[v]) ||
                          (last_step_[v] < 0 && far_z > 0 && step > kCutStep * far_z);
         if (g_probe) {
@@ -535,9 +544,11 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
         gx::State& s = out[i];
         const gx::StateInfo& info = cur.state_info[i];
         if (!scene_projection(was.projection, cur, info.view)) continue;  // flat drawing and separate perspective UI keep their own transforms
+        bool moved = false;  // any of its matrices moved towards the frame before
         for (unsigned slot = 0; slot < gx::kMatrixSlots; ++slot) {
             const uint32_t l = info.load[slot];
             if (l == gx::kNoLoad || prepared_[l].how == 0) continue;
+            moved = true;
             const float* m = blended_.data() + 12 * size_t(l);
             const float (*rows)[4] = was.posmtx + 3 * slot;
             // The normal matrix follows: the inverse transpose of what was done to the position matrix.
@@ -555,9 +566,12 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
         }
         if (info.view == gx::kNoView || !views_[info.view].blend) continue;
         const ViewPair& vp = views_[info.view];
-        // Lights are in view space: they move with the camera.
+        // Lights are in view space: they move with the camera, for what moves with it. A state none of
+        // whose matrices moved (all loaded in an earlier frame, or untagged) is drawn where the newer
+        // frame has it, and its lights stay with it: moved, its lighting swam across it in the
+        // pictures between while it stood still.
         const float* move = view_at + 24 * info.view + 12;
-        for (size_t k = 0; k < 8; ++k) {
+        for (size_t k = 0; k < 8 && moved; ++k) {
             auto& light = s.lights[k];
             const auto& old = was.lights[k];
             const float p[3] = {old.pos[0], old.pos[1], old.pos[2]}, d[3] = {old.dir[0], old.dir[1], old.dir[2]};
@@ -566,8 +580,9 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
                 light.dir[a] = move[4 * a] * d[0] + move[4 * a + 1] * d[1] + move[4 * a + 2] * d[2];
             }
         }
-        // The projection (a boost widens the field of view), where it is the view's own.
-        if (vp.has_projection) {
+        // The projection (a boost widens the field of view), where it is the view's own (and, as the
+        // lights, for what moved with the camera).
+        if (vp.has_projection && moved) {
             const float now[6] = {was.projection[0][0], was.projection[0][2], was.projection[1][1], was.projection[1][2], was.projection[2][2], was.projection[2][3]};
             if (std::memcmp(now, vp.projection[1], sizeof now) == 0 && std::memcmp(vp.projection[0], vp.projection[1], sizeof now) != 0) {
                 float p[6];

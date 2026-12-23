@@ -79,8 +79,11 @@ struct Push {
 // GX's logic ops as blending, for GPUs without logic ops (Dolphin's
 // ApproximateLogicOpWithBlending): blend on or off, reverse-subtract, the
 // Vulkan factors (alpha as colour), and what the shader must do to its output
-// (1 output 0, 2 output 1, 3 invert). Exact for clear, copy, no-op, invert,
-// copy-inverted and set; close for the rest.
+// (1 output 0, 2 output 1, 3 invert). On whole bits (0 or 1 a channel) exact for
+// all but or-reverse and nand, close for those. And-reverse, nor, equivalent and
+// or-inverted were Dolphin's table's, wrong for two or three of a bit's four
+// cases each: and-reverse drew d(1-s)-s, nor and equivalent fell back to
+// unrelated blends, or-inverted was drawn as or.
 struct LogicBlend {
     bool blend, subtract;
     VkBlendFactor src, dst;
@@ -89,18 +92,18 @@ struct LogicBlend {
 constexpr LogicBlend kLogicBlend[16] = {
     {false, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, 1},                                    // clear
     {true, false, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ZERO, 0},                               // and
-    {true, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, 0},                       // and reverse
+    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ZERO, 0},                     // and reverse: s(1-d)
     {false, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, 0},                                    // copy
     {true, true, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE, 0},                                 // and inverted
     {true, false, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, 0},                                     // no-op
     {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, 0},      // xor
     {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE, 0},                      // or
-    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, 0},      // nor
-    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ZERO, 0},                     // equivalent
+    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ZERO, 3},                     // nor: (1-s)(1-d)
+    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, 3},      // equivalent: (1-s) xor d
     {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ZERO, 2},                     // invert
     {true, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, 0},                      // or reverse
     {false, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, 3},                                    // copy inverted
-    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE, 0},                      // or inverted
+    {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE, 3},                      // or inverted: (1-s) or d
     {true, false, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, 0},      // nand
     {false, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, 2},                                    // set
 };
@@ -1652,6 +1655,14 @@ struct Renderer::Impl {
         begin_efb(cmd);
         if (clears) clear_after(cmd, c);
     }
+    // A copy's clear colour channel i as the EFB holds it: an RGBA6 EFB keeps the top six bits of each
+    // channel, which gx.frag writes as n/63 (and copy.frag reads back so); with true colour, or an
+    // RGB8 EFB, all eight. The clear was written as v/255, so what was drawn over it blended against
+    // a colour (and a destination alpha) the console's EFB can't hold.
+    float clear_channel(const gx::Copy& c, int i) const {
+        const unsigned v = c.clear_rgba[i];
+        return true_color || !c.efb_alpha ? float(v) / 255.0f : float(v >> 2) / 63.0f;
+    }
     // What a copy clears of the EFB once it is made (inside the EFB's rendering).
     void clear_after(VkCommandBuffer cmd, const gx::Copy& c) {
         if (c.clear && (c.clear_color || c.clear_alpha || c.clear_depth)) {
@@ -1667,7 +1678,7 @@ struct Renderer::Impl {
                     uint32_t n = 0;
                     if (mask == 15u) {
                         a[n] = {VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
-                        for (int i = 0; i < 4; ++i) a[n].clearValue.color.float32[i] = float(c.clear_rgba[i]) / 255.0f;
+                        for (int i = 0; i < 4; ++i) a[n].clearValue.color.float32[i] = clear_channel(c, i);
                         ++n;
                     }
                     if (c.clear_depth) {
@@ -1695,7 +1706,7 @@ struct Renderer::Impl {
             vkCmdSetViewport(cmd, 0, 1, &cv);
             vkCmdSetScissor(cmd, 0, 1, &cs);
             FullscreenPush q{};
-            for (int i = 0; i < 4; ++i) q.color[i] = float(c.clear_rgba[i]) / 255.0f;
+            for (int i = 0; i < 4; ++i) q.color[i] = clear_channel(c, i);
             q.depth = float(c.clear_z) / 16777216.0f;
             vkCmdPushConstants(cmd, clear_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof q, &q);
             vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -2770,9 +2781,11 @@ struct Renderer::Impl {
     // shows the frame's own picture.
     const Image* render_between(float phase) {
         // With FSR 3 the frame drawn again would be without it: its frame generation's made frame
-        // for the middle phases instead (the one between the frame before and the held one), and
-        // otherwise the held frame's own.
-        if (fsr3_div > 0.0f && fsr3_ready != 0) return held && phase >= 0.25f && phase < 0.75f ? fg_picture : nullptr;
+        // (the one half way between the frame before and the held one) up to three quarters, then
+        // the held frame's own. Not only from a quarter: below it the caller showed the held frame
+        // itself, so where a tick's first picture came early (144 and 165 Hz, 300 Hz) the pictures
+        // went newest, half way, newest, everything jumping back and forth.
+        if (fsr3_div > 0.0f && fsr3_ready != 0) return held && phase < 0.75f ? fg_picture : nullptr;
         if (!held || !can_blend) return nullptr;
         between_next = (between_next + 1) % 3;
         return draw_picture(phase, between_xfb[between_next]);
@@ -2838,7 +2851,7 @@ struct Renderer::Impl {
         } else {  // the frame before's clear
             begin_efb(cmd);
             VkClearAttachment a[2] = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}}, {VK_IMAGE_ASPECT_DEPTH_BIT, 0, {}}};
-            for (int i = 0; i < 4; ++i) a[0].clearValue.color.float32[i] = float(between_clear.clear_rgba[i]) / 255.0f;
+            for (int i = 0; i < 4; ++i) a[0].clearValue.color.float32[i] = clear_channel(between_clear, i);
             a[1].clearValue.depthStencil = {float(between_clear.clear_z) / 16777216.0f, 0};
             const VkClearRect r{{{0, 0}, {efb.width, efb.height}}, 0, 1};
             vkCmdClearAttachments(cmd, 2, a, 1, &r);

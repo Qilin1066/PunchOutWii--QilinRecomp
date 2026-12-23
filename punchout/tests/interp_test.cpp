@@ -356,6 +356,173 @@ void callback_handoff() {
     hud::set_widening_source(nullptr);
     hud::set_follows_world(nullptr);
 }
+
+// A draw under the camera with near and far planes of its own (a close-up, a nearer pass) is the
+// camera's: the lens decides, and it moves with the blended camera.
+void own_near_far() {
+    gx::Frame prev, cur;
+    add_view(prev), add_view(cur);
+    add_model(prev, 0, 0), add_model(cur, 0, 0.2f);
+    for (gx::Frame* f : {&prev, &cur}) {
+        gx::State s = f->states[0];
+        s.projection[2][2] = -1.0f / 99.0f, s.projection[2][3] = -10.0f / 99.0f;  // nearer and farther planes than the view's
+        f->states.clear();
+        f->states.push_back(s);
+    }
+    interp::Blender b;
+    check(b.pair(prev, cur), "a draw with its own near and far pairs");
+    std::vector<gx::State> out(cur.states.size());
+    b.states(cur, 0.5f, out.data());
+    check(std::fabs(out[0].posmtx[0][3] - 0.1f) < 1e-5f, "and moves half way with the camera");
+}
+// A view squashed in Y (or Z) is no rigid camera: its inverse can't be taken as a rotation's, so it is a cut.
+void squashed_view() {
+    for (int axis : {1, 2}) {
+        gx::Frame prev, cur;
+        add_view(prev), add_view(cur);
+        for (gx::Frame* f : {&prev, &cur})
+            for (int c = 0; c < 4; ++c) f->views[0].m[4 * axis + c] *= 0.5f;
+        add_model(prev, 0, 0), add_model(cur, 0, 0.2f);
+        interp::Blender b;
+        b.pair(prev, cur);
+        check(b.counts().cuts == 1, axis == 1 ? "a view squashed in Y isn't blended" : "a view squashed in Z isn't blended");
+    }
+}
+// A state whose matrices weren't moved (loaded in an earlier frame) is drawn as the newer frame has
+// it, its lights with it; a moved one's lights move with the camera.
+void lights_with_geometry() {
+    gx::Frame prev, cur;
+    add_view(prev), add_view(cur);
+    cur.views[0].m[3] = -0.4f;
+    add_model(prev, 0, 0), add_model(cur, 0, -0.4f);
+    gx::State lit = cur.states[0];
+    lit.lights[0].pos[0] = 5;
+    cur.states.clear();
+    cur.states.push_back(lit), cur.states.push_back(lit);
+    cur.state_info.push_back(info(0));  // the second: every slot loaded in an earlier frame
+    interp::Blender b;
+    check(b.pair(prev, cur), "a frame with an unmoved state pairs");
+    std::vector<gx::State> out(cur.states.size());
+    b.states(cur, 0.5f, out.data());
+    check(std::fabs(out[0].lights[0].pos[0] - 5.2f) < 1e-4f, "a moved state's light moves with the camera");
+    check(out[1].lights[0].pos[0] == 5.0f, "an unmoved state's light stays with it");
+}
+
+// ---- the wider picture's placing (hud.cpp), on frames made by hand: 640x480, a scene across it.
+// A flat draw's span across the EFB as its (possibly placed) projection puts it.
+void flat_span(const gx::Frame& f, size_t draw, float& x0, float& x1) {
+    const gx::Draw& d = f.draws[draw];
+    const gx::State& s = f.states[d.state];
+    x0 = 1e30f, x1 = -1e30f;
+    for (uint32_t i = 0; i < d.index_count; ++i) {
+        const float* p = f.vertices[d.first_index + i].pos;
+        const float c = s.projection[0][0] * p[0] + s.projection[0][1] * p[1] + s.projection[0][2] * p[2] + s.projection[0][3];
+        const float x = d.viewport[0] + (c + 1) * 0.5f * d.viewport[2];
+        x0 = std::min(x0, x), x1 = std::max(x1, x);
+    }
+}
+bool close_to(float a, float b) { return std::fabs(a - b) < 0.05f; }
+void add_copy(gx::Frame& f, int x, int y, int w, int h) {
+    gx::Copy c{};
+    c.src[0] = x, c.src[1] = y, c.src[2] = w, c.src[3] = h;
+    c.texture = 1;
+    f.packets.push_back({gx::Packet::kCopy, uint32_t(f.copies.size())});
+    f.copies.push_back(c);
+}
+void placing() {
+    hud::set_widening_source(twice_wide);
+    hud::set_place(hud::Place::edges);
+    {
+        // A line across the top (a fight's portraits, bars, timer and round, end to end): its sides
+        // go to their sides and its middle stays, not the whole line about the middle.
+        gx::Frame f;
+        add_view(f);
+        add_model(f, 0, 0);
+        add_hud(f, 20, 20, 120, 60), add_hud(f, 130, 20, 280, 60), add_hud(f, 290, 20, 350, 60);
+        add_hud(f, 360, 20, 510, 60), add_hud(f, 520, 20, 620, 60);
+        hud::place(f);
+        float a0, a1, m0, m1, z0, z1;
+        flat_span(f, 1, a0, a1), flat_span(f, 3, m0, m1), flat_span(f, 5, z0, z1);
+        check(close_to(a0, 10) && close_to(a1, 60), "a line across the view: its left end goes to the left edge");
+        check(close_to(m0, 305) && close_to(m1, 335), "its middle stays about the middle");
+        check(close_to(z0, 580) && close_to(z1, 630), "its right end goes to the right edge");
+    }
+    {
+        // A short line in one third stays one part.
+        gx::Frame f;
+        add_view(f);
+        add_model(f, 0, 0);
+        add_hud(f, 20, 20, 100, 60), add_hud(f, 105, 20, 180, 60);
+        hud::place(f);
+        float a0, a1, b0, b1;
+        flat_span(f, 1, a0, a1), flat_span(f, 2, b0, b1);
+        check(close_to(a0, 10) && close_to(b1, 90) && close_to(b0 - a1, 2.5f), "a line in one third moves as one");
+    }
+    {
+        // A model in a small viewport among the HUD (a boxer's head in a panel): squeezed and moved by
+        // its viewport, its projection kept.
+        gx::Frame f;
+        add_view(f);
+        add_model(f, 0, 0), add_model(f, 0, 0);
+        gx::Draw& d = f.draws[1];
+        d.viewport[0] = 40, d.viewport[1] = 40, d.viewport[2] = 100, d.viewport[3] = 100;
+        const float p00 = f.states[d.state].projection[0][0];
+        hud::place(f);
+        check(close_to(f.draws[1].viewport[0], 20) && close_to(f.draws[1].viewport[2], 50) && close_to(f.draws[1].viewport[1], 40),
+              "a small perspective part is squeezed to its side by its viewport");
+        check(f.states[f.draws[1].state].projection[0][0] == p00, "and keeps its projection");
+        check(f.states[f.draws[0].state].projection[0][0] == 1.0f, "the camera's view of the scene is widened");
+    }
+    {
+        // A camera drawing for a texture (a model copied for a portrait): not widened, and its view's
+        // projection (for pictures between frames) neither; the scene's camera is.
+        gx::Frame f;
+        add_view(f), add_view(f);
+        add_model(f, 0, 0), add_model(f, 1, 0);
+        gx::Draw& d = f.draws[1];
+        d.viewport[2] = 300, d.viewport[3] = 300, d.scissor[2] = 300, d.scissor[3] = 300;
+        add_copy(f, 0, 0, 300, 300);
+        hud::place(f);
+        check(f.states[f.draws[1].state].projection[0][0] == 2.0f, "a camera drawing for a texture copy isn't widened");
+        check(f.views[1].projection[0] == 2.0f && f.views[0].projection[0] == 1.0f, "only the widened camera's view is widened");
+    }
+    {
+        // A snapshot of the whole frame after the HUD (a pause's) isn't an effect's work area.
+        gx::Frame f;
+        add_view(f);
+        add_model(f, 0, 0);
+        add_hud(f, 20, 20, 100, 60);
+        add_copy(f, 0, 0, 640, 480);
+        hud::place(f);
+        float a0, a1;
+        flat_span(f, 1, a0, a1);
+        check(close_to(a0, 10) && close_to(a1, 50), "the HUD before a copy of the whole frame is still placed");
+        gx::Frame g;
+        add_view(g);
+        add_model(g, 0, 0);
+        add_hud(g, 20, 20, 100, 60);
+        add_copy(g, 0, 0, 128, 128);
+        hud::place(g);
+        flat_span(g, 1, a0, a1);
+        check(close_to(a0, 20) && close_to(a1, 100), "one a small copy reads back is a work area, left");
+    }
+    {
+        // Insets with the HUD in the middle box: a share of that box (half the wide view at 2x).
+        hud::set_place(hud::Place::middle);
+        hud::set_insets(0.1f, 0);
+        gx::Frame f;
+        add_view(f);
+        add_model(f, 0, 0);
+        add_hud(f, 20, 20, 100, 60);
+        hud::place(f);
+        float a0, a1;
+        flat_span(f, 1, a0, a1);
+        check(close_to(a0, 170 + 32) && close_to(a1, 210 + 32), "middle: moved in by 10% of the console's box");
+        hud::set_insets(0, 0);
+    }
+    hud::set_place(hud::Place::edges);
+    hud::set_widening_source(nullptr);
+}
 }  // namespace
 
 int main() {
@@ -369,6 +536,10 @@ int main() {
     blend_maths();
     items_by_order();
     callback_handoff();
+    own_near_far();
+    squashed_view();
+    lights_with_geometry();
+    placing();
     std::printf("interp_test: %d failures\n", failures);
     return failures ? 1 : 0;
 }

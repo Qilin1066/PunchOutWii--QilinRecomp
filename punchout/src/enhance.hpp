@@ -23,6 +23,15 @@ void set_aspect(float aspect, float console, Hud hud);
 float widening();
 // The HUD moved in from the screen's edges as the settings ask (hud_placement custom: hud_inset_x
 // and hud_inset_y; original: where the game puts it). Main thread, whenever the settings change.
-void set_hud_insets(const Settings& s);
+// With `safe_across` and `safe_down` (fractions of the picture, from safe_area_insets): at least that
+// far in, whatever the settings say, so no part sits under a notch or a rounded corner.
+void set_hud_insets(const Settings& s, float safe_across = 0.0f, float safe_down = 0.0f);
+// How far a window's safe area (SDL_GetWindowSafeArea: the whole window on a desktop, less a phone's
+// notch, punch-hole camera or rounded corners) cuts into the picture shown in it: the picture of
+// shape `shape` fitted into the window (`stretch`: filling it), and the share of its width and
+// height the unsafe margins reach into it, at most a quarter each. False (and 0, 0) when they
+// reach nothing of it (a desktop window, or the picture's bars cover them).
+bool safe_area_insets(int window_w, int window_h, int safe_x, int safe_y, int safe_w, int safe_h, float shape, bool stretch,
+                      float& across, float& down);
 
 }  // namespace punchout::enhance
