@@ -21,6 +21,7 @@
 // is its RIGHT, left its UP, down its LEFT, right its DOWN.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include <vector>
@@ -42,6 +43,7 @@ namespace {
 // WPAD's numbers (wpad.h).
 constexpr uint32_t kErrNone = 0, kErrNoController = 0xFFFFFFFFu;  // WPAD_ERR_NONE, WPAD_ERR_NO_CONTROLLER (-1)
 constexpr uint32_t kErrInvalid = 0xFFFFFFFCu;  // WPAD_ERR_INVALID (-4)
+constexpr uint32_t kErrBusy = 0xFFFFFFFEu;     // WPAD_ERR_BUSY (-2)
 constexpr uint32_t kDevCore = 0, kDevFreestyle = 1, kDevBalance = 3, kDevNotFound = 253;  // WPAD_DEV_CORE, _FREESTYLE (the Nunchuk), _BALANCE_CHECKER, _NOT_FOUND
 constexpr uint32_t kFormatBalance = 0x0C;  // WPAD_FMT_BALANCE_CHECKER: WPADBLStatus, 0x34 bytes
 constexpr uint32_t kBoard = 3;             // the Balance Board's channel (WPAD_CHAN3), as the console's settings put it
@@ -69,13 +71,39 @@ uint8_t g_speaker_volume = 0x40;
 uint64_t g_next_sample[kRemotes] = {};
 uint64_t g_next_look = 0;  // when to look again for the second player's controller coming or going
 
+// A read of a device's memory (the Balance Board's calibration and registers) in flight: the remote
+// answers it a few reports later, and WPAD takes one read a channel at a time, refusing another until
+// the answer is in (WPAD_ERR_BUSY). KPAD leans on that: it starts WBC's calibration each sample until a
+// start is refused, then waits for it. Answered at once and never busy, KPAD restarted the calibration
+// 200 times a second, WBC's "calibrated" flag flickered, and the game took the board for unplugged
+// ("the Wii Balance Board is not connected") as soon as the player stepped on it.
+struct MemoryRead {
+    bool busy = false;
+    uint64_t due = 0;          // when the answer comes (time base)
+    uint32_t to = 0, size = 0;  // where it lands, how much
+    uint8_t data[256] = {};
+    uint32_t cb = 0;
+};
+MemoryRead g_memory_read[4];
+
 bool here(uint32_t ch) { return ch < kRemotes && g_connected[ch]; }
+
+// PUNCHOUT_BOARD_LOG=1: the Balance Board's calls (with the guest's caller) and, each second, what the
+// game makes of it: its board object (R7PP01's, at the small-data pointer r13-15344: channel 3's
+// connected flag +939, its kind +952, 4 once the board reads, the zeroing flags +971/+972 and count
+// +976) and WBC's calibration state (r13-12808, 1 when calibrated) and last total (r13-12784).
+bool board_log() {
+    static const bool on = [] { const char* e = std::getenv("PUNCHOUT_BOARD_LOG"); return e && *e && *e != '0'; }();
+    return on;
+}
 // Whether the game has been told of a Nunchuk in the remote (its extension callback, or the connect).
 bool g_attached[kRemotes] = {};
 bool attached(uint32_t ch) { return ch != kBoard && here(ch) && g_attached[ch]; }
 bool nunchuk_wanted(uint32_t ch) { return ch == 0 && g_nunchuk.load(std::memory_order_relaxed); }
 bool board(uint32_t ch) { return ch == kBoard && here(ch); }
 extern bool g_on_board;
+void step_off_board();
+void abandon_read(Cpu& c, uint32_t ch);
 
 bool present(uint32_t ch) {
     return ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed)) ||
@@ -139,6 +167,27 @@ void later(uint32_t cb, uint32_t a0, uint32_t a1) {
     if (cb) post_interrupt([cb, a0, a1](Cpu& c) { guest_callback(c, cb, a0, a1); });
 }
 
+// The connect callbacks told of the channel's present connection. WPAD tells a connection once; the
+// port tells each callback set while a remote is on (below), but not one put back: the HOME Button
+// Menu sets its own and restores the game's as it closes, and telling that again restarted KPAD's
+// and the game's Balance Board set-up (calibration, a zero made with the player on the board) each
+// time the menu closed.
+uint32_t g_told[kRemotes][4] = {};
+unsigned g_told_count[kRemotes] = {};
+bool told(uint32_t ch, uint32_t cb) {
+    for (unsigned i = 0; i < g_told_count[ch]; ++i)
+        if (g_told[ch][i] == cb) return true;
+    return false;
+}
+void remember_told(uint32_t ch, uint32_t cb) {
+    if (!cb || told(ch, cb)) return;
+    if (g_told_count[ch] == std::size(g_told[ch])) {  // (the oldest makes way)
+        std::copy(g_told[ch] + 1, g_told[ch] + g_told_count[ch], g_told[ch]);
+        --g_told_count[ch];
+    }
+    g_told[ch][g_told_count[ch]++] = cb;
+}
+
 // A remote comes on: its connect callback, then its extension callback (none attached). Also
 // when a callback is set on a remote that is already on: the console's remotes take seconds to
 // connect, after everything has set its callback, so each one set learns of the remote.
@@ -150,12 +199,14 @@ void connect(uint32_t ch) {
         // (The board is on whether or not the game has asked to hear of it: it looks with WPADProbe.)
         if ((!g_connect_cb[ch] && ch != kBoard) || !present(ch)) return;
         const bool was = g_connected[ch];
-        if (!was) g_next_sample[ch] = 0;
+        if (was && told(ch, g_connect_cb[ch])) return;  // (it has heard of this connection already)
+        if (!was) g_next_sample[ch] = 0, g_told_count[ch] = 0;
+        remember_told(ch, g_connect_cb[ch]);
         g_connected[ch] = true;
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNone);
         g_attached[ch] = nunchuk_wanted(ch);
         const uint32_t type = ch == kBoard ? kDevBalance : g_attached[ch] ? kDevFreestyle : kDevCore;
-        if (ch == kBoard) rt::log("wpad: a Wii Balance Board connected (nobody on it until the cross pad is pushed)");
+        if (ch == kBoard) rt::log("wpad: a Wii Balance Board connected (nobody on it until the cross pad is pushed)%s", was ? " (again)" : "");
         if (ch == kBoard && !was) g_on_board = false;
         if (g_extension_cb[ch]) guest_callback(c, g_extension_cb[ch], ch, type);
     });
@@ -183,17 +234,45 @@ void disconnect(uint32_t ch) {
         if (!g_connected[ch] || present(ch)) return;
         g_connected[ch] = false;
         g_attached[ch] = false;
+        g_told_count[ch] = 0;
         ++g_sample_epoch[ch];
         g_pending_samples[ch] = 0;
         g_dpd[ch] = g_speaker[ch] = false;
+        abandon_read(c, ch);
         if (ch < 2) g_speakers[ch].reset(), g_speakers[ch].set_muted(false);
         if (ch == 1) g_rumble2.store(false, std::memory_order_relaxed);
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNoController);
     });
 }
 
+// The answer to a memory read: its bytes land, then its callback (chan, result) runs, the read no
+// longer in flight (so the callback can start the next, as WBC's do).
+void answer_reads(uint64_t now) {
+    for (uint32_t ch = 0; ch < kRemotes; ++ch) {
+        MemoryRead& r = g_memory_read[ch];
+        if (!r.busy || r.due == 0 || now < r.due) continue;
+        r.due = 0;  // (answered: posted once)
+        post_interrupt([ch](Cpu& c) {
+            MemoryRead& m = g_memory_read[ch];
+            if (!m.busy) return;  // (the device left meanwhile: disconnect answered it)
+            m.busy = false;
+            std::memcpy(rt::guest_ptr(m.to), m.data, m.size);
+            if (m.cb) guest_callback(c, m.cb, ch, kErrNone);
+        });
+    }
+}
+// A read in flight when its device leaves: answered "no controller", as WPAD clears its queue.
+void abandon_read(Cpu& c, uint32_t ch) {
+    MemoryRead& r = g_memory_read[ch];
+    if (!r.busy) return;
+    const uint32_t cb = r.cb;
+    r = MemoryRead{};
+    if (cb) guest_callback(c, cb, ch, kErrNoController);
+}
+
 void poll_remotes() {
     const uint64_t now = time_base();
+    answer_reads(now);
     // The second player's controller, coming or going (looked for 20 times a second).
     if (now >= g_next_look) {
         g_next_look = now + kTimerHz / 20;
@@ -223,8 +302,10 @@ void poll_remotes() {
 }
 uint64_t remotes_deadline() {
     uint64_t t = g_next_look;
-    for (uint32_t ch = 0; ch < kRemotes; ++ch)
+    for (uint32_t ch = 0; ch < kRemotes; ++ch) {
         if (g_connected[ch] && g_sampling_cb[ch]) t = std::min(t, g_next_sample[ch]);
+        if (g_memory_read[ch].busy && g_memory_read[ch].due) t = std::min(t, g_memory_read[ch].due);
+    }
     return t;
 }
 
@@ -251,6 +332,7 @@ void WPADGetSensorBarPosition(Cpu& c) { c.r[3] = 0; }  // below the TV
 void WPADSetConnectCallback(Cpu& c) {  // (chan, cb) -> the previous one
     const uint32_t ch = c.r[3] & 3, was = g_connect_cb[ch];
     g_connect_cb[ch] = c.r[4];
+    if (ch == kBoard && board_log()) rt::log("board: WPADSetConnectCallback(3, %08X) from %08X", c.r[4], c.lr);
     c.r[3] = was;
     // A remote that is already on connects: the first always is, the second while its player's controller is there.
     if (g_connect_cb[ch] && present(ch)) connect(ch);
@@ -258,6 +340,7 @@ void WPADSetConnectCallback(Cpu& c) {  // (chan, cb) -> the previous one
 void WPADSetExtensionCallback(Cpu& c) {
     const uint32_t ch = c.r[3] & 3, was = g_extension_cb[ch];
     g_extension_cb[ch] = c.r[4];
+    if (ch == kBoard && board_log()) rt::log("board: WPADSetExtensionCallback(3, %08X) from %08X", c.r[4], c.lr);
     c.r[3] = was;
 }
 void WPADSetSamplingCallback(Cpu& c) {
@@ -271,6 +354,7 @@ void WPADProbe(Cpu& c) {  // (chan, u32* type) -> error
     c.r[3] = on ? kErrNone : kErrNoController;
 }
 void WPADDisconnect(Cpu& c) {  // (the player's controller stays: so does the remote)
+    if (c.r[3] == kBoard && board_log()) rt::log("board: WPADDisconnect(3) from %08X", c.lr);
     // A disconnected remote's motor stops (the game does this before leaving for the Wii Menu):
     // a rumble on at that moment kept the player's controller buzzing.
     if (here(c.r[3]) && c.r[3] < 2) (c.r[3] == 0 ? g_rumble : g_rumble2).store(false, std::memory_order_relaxed);
@@ -278,6 +362,7 @@ void WPADDisconnect(Cpu& c) {  // (the player's controller stays: so does the re
 }
 void WPADGetDataFormat(Cpu& c) { c.r[3] = g_format[c.r[3] & 3]; }
 void WPADSetDataFormat(Cpu& c) {
+    if ((c.r[3] & 3) == kBoard && board_log()) rt::log("board: WPADSetDataFormat(3, %u) from %08X", c.r[4], c.lr);
     g_format[c.r[3] & 3] = c.r[4];
     c.r[3] = here(c.r[3]) ? kErrNone : kErrNoController;
 }
@@ -341,6 +426,18 @@ void write_dots(uint32_t at, uint32_t ch) {
 // ---- reading: a WPADStatus is buttons (+0), acceleration x, y, z (+2), four
 // pointer objects of 8 bytes (+8), the device type (+0x28) and an error (+0x29).
 void balance_board_report(uint32_t s);  // (the board's own report, below)
+void board_trace(Cpu& c, uint32_t s) {
+    static uint32_t reads = 0, last_kind = 0xFFFFFFFFu, last_cal = 0xFFFFFFFFu;
+    const uint32_t obj = rt::peek32(c.r[13] - 15344u), cal = rt::peek32(c.r[13] - 12808u);
+    const bool ok = (obj >= 0x80000000u && obj < 0x81800000u - 1024) || (obj >= 0x90000000u && obj < 0x94000000u - 1024);
+    const uint32_t kind = ok ? rt::peek32(obj + 952) : 0;
+    if (kind != last_kind || cal != last_cal || ++reads % 200 == 0)
+        rt::log("board: read from %08X: sensors %u %u %u %u, temp %u; game: on %u kind %u fmt %u zeroed %u zeroing %u (%u); WBC cal %u total %d",
+                c.lr, rt::peek16(s + 0x2A), rt::peek16(s + 0x2C), rt::peek16(s + 0x2E), rt::peek16(s + 0x30), *rt::guest_ptr(s + 0x32),
+                ok ? *rt::guest_ptr(obj + 939) : 0, kind, ok ? *rt::guest_ptr(obj + 969) : 0, ok ? *rt::guest_ptr(obj + 971) : 0,
+                ok ? *rt::guest_ptr(obj + 972) : 0, ok ? rt::peek32(obj + 976) : 0, cal, static_cast<int32_t>(rt::peek32(c.r[13] - 12784u)));
+    last_kind = kind, last_cal = cal;
+}
 
 // With a Nunchuk and a Nunchuk format, WPADFSStatus goes on: its acceleration x, y, z (+0x2A) and
 // its stick x, y (+0x30).
@@ -351,6 +448,7 @@ void WPADRead(Cpu& c) {
     std::memset(rt::guest_ptr(s), 0, bl ? 0x34 : fs ? 0x32 : 0x2A);
     if (bl) {
         balance_board_report(s);
+        if (board_log()) board_trace(c, s);
         return;
     }
     if (here(ch)) {
@@ -460,8 +558,11 @@ void WPADControlDpd(Cpu& c) {  // (chan, cmd, cb)
 
 // ---- the Balance Board: four pressure sensors (top right, bottom right, top left, bottom left, as
 // its reports and calibration order them), calibrated at 0, 17 and 34 kg. The player stands at 60 kg,
-// even on all four, and leans with the cross pad: left or right moves 70% of the weight to that
-// side (a dodge), down presses down to 85 kg for a moment, as pushing into the board does (a duck).
+// even on all four, and moves as the game's Balance Board tutorial shows, with the cross pad (the
+// D-pad, the left stick or the arrow keys, as the player has bound them):
+//   left, right  dodge: the weight shifts onto that foot (85% of it), held while the push is
+//   down         duck: a squat, the weight dipping as the player drops (80 ms at 60%) and then
+//                pressing into the board while the push is held (135%), easing as they rise
 // The board starts empty, as the game's calibration wants it ("step off the board and select OK"),
 // and the player steps on with the first push of the cross pad: a board that always weighed 60 kg
 // zeroed itself at 60 and then found no one on it ("could not recognise the weight").
@@ -472,15 +573,38 @@ uint16_t board_raw(double kg) {  // a sensor's reading for that much weight on i
     const double per = double(kCal[1] - kCal[0]) / 17.0;
     return static_cast<uint16_t>(std::clamp(std::lround(kCal[0] + kg * per), 0l, 65535l));
 }
+constexpr double kBoardWeight = 60.0;  // the player's weight, kg
+constexpr double kLean = 0.85;         // a dodge: the share of the weight on the foot leaned onto
+// A duck's squat: the share of the player's weight on the board now, with down held or not. Pressed:
+// the drop (less weight while the body falls), then the push into the board while it's held;
+// let go: a moment lighter as the player stands up again.
+constexpr uint64_t kSquatDrop = kTimerHz * 80 / 1000, kSquatRise = kTimerHz * 120 / 1000;
+bool g_squat_held = false;
+uint64_t g_squat_at = 0;  // when down was pressed, or let go
+double squat_share(bool down, uint64_t now) {
+    if (down != g_squat_held) g_squat_held = down, g_squat_at = now;
+    const uint64_t since = now - g_squat_at;
+    if (down) return since < kSquatDrop ? 0.6 : 1.35;
+    return g_squat_at && since < kSquatRise ? 0.85 : 1.0;
+}
 bool g_on_board = false;  // the player stands on the board (set by the cross pad; the connect clears it)
+bool g_board_cross = false;  // the cross pad was held at the last report (a push steps on as it starts)
+void step_off_board() {
+    if (g_on_board && board_log()) rt::log("board: the player steps off for the zero");
+    g_on_board = false;
+}
 void balance_board_report(uint32_t s) {
     const uint32_t held = g_controls.load(std::memory_order_relaxed);
     constexpr uint32_t kCross = (1u << kCtlUp) | (1u << kCtlDown) | (1u << kCtlLeft) | (1u << kCtlRight);
-    if (held & kCross) g_on_board = true;
-    const double total = !g_on_board ? 0.0 : (held & (1u << kCtlDown)) ? 85.0 : 60.0;
+    // A push of the cross pad as it starts steps on: one already held when the player was stepped off
+    // (for a zero) doesn't put them straight back on.
+    const bool cross = (held & kCross) != 0;
+    if (cross && !g_board_cross) g_on_board = true;
+    g_board_cross = cross;
+    const double total = !g_on_board ? 0.0 : kBoardWeight * squat_share(held & (1u << kCtlDown), time_base());
     double left = 0.5;
-    if (held & (1u << kCtlLeft)) left = 0.7;
-    else if (held & (1u << kCtlRight)) left = 0.3;
+    if (held & (1u << kCtlLeft)) left = kLean;
+    else if (held & (1u << kCtlRight)) left = 1 - kLean;
     const double side[2] = {total * (1 - left) / 2, total * left / 2};  // each sensor on the right, on the left
     rt::poke16(s, 0);
     rt::poke16(s + 6, static_cast<uint16_t>(kOneG));
@@ -518,54 +642,58 @@ void board_registers(uint8_t (&r)[256]) {
     r[0xFE] = 0x04, r[0xFF] = 0x02;
 }
 
+// A read of the board's memory starts (chan, guest buffer, address, size, callback): refused while
+// another is in flight (WPAD_ERR_BUSY), and answered a report after each 16 bytes it asks for, with
+// one more for the request (answer_reads).
+uint32_t start_read(uint32_t ch, uint32_t buf, uint32_t at, uint32_t size, uint32_t cb) {
+    if (!board(ch)) return kErrNoController;
+    const uint32_t to = buf >= 0xC0000000u ? buf - 0x40000000u : buf;  // (the uncached mirrors: the same memory)
+    const uint64_t end = uint64_t{to} + size;
+    const bool in_memory = (to >= 0x80000000u && end <= 0x81800000u) || (to >= 0x90000000u && end <= 0x94000000u);
+    if (size == 0 || at > 0xFF || at + size > 0x100 || !in_memory) return kErrInvalid;
+    MemoryRead& r = g_memory_read[ch];
+    if (r.busy) return kErrBusy;
+    uint8_t regs[256];
+    board_registers(regs);
+    r.busy = true;
+    r.to = to, r.size = size, r.cb = cb;
+    std::memcpy(r.data, regs + at, size);
+    r.due = time_base() + kSampleTicks * ((size + 15) / 16 + 1);
+    return kErrNone;
+}
 // What the SDK fingerprints name WPADReadExtReg is, by how its one caller (WBC's calibration) uses
 // it, the board's calibration read: (chan, buf, address, size, cb), 16 bytes at 0x24, 8 at 0x34,
 // the CRC at 0x3C and 16 at 0x60. Other channels have nothing kept to read.
 void WPADReadExtReg(Cpu& c) {
-    const uint32_t ch = c.r[3], buf = c.r[4], at = c.r[5] & 0xFFFF, size = c.r[6] & 0xFFFF;
-    if (!board(ch)) {
-        c.r[3] = kErrNoController;
-        return;
-    }
-    uint32_t to = buf >= 0xC0000000u ? buf - 0x40000000u : buf;  // (the uncached mirrors: the same memory)
-    const uint64_t end = uint64_t{to} + size;
-    const bool in_memory = (to >= 0x80000000u && end <= 0x81800000u) || (to >= 0x90000000u && end <= 0x94000000u);
-    if (at > 0xFF || at + size > 0x100 || !in_memory) {
-        c.r[3] = kErrInvalid;
-        return;
-    }
-    uint8_t r[256];
-    board_registers(r);
-    std::memcpy(rt::guest_ptr(to), r + at, size);
-    later(c.r[7], ch, kErrNone);
-    c.r[3] = kErrNone;
+    const uint32_t ch = c.r[3], at = c.r[5] & 0xFFFF, size = c.r[6] & 0xFFFF;
+    c.r[3] = start_read(ch, c.r[4], at, size, c.r[7]);
+    if (board_log()) rt::log("board: calibration read %02X, %u bytes, from %08X: %d", at, size, c.lr, static_cast<int32_t>(c.r[3]));
 }
 // ... and WPADWriteExtReg there is the board's one-byte register read, (chan, u8* buf, address, cb):
-// WBC reads 0x21 and 0x20 with it, for the CRC (refused, the board's calibration never finished).
+// WBC reads 0x21 and 0x20 with it, for the CRC.
 void WPADWriteExtReg(Cpu& c) {
-    const uint32_t ch = c.r[3], buf = c.r[4], at = c.r[5] & 0xFF;
-    uint32_t to = buf >= 0xC0000000u ? buf - 0x40000000u : buf;
-    if (!board(ch)) {
-        c.r[3] = kErrNoController;
-        return;
-    }
-    if (!((to >= 0x80000000u && to < 0x81800000u) || (to >= 0x90000000u && to < 0x94000000u))) {
-        c.r[3] = kErrInvalid;
-        return;
-    }
-    uint8_t r[256];
-    board_registers(r);
-    rt::poke8(to, r[at]);
-    later(c.r[6], ch, kErrNone);
-    c.r[3] = kErrNone;
+    const uint32_t ch = c.r[3], at = c.r[5] & 0xFF;
+    c.r[3] = start_read(ch, c.r[4], at, 1, c.r[6]);
+    if (board_log()) rt::log("board: register read %02X from %08X: %d", at, c.lr, static_cast<int32_t>(c.r[3]));
 }
-// WPADControlBLC(chan, command, cb): the board's power and its temperature update; done at once.
+// WPADControlBLC(chan, command, cb): the board's sensors on (0xAA) or off (0x55), or 0, which this game
+// sends as it zeroes the board (its "Starting up... please do not step on the Wii Balance Board yet",
+// and KPAD's own zero when the board connects). Done at once; a command WPAD doesn't know is refused
+// (WPAD_ERR_BUSY), and the callback hears the error too, as WPAD's does.
 void WPADControlBLC(Cpu& c) {
-    if (!board(c.r[3])) {
-        c.r[3] = kErrNoController;
+    const uint32_t ch = c.r[3], cmd = c.r[4] & 0xFF;
+    if (board_log()) rt::log("board: WPADControlBLC(%u, %02X, %08X) from %08X", ch, cmd, c.r[5], c.lr);
+    if (!board(ch) || (cmd != 0 && cmd != 0x55 && cmd != 0xAA)) {
+        const uint32_t error = board(ch) ? kErrBusy : kErrNoController;
+        later(c.r[5], ch, error);
+        c.r[3] = error;
         return;
     }
-    later(c.r[5], c.r[3], kErrNone);
+    // The zero is made with nobody on the board: the player standing on it (by the cross pad) steps
+    // off, and steps on again with the next lean. A zero made under the player's weight left the game
+    // reading nobody on a board with someone on it, and its set-up waiting forever.
+    if (cmd == 0) step_off_board();
+    later(c.r[5], ch, kErrNone);
     c.r[3] = kErrNone;
 }
 
