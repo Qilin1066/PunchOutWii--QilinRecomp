@@ -25,6 +25,15 @@ bool enabled = true, called_enabled = true;  // the interrupts, and as the last 
 bool interrupts_enabled() { return enabled; }
 void set_interrupts_enabled(bool on) { enabled = on; }
 void guest_callback(rt::Cpu&, uint32_t fn, uint32_t a0, uint32_t) { called.emplace_back(fn, static_cast<int32_t>(a0)); called_enabled = enabled; }
+// Without the OS and thread model: reads on the caller's thread, as in a deterministic replay
+// (the drive's thread is gpu_test's, with the whole runtime).
+bool replay() { return true; }
+void add_timer_source(std::function<void()>, std::function<uint64_t()>, bool) {}
+void wake_idle() {}
+void wait_on(rt::Cpu&, uint32_t) {}
+void wake_all(rt::Cpu&, uint32_t) {}
+bool guest_threads_running() { return false; }
+bool set_this_thread_priority(Priority) { return true; }
 }
 int main(int argc, char** argv) {
     if (argc != 2) return 2;

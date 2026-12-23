@@ -428,6 +428,13 @@ int32_t deliver(Cpu& c, const Read& r) {
     return static_cast<int32_t>(r.length);
 }
 
+// A read made and delivered on the caller's thread, start to end (the tests' way in).
+[[maybe_unused]] int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32_t offset) {
+    const std::shared_ptr<Read> r = plan_read(c, start, addr, length, offset);
+    perform(*r);
+    return deliver(c, *r);
+}
+
 constexpr uint32_t kCanceled = 10;  // DVD_STATE_CANCELED
 
 struct PendingRead {
