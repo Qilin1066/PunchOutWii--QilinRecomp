@@ -25,6 +25,7 @@
 #include "kit.hpp"
 #include "kit_text.hpp"
 #include "platform.hpp"
+#include "tidy.hpp"
 #include "process.hpp"
 
 #if defined(_WIN32)
@@ -210,6 +211,11 @@ std::expected<DolphinTool, std::string> fetch_dolphin_tool(const std::atomic<boo
     std::error_code ec;
     fs::create_directories(long_path(folder.parent_path()), ec);
     if (ec) return std::unexpected("can't make " + show(folder.parent_path()) + ": " + ec.message());
+#if defined(_WIN32)
+    // Stages an earlier launcher left (closed during the download): gone once nothing has written to
+    // them for six hours. (macOS: one may hold Dolphin's disk image, still attached: left alone.)
+    (void)sweep_stale(folder.parent_path(), show(folder.filename()) + ".part-", std::chrono::hours(6), false);
+#endif
     const fs::path stage = private_stage(folder);
     remove_quietly(stage);
     fs::create_directories(long_path(stage), ec);

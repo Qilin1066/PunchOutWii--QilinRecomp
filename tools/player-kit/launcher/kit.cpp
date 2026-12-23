@@ -13,8 +13,10 @@
 #include <mutex>
 #include <set>
 #if defined(_WIN32)
+#include <io.h>
 #include <process.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 #include <system_error>
@@ -486,7 +488,18 @@ std::expected<void, std::string> write_file(const fs::path& path, std::string_vi
         if (file || errno != EEXIST) break;
     }
     if (!file) return std::unexpected("can't open a temporary file for " + show(path));
-    const bool written = text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    bool written = text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    // On the disk before it takes the old one's name: a power cut or a crash just after the rename
+    // otherwise left an empty file (a delayed allocation) in place of the remembered disc or the
+    // settings, where the old one had been.
+    written = written && std::fflush(file) == 0;
+#if defined(_WIN32)
+    written = written && _commit(_fileno(file)) == 0;
+#elif defined(__APPLE__) && defined(F_FULLFSYNC)
+    written = written && (fcntl(fileno(file), F_FULLFSYNC) == 0 || fsync(fileno(file)) == 0);
+#else
+    written = written && fsync(fileno(file)) == 0;
+#endif
     if (std::fclose(file) != 0 || !written) {
         std::error_code ec;
         fs::remove(temporary, ec);
@@ -501,6 +514,14 @@ std::expected<void, std::string> write_file(const fs::path& path, std::string_vi
         fs::remove(temporary, ec);
         return std::unexpected("can't write " + show(path) + ": " + moved.error());
     }
+#if !defined(_WIN32)
+    // The new name is an entry in its folder: on the disk once the folder is.
+    const fs::path folder = path.has_parent_path() ? path.parent_path() : fs::path(".");
+    if (const int fd = open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); fd >= 0) {
+        (void)fsync(fd);
+        close(fd);
+    }
+#endif
     return {};
 }
 

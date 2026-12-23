@@ -223,6 +223,37 @@ int main(int argc, char** argv) {
         fs::remove_all(kept, ec);
         fs::remove_all(other, ec);
     }
+    {
+        // Scratch a killed launcher left: shader preparation's, and write_file's temporaries, go
+        // once nothing has written to them for an hour; fresh ones (another launcher's) stay.
+        const auto age = [&](const fs::path& p) {
+            std::error_code e;
+            fs::last_write_time(p, fs::file_time_type::clock::now() - std::chrono::hours(2), e);
+        };
+        const fs::path old_prep = kit.work / "shader-prep-111-0", new_prep = kit.work / "shader-prep-222-0";
+        fs::create_directories(old_prep / "disk");
+        fs::create_directories(new_prep / "disk");
+        { std::ofstream(old_prep / "prepare.log") << "old"; }
+        { std::ofstream(new_prep / "prepare.log") << "new"; }
+        age(old_prep / "prepare.log"), age(old_prep / "disk"), age(old_prep);
+        const fs::path old_tmp = kit.user / "launcher-disc.txt.tmp.4242.7", new_tmp = kit.user / "launcher-disc.txt.tmp.4243.0",
+                       other = kit.user / "notes.tmp.txt";
+        fs::create_directories(kit.user);
+        { std::ofstream(old_tmp) << "x"; }
+        { std::ofstream(new_tmp) << "x"; }
+        { std::ofstream(other) << "x"; }
+        age(old_tmp), age(other);
+        (void)tidy_folder(kit);
+        check(!fs::exists(old_prep) && fs::exists(new_prep) && !fs::exists(old_tmp) && fs::exists(new_tmp) && fs::exists(other),
+              "stale scratch wasn't swept, or fresh scratch or another file was");
+        const fs::path busy = kit.work / "shader-prep-333-0";
+        fs::create_directories(busy);
+        { std::ofstream(busy / "prepare.log") << "still writing"; }
+        age(busy);
+        check(!remove_stale_folder(busy, std::chrono::hours(1)) && fs::exists(busy / "prepare.log"),
+              "a scratch folder with a file written lately was removed");
+        fs::remove_all(new_prep, ec), fs::remove_all(busy, ec), fs::remove(new_tmp, ec), fs::remove(other, ec);
+    }
 #if defined(_WIN32)
     // A launcher started by a \\?\ path works with plain paths (RidgeRacer7 #13).
     check(plain_path(L"\\\\?\\C:\\Games\\kit") == fs::path(L"C:\\Games\\kit"), "plain_path kept a drive path's prefix");
