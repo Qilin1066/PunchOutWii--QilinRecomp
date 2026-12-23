@@ -166,6 +166,10 @@ public:
     // Called with every SDL event (an SDL_Event*) before the display's own
     // handling; true: taken, the display ignores it.
     void set_event_hook(std::function<bool(const void* sdl_event)> hook);
+    // Called while the window is being moved or resized where the system holds the message pump
+    // meanwhile (Windows: poll doesn't return until the mouse is let go), about every 10 ms, to
+    // keep drawing and presenting then. Never re-entered.
+    void set_live_resize(std::function<void()> step);
     // Called inside each present's drawing (dynamic rendering into the window
     // image, after the picture), to draw over it.
     void set_overlay(std::function<void(VkCommandBuffer)> overlay);

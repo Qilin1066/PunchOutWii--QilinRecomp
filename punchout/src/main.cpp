@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 #include <deque>
 #include <optional>
 #include <cstring>
@@ -727,6 +728,7 @@ int main(int argc, char** argv) {
     punchout::init_hardware();
     if (bench_dff) {  // then out at once: the GPU thread is waiting, and exit's destructors would wait for it
         const int code = punchout::bench_recording(bench_dff, bench_times);
+        qilin::rt::flush_log();
         std::fflush(nullptr);
         std::_Exit(code);
     }
@@ -776,6 +778,7 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> px = display.read_back();
         if (!rt::write_ppm(qilin::native_path(render_out), px, 1280, 720, shown_w, shown_h))
             rt::fatal(nullptr, "--render-dff: %s can't be written", render_out);
+        qilin::rt::flush_log();
         std::fflush(nullptr);
         std::_Exit(0);
     }
@@ -807,6 +810,10 @@ int main(int argc, char** argv) {
     if (!disc.problem.empty()) rt::fatal(nullptr, "%s", disc.problem.c_str());
     if (!disc.note.empty()) rt::log("%s", disc.note.c_str());
     punchout::load_game(disc.folder);  // (which build main.dol is: its natives at its places, from here on)
+    // The save folder's tidy-up and the Miis' copy into it (nand.cpp's NANDInit waits for it): on a
+    // thread of its own while the window, the GPU and the disc are made ready, after the restore and
+    // once main.dol's build (the save's home) is known.
+    if (!bench_dff && !render_dff && !check_speaker) punchout::prepare_saves();
     rt::provide(punchout::os_replacements());
     rt::provide(punchout::dvd_replacements());
     rt::provide(punchout::vi_replacements());
@@ -815,7 +822,11 @@ int main(int argc, char** argv) {
     rt::provide(punchout::wpad_replacements());
     rt::provide(punchout::nand_replacements());
     rt::provide(punchout::mtxtag::replacements());  // the tagged matrix loader: pictures between frames (interp.hpp)
-    if (check_speaker) std::_Exit(check_speaker_decoder());
+    if (check_speaker) {
+        const int speaker_code = check_speaker_decoder();
+        qilin::rt::flush_log();
+        std::_Exit(speaker_code);
+    }
 
     const std::filesystem::path data = qilin::host::user_folder();
     std::vector<std::string> settings_problems;
@@ -1208,8 +1219,58 @@ int main(int argc, char** argv) {
             }
         }
     };
+    // While the window is moved or resized (Display::set_live_resize: Windows holds poll meanwhile),
+    // the frames the game sends are drawn in order and what VI shows is presented, as a pass would:
+    // the game, its pictures and its sound went on standing still for as long as the window was held.
+    if (display && renderer)
+        display->set_live_resize([&] {
+            g_main_passes.fetch_add(1, std::memory_order_relaxed);
+            for (int live_k = 0; live_k < 2; ++live_k) {
+                std::unique_ptr<punchout::gx::Frame> live = waiting_frame ? std::move(waiting_frame) : punchout::gx::next_frame(0);
+                if (!live) break;
+                for (const auto& live_copy : live->copies)
+                    if (live_copy.to_xfb)
+                        xfb_widening[live_copy.dest & 0x1FFFFFFFu] = live->widening, xfb_serial[live_copy.dest & 0x1FFFFFFFu] = live->serial;
+                const uint64_t live_serial = live->serial;
+                if (was_between) {
+                    renderer->render_held(std::move(live));
+                    arrived_ns = clock_ns();
+                } else {
+                    renderer->render(*live);
+                    renderer->finished(std::move(live));
+                }
+                punchout::latency::frame_drawn(live_serial);
+            }
+            uint32_t live_xfb = 0, live_w = 0, live_h = 0;
+            if (punchout::take_xfb(&sequence, 0, live_xfb, live_w, live_h)) vi_xfb = live_xfb, vi_h = live_h;
+            if (const qilin::host::Image* live_image = vi_xfb ? renderer->xfb(vi_xfb) : nullptr) {
+                renderer->set_shown(live_image);
+                if (display->present_image(live_image->image, live_image->view, live_image->width, live_image->height, aspect_for(vi_xfb),
+                                           vi_h ? vi_h : live_image->height / renderer_scale))
+                    shown_image = live_image;
+            }
+        });
+    // PUNCHOUT_MAIN_HOLD="<ms>@<seconds of game time>,...": the main thread stands still that long
+    // there (once each), to measure how far a hold of the window's thread reaches into the game
+    // (with PUNCHOUT_STALL_LOG: how long the retraces stop).
+    std::vector<std::pair<double, unsigned>> main_holds;
+    if (const char* holds = std::getenv("PUNCHOUT_MAIN_HOLD"))
+        for (const char* at = holds; *at;) {
+            char* end = nullptr;
+            const unsigned long hold_ms = std::strtoul(at, &end, 10);
+            if (end == at || *end != '@') break;
+            const double hold_at = std::strtod(end + 1, &end);
+            if (hold_ms > 0 && hold_ms <= 5000 && std::isfinite(hold_at)) main_holds.emplace_back(hold_at, unsigned(hold_ms));
+            at = *end == ',' ? end + 1 : end;
+            if (*end != ',') break;
+        }
     for (;;) {
         g_main_passes.fetch_add(1, std::memory_order_relaxed);
+        if (!main_holds.empty() && punchout::frame_count() / 60.0 >= main_holds.front().first) {
+            rt::log("PUNCHOUT_MAIN_HOLD: the main thread holds for %u ms", main_holds.front().second);
+            std::this_thread::sleep_for(std::chrono::milliseconds(main_holds.front().second));
+            main_holds.erase(main_holds.begin());
+        }
         const unsigned player_mode = scripted_player2 ? 1 : settings.second_player;
         if (display) {
             if (player_mode == 2) display->set_player_controllers(settings.controller2, "");
@@ -1252,6 +1313,7 @@ int main(int argc, char** argv) {
             finish_dumps();
             if (menu) menu->finish_pending_capture();
             punchout::before_exit();
+            qilin::rt::flush_log();
             std::fflush(nullptr);
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
         }
@@ -1353,6 +1415,7 @@ int main(int argc, char** argv) {
                 finish_dumps();
                 if (menu) menu->finish_pending_capture();
                 punchout::before_exit();
+                qilin::rt::flush_log();
                 std::fflush(nullptr);
                 std::_Exit(0);
             }
@@ -1512,6 +1575,7 @@ int main(int argc, char** argv) {
             finish_dumps();
             if (menu) menu->finish_pending_capture();
             punchout::before_exit();
+            qilin::rt::flush_log();
             std::fflush(nullptr);
             std::_Exit(0);
         }
@@ -1713,6 +1777,7 @@ std::string disc_in_documents() {
             return {};
         }
         if (!qilin::host::ios::ask(title.c_str(), text.c_str(), "Check again", "Quit")) {
+            qilin::rt::flush_log();
             std::fflush(nullptr);
             std::_Exit(0);
         }

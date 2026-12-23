@@ -450,6 +450,11 @@ struct Display::Impl {
         pic_x = x; pic_y = y; pic_w = w; pic_h = h;
     }
     std::function<bool(const void*)> hook;
+    // set_live_resize's step, and whether it is running (never re-entered: it presents, and a
+    // present may pump the window's messages).
+    std::function<void()> live_step;
+    bool in_live_step = false;
+    SDL_EventFilter live_watch = nullptr;  // set_live_resize's event watch, once added
     std::function<void(VkCommandBuffer)> overlay;
 
     // The picture's drawing.
@@ -1104,6 +1109,7 @@ Display::~Display() {
     d.gpu.destroy();
     while (!d.pads.empty()) d.close_pad(d.pads.back().id);
     if (d.window) {
+        if (d.live_watch) SDL_RemoveEventWatch(d.live_watch, &d);
         SDL_DestroyWindow(d.window);
         // Only what this display started: SDL_Quit would also end the sound
         // output's audio subsystem, which it owns and quits itself.
@@ -1900,6 +1906,28 @@ void* Display::sdl_window() const { return impl_->window; }
 VkFormat Display::swap_format() const { return impl_->window ? impl_->swap_format : VK_FORMAT_UNDEFINED; }
 uint32_t Display::swap_image_count() const { return static_cast<uint32_t>(impl_->swap_images.size()); }
 void Display::set_event_hook(std::function<bool(const void*)> hook) { impl_->hook = std::move(hook); }
+// Windows runs a window's move and resize in a loop of its own, inside the message pump: poll's
+// SDL_PollEvent didn't return until the mouse was let go, so nothing took the game's frames, the
+// GPU thread waited for the main thread and the game for the GPU thread, and the game, its
+// pictures and its sound stood still for as long as the window was held. SDL ticks that loop
+// (every 10 ms or so) with an expose event marked as a live resize, which an event watch sees as it
+// is sent: set_live_resize's step runs then.
+void Display::set_live_resize(std::function<void()> step) {
+    Impl& d = *impl_;
+    d.live_step = std::move(step);
+    if (d.live_watch || !d.window) return;
+    const SDL_EventFilter watch = [](void* user, SDL_Event* e) -> bool {
+        Impl& w = *static_cast<Impl*>(user);
+        if (e->type != SDL_EVENT_WINDOW_EXPOSED || e->window.data1 != 1 || !w.window || e->window.windowID != SDL_GetWindowID(w.window))
+            return true;
+        if (!w.live_step || w.in_live_step) return true;
+        w.in_live_step = true;
+        w.live_step();
+        w.in_live_step = false;
+        return true;
+    };
+    if (SDL_AddEventWatch(watch, &d)) d.live_watch = watch;
+}
 void Display::set_overlay(std::function<void(VkCommandBuffer)> overlay) { impl_->overlay = std::move(overlay); }
 
 }  // namespace qilin::host

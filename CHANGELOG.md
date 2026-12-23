@@ -11,6 +11,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Loading: the disc is read by three threads at once (`PUNCHOUT_DVD_WORKERS`, 1 for one), its answers still given in the order the game asked: in a scene's load most of a read's wait was spent behind the reads asked before it. The disc's files stay open while reads follow one another, instead of being opened again for each. The five-second report's disc line splits each read's wait into its parts.
+- First start: the save folder and the starter Miis are made ready while the window opens, not inside the game's first save call, which held the game for over a tenth of a second before the health and safety screen.
+- Window: the game, its pictures and its sound go on while the window is moved or resized on Windows; before, they stood still until the mouse was let go.
+- Log: lines are written by threads of their own, so a slow console window, or one where text is being selected (which holds every write), no longer holds the drawing and the game; a fatal error or a crash still writes everything said before it.
+- Picture: range fog (the fog thicker towards the screen's sides) takes the game's factor table as the console does (entry by entry outwards from the centre column, 256 for 1, the eye's depth multiplied by it): it was read the wrong way round, a quarter of its size, through a guessed formula. Indirect texture matrices whose 6-bit scale field is 32 or more keep its top bit (it was dropped, so their offsets came out 2^32 times too small).
+
 - Saving: the first write over a save kept where it is (the Mii database) keeps the copy of the one before and writes on the save thread, and the Mii database's sharing with the other games after a write is done there too; the game's threads no longer stand still while the disk takes them.
 - First start: the pipelines remembered from earlier runs are compiled by two workers, the rest of them left for what is on screen, so the first seconds of a first start (or after a driver update) no longer hitch while they compile.
 - Diagnostics: the five-second report says how the disc's reads and the saves' disk work went; frame dumps (`PUNCHOUT_DUMP`) are written by a thread of their own, so they no longer stall the game being measured.
