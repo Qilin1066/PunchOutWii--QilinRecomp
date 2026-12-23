@@ -15,7 +15,11 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/TouchLayout.java'),
                     str(root/'tools/tests/android/TouchLayoutTest.java'),
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/Troubleshooting.java'),
-                    str(root/'tools/tests/android/TroubleshootingTest.java')],check=True)
+                    str(root/'tools/tests/android/TroubleshootingTest.java'),
+                    str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/SaveArchive.java'),
+                    str(root/'tools/tests/android/SaveArchiveTest.java')],check=True)
     subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.TouchLayoutTest'],check=True)
     # The launcher's failure messages and free-space check (Troubleshooting.java).
     subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.TroubleshootingTest'],check=True)
+    # The saves zip: exported, imported over other saves, and foreign or unsafe zips refused (SaveArchive.java).
+    subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.SaveArchiveTest'],check=True)

@@ -99,6 +99,9 @@ a newer release is installed over the app, and uninstalling deletes them.
 Export saves on the start screen writes them (the game's saves, its Miis,
 the copies kept from before each save, and the settings) into one zip you
 keep wherever you choose, before uninstalling or to keep a copy.
+Import saves puts such a zip back (after reinstalling, or on another phone):
+the saves it holds replace those here, and the game uses them when it next
+starts.
 
 Source: https://github.com/Qilin1066/PunchOutWii--QilinRecomp
 The release's matching source archive/tag includes the runtime and build

@@ -26,28 +26,41 @@ import java.util.List;
 // phone's storage (the folder the player extracted with Dolphin on their PC),
 // Play, the touch controls' switch, help, and the last run's log.
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2, EXPORT_SAVES = 3;
-    private Button play, choose, log, saves;
-    private boolean copying;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, EXPORT_SAVES = 3, IMPORT_SAVES = 4;
+    private Button play, choose, log, saves, restore;
+    // A copy, build or export under way, and what it says: the app's, not one screen's (main thread).
+    // The work outlives the screen that started it (Back during a copy, then the app opened again
+    // from its icon or the notification): kept per screen, a new one offered Play, a second copy or a
+    // build over the files still being copied, and the old screen's progress and errors went nowhere.
+    private static boolean copying;
+    private static String working = "";
+    private static LauncherActivity shown;  // the launcher on screen, if any
     // A copy or build starting (main thread): a foreground service (WorkService, its notification)
     // keeps the app's process going when the player switches app or the screen goes off; before, the
     // work ran on a plain thread Android could end with the app, a copy or build lost part way.
     private void begin(String text) {
         copying = true;
+        working = text;
         WorkService.start(this, text);
         update();
-        status.setText(text);
     }
-    private void progress(String text) {
-        runOnUiThread(() -> {
-            if (copying) WorkService.progress(text);
-            status.setText(text);
+    private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static void progress(String text) {  // (any thread)
+        main.post(() -> {
+            if (!copying) return;
+            working = text;
+            WorkService.progress(text);
+            if (shown != null) shown.status.setText(text);
         });
     }
-    private void end() {  // (main thread)
+    // The work done (main thread): the screen showing now updated, and told of a failure.
+    private static void end(String title, String text) {
         copying = false;
+        working = "";
         WorkService.stop();
-        update();
+        if (shown == null) return;
+        shown.update();
+        if (title != null) shown.message(title, text);
     }
     private TextView status;
     // The copied disc: <the app's external files>/disc, holding sys and files
@@ -131,8 +144,18 @@ public final class LauncherActivity extends Activity {
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, getString(R.string.qilin_game) + "-saves.zip"), EXPORT_SAVES);
         });
+        // And back: a zip Export saves wrote (after a reinstall, or from another phone), over the
+        // saves here. Before, an exported zip could not be used on the phone at all.
+        restore = new Button(this); restore.setText("Import saves"); restore.setAllCaps(false); view.addView(restore);
+        restore.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Import saves")
+            .setMessage("Replace this phone's saves with those in a saves zip exported by this app? Saves the zip doesn't hold are kept.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Choose zip", (dialog, which) -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE), IMPORT_SAVES))
+            .show());
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
+        shown = this;
         update();
         // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
         // Once per launch: not again when the activity is recreated (a rotation, say).
@@ -141,8 +164,13 @@ public final class LauncherActivity extends Activity {
     // The game's reset (or a save restore) ends the game's process after writing this file
     // (punchout/src/restart.cpp): the game is opened again rather than leaving the player here.
     static File restartMarker(Context c) { return new File(c.getFilesDir(), "restart-game"); }
+    @Override protected void onDestroy() {
+        if (shown == this) shown = null;
+        super.onDestroy();
+    }
     @Override protected void onResume() {
         super.onResume();
+        shown = this;
         File restart = restartMarker(this);
         if (restart.isFile() && restart.delete() && !copying && hasVulkan13() && complete(gameFolder(this)) && DeviceBuild.ready(this)) {
             startActivity(new Intent(this, GameActivity.class));
@@ -152,44 +180,25 @@ public final class LauncherActivity extends Activity {
     }
     private void selfTest() {
         begin("Self-test…");
+        final Context app = getApplicationContext();
         new Thread(() -> {
             String result;
             try {
-                DeviceBuild.selfTest(this, this::progress);
+                DeviceBuild.selfTest(app, LauncherActivity::progress);
                 result = "SELFTEST OK\n";
             } catch (Exception e) {
                 result = "SELFTEST FAILED: " + e + "\n";
             }
             try {
-                java.nio.file.Files.write(DeviceBuild.log(this).toPath(), result.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                java.nio.file.Files.write(DeviceBuild.log(app).toPath(), result.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                     java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
             } catch (IOException ignored) {}
-            String shown = result.trim();
-            runOnUiThread(() -> { end(); status.setText(shown); });
+            String outcome = result.trim();
+            main.post(() -> { end(null, null); if (shown != null) shown.status.setText(outcome); });
         }, "self-test").start();
     }
     // The game's data folders: qilin/<game> and the Miis it shares (qilin/miis).
     private File dataFolder() { return new File(getFilesDir(), "qilin"); }
-    // Into the zip: everything under qilin/ but logs, the pipeline cache (rebuilt by itself) and
-    // bug-report captures.
-    private static void zipSaves(File folder, String prefix, java.util.zip.ZipOutputStream out, byte[] buffer) throws IOException {
-        File[] entries = folder.listFiles();
-        if (entries == null) return;
-        java.util.Arrays.sort(entries);
-        for (File entry : entries) {
-            String name = entry.getName();
-            if (entry.isDirectory()) {
-                if (!name.equals("captures")) zipSaves(entry, prefix + name + "/", out, buffer);
-                continue;
-            }
-            if (name.endsWith(".log") || name.startsWith("pipelines.") || !entry.isFile()) continue;
-            out.putNextEntry(new java.util.zip.ZipEntry(prefix + name));
-            try (InputStream in = new FileInputStream(entry)) {
-                for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
-            }
-            out.closeEntry();
-        }
-    }
     private File logFile() {
         String game = getString(R.string.qilin_game);
         File gameLog = new File(getFilesDir(), "qilin/" + game + "/" + game + ".log");
@@ -205,8 +214,8 @@ public final class LauncherActivity extends Activity {
         // A copy of several GB or a build: the screen stays on (a phone asleep stalls them).
         if (copying) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        choose.setEnabled(!copying); log.setEnabled(!copying); saves.setEnabled(!copying);
-        if (copying) { play.setEnabled(false); return; }
+        choose.setEnabled(!copying); log.setEnabled(!copying); saves.setEnabled(!copying); restore.setEnabled(!copying);
+        if (copying) { play.setEnabled(false); status.setText(working); return; }
         boolean supported = hasVulkan13(), imported = complete(gameFolder(this));
         boolean ready = imported && DeviceBuild.ready(this);
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
@@ -217,15 +226,13 @@ public final class LauncherActivity extends Activity {
     }
     private void buildGame() {
         begin("Starting the build…");
+        final Context app = getApplicationContext();
         new Thread(() -> {
             try {
-                DeviceBuild.build(this, this::progress);
-                runOnUiThread(this::end);
+                DeviceBuild.build(app, LauncherActivity::progress);
+                main.post(() -> end(null, null));
             } catch (Exception e) {
-                runOnUiThread(() -> {
-                    end();
-                    message("Could not build the game", Troubleshooting.errorText(e));
-                });
+                main.post(() -> end("Could not build the game", Troubleshooting.errorText(e)));
             }
         }, "device-build").start();
     }
@@ -243,8 +250,31 @@ public final class LauncherActivity extends Activity {
         if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
-    private long copyTree(Uri tree, String id, File into, long copied, long size) throws IOException {
-        return DocumentTree.copy(getContentResolver(), tree, id, into, copied, true, 64L << 20,
+    // Room for the copy, before it starts. Android counts the space its cached data holds (other
+    // apps', freed when asked) as taken: the free space alone refused a copy that fits once that
+    // cache is cleared. What can be allocated is checked, then the system asked to free that much.
+    private static void makeRoom(Context c, File destination, long size) throws IOException {
+        if (destination == null || size < 0) return;
+        long free = destination.getUsableSpace();
+        android.os.storage.StorageManager storage = c.getSystemService(android.os.storage.StorageManager.class);
+        java.util.UUID volume = null;
+        if (storage != null) {
+            try {
+                volume = storage.getUuidForPath(destination);
+                free = Math.max(free, storage.getAllocatableBytes(volume));
+            } catch (IOException e) {
+                android.util.Log.w("QilinImport", "Cannot ask what storage can be freed", e);
+                volume = null;
+            }
+        }
+        String shortfall = Troubleshooting.spaceShortfall(size, free);
+        if (shortfall != null) throw new IOException(shortfall);
+        long needed = size + Troubleshooting.SPARE;
+        if (volume != null && destination.getUsableSpace() < needed) storage.allocateBytes(volume, needed);
+    }
+    private static long copyTree(android.content.ContentResolver resolver, Uri tree, String id, File into, long copied, long size)
+            throws IOException {
+        return DocumentTree.copy(resolver, tree, id, into, copied, true, 64L << 20,
             total -> progress(Troubleshooting.copyProgress(total, size)));
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -252,20 +282,26 @@ public final class LauncherActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (copying) return;
         Uri uri = data.getData();
-        begin(request == IMPORT ? "Copying the game…" : request == EXPORT_SAVES ? "Exporting saves…" : "Exporting log…");
+        begin(request == IMPORT ? "Copying the game…" : request == EXPORT_SAVES ? "Exporting saves…"
+              : request == IMPORT_SAVES ? "Importing saves…" : "Exporting log…");
+        // The work keeps the app's context, not this screen's: it may outlive the screen.
+        final Context app = getApplicationContext();
+        final android.content.ContentResolver resolver = getContentResolver();
+        final File saveFolder = dataFolder(), logSource = logFile();
         new Thread(() -> {
+            String done = null;
             try {
                 if (request == IMPORT) {
                     // Looked at before anything is copied: a wrong folder (files, Download) was copied
                     // whole, gigabytes perhaps, before it was found not to be a disc. With Dolphin's
                     // whole-disc folder, only its DATA partition is copied.
                     String root = DocumentsContract.getTreeDocumentId(uri);
-                    List<DocumentTree.Entry> top = DocumentTree.children(getContentResolver(), uri, root, true);
+                    List<DocumentTree.Entry> top = DocumentTree.children(resolver, uri, root, true);
                     String inner = null;
                     if (!discAt(top)) {
                         for (DocumentTree.Entry entry : top)
                             if (entry.folder && entry.name.equalsIgnoreCase("DATA")
-                                && discAt(DocumentTree.children(getContentResolver(), uri, entry.id, true))) inner = entry.id;
+                                && discAt(DocumentTree.children(resolver, uri, entry.id, true))) inner = entry.id;
                         if (inner == null)
                             throw new IOException("This folder isn't a whole extracted disc: it needs sys and files (or the DATA "
                                 + "folder holding them). Extract the entire disc with Dolphin, then choose that folder.");
@@ -273,44 +309,48 @@ public final class LauncherActivity extends Activity {
                     final String partition = inner;
                     // Room for the whole copy, looked at first: the old copy stays until the new one is
                     // complete, and a phone that filled part way through failed after minutes of copying.
-                    final long size = DocumentTree.size(getContentResolver(), uri, partition == null ? root : partition, true);
-                    File destination = importDestination(this).getParentFile();
-                    String shortfall = Troubleshooting.spaceShortfall(size, destination != null ? destination.getUsableSpace() : -1);
-                    if (shortfall != null) throw new IOException(shortfall);
-                    DeviceBuild.importImage(this, importDestination(this), "disc.importing", temporary -> {
+                    final long size = DocumentTree.size(resolver, uri, partition == null ? root : partition, true);
+                    makeRoom(app, importDestination(app).getParentFile(), size);
+                    DeviceBuild.importImage(app, importDestination(app), "disc.importing", temporary -> {
                         if (partition == null) {
-                            copyTree(uri, root, temporary, 0, size);
+                            copyTree(resolver, uri, root, temporary, 0, size);
                         } else {
                             java.nio.file.Files.createDirectory(temporary.toPath());
-                            copyTree(uri, partition, new File(temporary, "DATA"), 0, size);
+                            copyTree(resolver, uri, partition, new File(temporary, "DATA"), 0, size);
                         }
                         File inside = new File(temporary, "DATA");
                         if (!complete(temporary) && !complete(inside))
                             throw new IOException("This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, "
                                 + "sys/fst.bin and files (or the DATA folder holding them). Extract the entire disc with Dolphin.");
-                        if (DeviceBuild.installed(this))
-                            DeviceBuild.checkDisc(this, complete(inside) ? inside : temporary);
+                        if (DeviceBuild.installed(app))
+                            DeviceBuild.checkDisc(app, complete(inside) ? inside : temporary);
                     });
                 } else if (request == EXPORT_SAVES) {
-                    try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    try (OutputStream out = resolver.openOutputStream(uri)) {
                         if (out == null) throw new IOException("Cannot write the saves' file.");
-                        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(out)) {
-                            zipSaves(dataFolder(), "qilin/", zip, new byte[65536]);
-                        }
+                        SaveArchive.write(saveFolder, out);
+                    }
+                } else if (request == IMPORT_SAVES) {
+                    try (InputStream in = resolver.openInputStream(uri)) {
+                        if (in == null) throw new IOException("Cannot read the saves' file.");
+                        int restored = SaveArchive.restore(in, saveFolder.toPath().getParent());
+                        done = restored + (restored == 1 ? " file" : " files") + " restored. The game uses them the next time it starts.";
                     }
                 } else if (request == EXPORT_LOG) {
-                    try (InputStream in = new FileInputStream(logFile());
-                         OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    try (InputStream in = new FileInputStream(logSource);
+                         OutputStream out = resolver.openOutputStream(uri)) {
                         if (out == null) throw new IOException("Cannot write the log.");
                         byte[] buffer = new byte[65536]; int n;
                         while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
                     }
                 }
-                runOnUiThread(this::end);
+                final String outcome = done;
+                main.post(() -> end(outcome != null ? "Saves imported" : null, outcome));
             } catch (Exception e) {
                 String title = request == IMPORT ? "Could not copy the game's folder"
-                    : request == EXPORT_SAVES ? "Could not export the saves" : "Could not export the log";
-                runOnUiThread(() -> { end(); message(title, Troubleshooting.errorText(e)); });
+                    : request == EXPORT_SAVES ? "Could not export the saves"
+                    : request == IMPORT_SAVES ? "Could not import the saves" : "Could not export the log";
+                main.post(() -> end(title, Troubleshooting.errorText(e)));
             }
         }, "disc-copy").start();
     }
