@@ -28,5 +28,9 @@ std::span<const qilin::rt::Provided> nand_replacements();
 // What to tell the player about the last save that couldn't be written (a full disk, a read-only
 // folder), once: empty if none since the last call (nand.cpp; the window's thread asks each frame).
 std::string take_save_warning();
+// Before the program ends from the window's thread (the window closed, Quit): waits up to 3 s for a
+// save the game's thread is writing to finish, then keeps any other from starting (nand.cpp).
+// False if it gave up waiting.
+bool finish_saves();
 
 }  // namespace punchout

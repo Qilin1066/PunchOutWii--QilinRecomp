@@ -33,6 +33,8 @@
 #include <vector>
 #include <limits>
 #include <mutex>
+#include <chrono>
+#include <thread>
 #include <utility>
 
 #include "boot.hpp"
@@ -63,7 +65,7 @@ namespace fs = std::filesystem;
 namespace {
 
 // NAND_RESULT_* (nand.h).
-constexpr int32_t kOk = 0, kAccess = -1, kExists = -6, kInvalid = -8, kMaxFd = -10, kNoExists = -12;
+constexpr int32_t kOk = 0, kAccess = -1, kExists = -6, kInvalid = -8, kMaxBlocks = -9, kMaxFd = -10, kNoExists = -12;
 
 fs::path g_root;
 std::string g_current;  // (the home, from init_root on)
@@ -93,7 +95,33 @@ void save_failed(const fs::path& file, const std::string& why) {
 // What the last failed write's errno says (a full disk, a folder made read-only).
 std::string errno_text(int error) { return error ? std::strerror(error) : "the system gave no reason"; }
 
-std::string guest_string(uint32_t a) { return reinterpret_cast<const char*>(rt::guest_ptr(a)); }
+// The longest path the console's file system takes: 64 bytes with its terminating zero (ISFS's
+// FS_MAX_PATH; the SDK's NAND answers INVALID for a longer one). Accepted here, it reached the host
+// and made a save a console couldn't hold.
+constexpr size_t kPathMax = 63;
+// A guest buffer of n bytes, through the cached or uncached view of MEM1 or MEM2; null if it lies
+// anywhere else (a bad pointer read or wrote host memory, or faulted, rather than being refused).
+uint8_t* guest_buffer(uint32_t a, uint32_t n) {
+    if (a >= 0xC0000000u) a -= 0x40000000u;  // (the uncached mirrors: the same memory)
+    const uint64_t end = uint64_t{a} + n;
+    if ((a >= 0x80000000u && end <= 0x81800000u) || (a >= 0x90000000u && end <= 0x94000000u)) return rt::guest_ptr(a);
+    return nullptr;
+}
+// What a path that can't be read is taken as: one odd_path refuses, so each caller answers INVALID.
+const std::string kBadPath = "\\";
+// A guest path string, read at most as far as the console's limit allows: one not in memory or not
+// ended within it is kBadPath (it was read without a bound, past the end of guest memory for a
+// bad pointer).
+std::string guest_string(uint32_t a) {
+    std::string s;
+    for (uint32_t i = 0; i <= kPathMax; ++i) {
+        const uint8_t* p = guest_buffer(a + i, 1);
+        if (!p) return kBadPath;
+        if (!*p) return s;
+        s += char(*p);
+    }
+    return kBadPath;
+}
 
 // A guest path, absolute or relative to the current directory, normalised:
 // "." and ".." resolved, at most up to the root. Empty if it's malformed.
@@ -141,6 +169,7 @@ fs::path host_path(const std::string& guest) { return g_root / one_home(absolute
 // names are none of these.
 bool odd_path(const std::string& guest) {
     if (guest.find_first_of("\\:") != std::string::npos) return true;
+    if (absolute(guest).size() > kPathMax) return true;  // (relative ones too: the console limits the whole path)
     for (size_t at = 0; at <= guest.size();) {
         const size_t end = std::min(guest.find('/', at), guest.size());
         const std::string_view part = std::string_view(guest).substr(at, end - at);
@@ -277,22 +306,40 @@ FILE* file_of(uint32_t info) {
     return fd < g_files.size() ? g_files[fd] : nullptr;
 }
 
+// A host error that means the disk is full (or the user's quota is): the console's flash full is
+// NAND_RESULT_MAXBLOCKS, which the game answers with its own "not enough space" message rather
+// than the access error's "the save is damaged".
+bool no_room(int error) {
+#if defined(EDQUOT)
+    if (error == EDQUOT) return true;
+#endif
+    return error == ENOSPC;
+}
+
+// Held by every operation that changes the disk (a create, write, close, move or delete, and a
+// safe open's copy), and taken for good by finish_saves when the program ends: the window closed or
+// Quit in the menu ended the program at once, so a save being written by the game's thread at that
+// moment (an in-place write, a safe close's swap) was cut short. Recursive: a move removes.
+std::recursive_mutex g_disk;
+
 // ---- the operations, each giving a NAND result
 int32_t do_create(const std::string& path) {
+    const std::lock_guard disk(g_disk);
     if (odd_path(path) || last_name(path).size() > kNameMax) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
     if (fs::exists(p, ec)) return kExists;
     if (!fs::is_directory(p.parent_path(), ec)) return kNoExists;
     FILE* f = rt::open_file(p, "wbx");
-    if (!f) return errno == EEXIST ? kExists : kAccess;
-    return std::fclose(f) == 0 ? kOk : kAccess;
+    if (!f) return errno == EEXIST ? kExists : no_room(errno) ? kMaxBlocks : kAccess;
+    return std::fclose(f) == 0 ? kOk : no_room(errno) ? kMaxBlocks : kAccess;
 }
 // A host file or folder removed, each file in it kept in the save history first, as a write's old
 // file is (and a delete on the GameCube ports' memory cards): a game that deletes its save before
 // making it again would leave no copy of the one before. Not /tmp's files (a safe write's own
 // copies). A file that can't be kept isn't removed.
 int32_t remove_kept(const fs::path& p) {
+    const std::lock_guard disk(g_disk);
     std::error_code ec;
     std::vector<fs::path> files;
     if (fs::is_regular_file(p, ec)) files.push_back(p);
@@ -347,6 +394,7 @@ void leak_descriptor(size_t fd, uint32_t info) {
 }
 // mode: 1 read, 2 write, 3 both. `safe` (and writing): through a copy, swapped in on close.
 int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe = false) {
+    const std::lock_guard disk(g_disk);  // (a safe open copies the save)
     if (!info || mode < 1 || mode > 3 || odd_path(path)) return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
@@ -384,6 +432,7 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
     return kOk;
 }
 int32_t do_close(uint32_t info) {
+    const std::lock_guard disk(g_disk);
     FILE* f = file_of(info);
     if (!f) return kInvalid;
     const uint32_t fd = rt::peek32(info);
@@ -437,16 +486,21 @@ int32_t do_read(uint32_t info, uint32_t buf, uint32_t len) {
     if (!f) return kInvalid;
     if (!(g_modes[rt::peek32(info)] & 1)) return kAccess;
     if (!len) return 0;
+    uint8_t* to = guest_buffer(buf, len);
+    if (!to) return kInvalid;  // (outside guest memory: IOS refuses the buffer)
     std::clearerr(f);  // (one failed read, a network drive's say, failed every later read on this descriptor)
-    const size_t n = rt::read_file_to_guest(f, rt::guest_ptr(buf), len);  // (through a host buffer: see file.hpp)
+    const size_t n = rt::read_file_to_guest(f, to, len);  // (through a host buffer: see file.hpp)
     return std::ferror(f) ? kAccess : static_cast<int32_t>(n);
 }
 int32_t do_write(uint32_t info, uint32_t buf, uint32_t len) {
+    const std::lock_guard disk(g_disk);
     FILE* f = file_of(info);
     if (!f) return kInvalid;
     const uint32_t fd = rt::peek32(info);
     if (!(g_modes[fd] & 2)) return kAccess;
     if (!len) return 0;
+    const uint8_t* from = guest_buffer(buf, len);
+    if (!from) return kInvalid;  // (outside guest memory: IOS refuses the buffer)
     if (!g_dirty[fd] && g_safe_targets[fd].empty() && !in_tmp(g_paths[fd])) {
         std::string error;
         if (!backup_save(g_root, g_paths[fd], error)) {
@@ -470,11 +524,14 @@ int32_t do_write(uint32_t info, uint32_t buf, uint32_t len) {
         failed("positioning it failed: ");
         return kAccess;
     }
-    const size_t n = std::fwrite(rt::guest_ptr(buf), 1, len, f);
+    errno = 0;
+    const size_t n = std::fwrite(from, 1, len, f);
     const bool flushed = std::fflush(f) == 0;
+    const int error = errno;
     g_dirty[fd] = true;
     if (!flushed || n != len) failed("writing it failed: ");
-    return flushed && n == len ? static_cast<int32_t>(n) : kAccess;
+    if (flushed && n == len) return static_cast<int32_t>(n);
+    return no_room(error) ? kMaxBlocks : kAccess;  // (a full disk is a full flash to the game)
 }
 int32_t do_seek(uint32_t info, int32_t offset, uint32_t whence) {  // 0 start, 1 current, 2 end
     FILE* f = file_of(info);
@@ -508,7 +565,10 @@ int32_t do_length(uint32_t info, uint32_t out) {
     return kOk;
 }
 int32_t do_move(const std::string& path, const std::string& dir) {
+    const std::lock_guard disk(g_disk);
     if (odd_path(path) || odd_path(dir)) return kInvalid;
+    // Where it goes must fit the console's path limit too (the folder, a slash and its name).
+    if (absolute(dir).size() + 1 + last_name(path).size() > kPathMax) return kInvalid;
     const fs::path from = host_path(path), to = host_path(dir) / from.filename();
     std::error_code ec;
     if (!fs::exists(from, ec) || !fs::is_directory(host_path(dir), ec)) return kNoExists;
@@ -651,6 +711,21 @@ const build::Native kNatives[] = {
 std::span<const rt::Provided> nand_replacements() {
     static std::vector<rt::Provided> resolved;
     return build::resolve(kNatives, resolved);
+}
+
+bool finish_saves() {
+    // (Never let go: the program ends after this, and no save may begin in the meantime.)
+    static std::unique_lock<std::recursive_mutex> held(g_disk, std::defer_lock);
+    if (held.owns_lock()) return true;
+    for (int waited = 0; waited < 300; ++waited) {
+        if (held.try_lock()) {
+            if (waited) rt::log("saves: waited %d ms for the game's save to finish before ending", waited * 10);
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    rt::log("saves: the game's save didn't finish within 3 s; ending anyway (the copy kept before it is in the save history)");
+    return false;
 }
 
 std::string take_save_warning() {

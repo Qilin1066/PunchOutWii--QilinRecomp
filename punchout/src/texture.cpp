@@ -620,11 +620,21 @@ uint64_t hash_texture(uint32_t address, const uint8_t* src, uint32_t bytes) {
     return h;
 }
 
-const uint8_t* guest(uint32_t phys, uint32_t size) {
+bool in_memory(uint32_t phys, uint32_t size) {
     const uint32_t a = phys & 0x1FFFFFFFu;
-    if ((a < 0x01800000u && a + size <= 0x01800000u) || (a >= 0x10000000u && a + size <= 0x14000000u))
-        return rt::guest_ptr(0x80000000u | a);
+    const uint64_t end = uint64_t{a} + size;
+    return end <= 0x01800000u || (a >= 0x10000000u && end <= 0x14000000u);
+}
+const uint8_t* guest(uint32_t phys, uint32_t size) {
+    if (in_memory(phys, size)) return rt::guest_ptr(0x80000000u | (phys & 0x1FFFFFFFu));
     rt::fatal(nullptr, "a texture of %u bytes at %08X is outside MEM1 and MEM2", size, phys);
+}
+// Data the GPU would read from where nothing is (a bad pointer in the game's state): said once for
+// each kind and left out, where it stopped the game.
+void outside(unsigned kind, const char* what, uint32_t phys, uint32_t size) {
+    static std::atomic<uint32_t> said{0};
+    if (said.fetch_or(1u << kind, std::memory_order_relaxed) & (1u << kind)) return;
+    rt::log("gx: %s of %u bytes at %08X is outside MEM1 and MEM2 (said once; left out)", what, size, phys);
 }
 
 using Key = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint64_t>;  // address, format, w, h, levels, palette
@@ -681,6 +691,8 @@ uint32_t copy_bits(uint32_t format) {
 uint32_t copy_span(uint32_t w, uint32_t h, uint32_t bits) { return texture_bytes(bits == 4 ? 0 : bits == 8 ? 1 : bits == 16 ? 3 : 6, w, h); }
 uint64_t ram_hash(uint32_t address, uint32_t w, uint32_t h, uint32_t bits) {
     const uint32_t n = copy_span(w, h, bits);
+    // (A copy made to where no memory is: kept unhashed, as nothing can write there either.)
+    if (!in_memory(address, n)) return outside(0, "an EFB copy", address, n), 0;
     return hash_texture(address, guest(address, n), n);
 }
 
@@ -1616,7 +1628,9 @@ static int32_t texture_lookup(const uint32_t* bp, unsigned map, Frame& frame, ui
                               uint32_t mode1, uint32_t image0, uint32_t image3, uint32_t tlut);
 
 void load_tlut(uint32_t source, uint32_t tmem_address, uint32_t bytes) {
-    if (tmem_address + bytes > sizeof g_tmem) rt::fatal(nullptr, "a palette load runs past TMEM (%u bytes at %X)", bytes, tmem_address);
+    // A load running past TMEM's end, or from where no memory is: left out (it stopped the game).
+    if (uint64_t{tmem_address} + bytes > sizeof g_tmem) return outside(1, "a palette load into TMEM past its end", tmem_address, bytes);
+    if (!in_memory(source, bytes)) return outside(2, "a palette load", source, bytes);
     std::memcpy(g_tmem + tmem_address, guest(source, bytes), bytes);
     forget_memo();
     if (g_dff_use) [[unlikely]] dff_use_memory(source, bytes);
@@ -1662,6 +1676,9 @@ static int32_t texture_lookup(const uint32_t*, unsigned, Frame& frame, uint32_t&
     uint32_t bytes = 0;
     for (uint32_t l = 0, lw = w, lh = h; l < levels; ++l, lw = std::max(1u, lw / 2), lh = std::max(1u, lh / 2))
         bytes += texture_bytes(format, lw, lh);
+    // A texture where no memory is (a stale pointer): drawn without one, as with no address (it
+    // stopped the game).
+    if (!in_memory(address, bytes)) return outside(3, "a texture", address, bytes), -1;
     const uint8_t* src = guest(address, bytes);
     if (g_dff_use) [[unlikely]] dff_use_memory(address, bytes);
     const uint8_t* palette = nullptr;
@@ -1671,7 +1688,8 @@ static int32_t texture_lookup(const uint32_t*, unsigned, Frame& frame, uint32_t&
     if (format >= 8 && format <= 10) {
         palette = g_tmem + ((tlut & 0x3FF) << 9);
         const uint32_t entries = format == 8 ? 16 : format == 9 ? 256 : 16384;
-        if ((tlut & 0x3FF) * 512u + entries * 2 > sizeof g_tmem) rt::fatal(nullptr, "a palette runs past TMEM");
+        if ((tlut & 0x3FF) * 512u + entries * 2 > sizeof g_tmem)  // (drawn without the texture: it stopped the game)
+            return outside(4, "a texture's palette in TMEM past its end", (tlut & 0x3FF) * 512u, entries * 2), -1;
         palette_bytes = entries * 2;
         palette_hash = hash_bytes(palette, palette_bytes) ^ tf;
     }

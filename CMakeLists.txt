@@ -409,7 +409,7 @@ if(QILIN_HOST)
     # The game's renderer end to end, without the game: GX register writes through
     # the recorder and renderer, the frame read back (skipped without Vulkan 1.3).
     add_executable(punchout_render_test punchout/tests/render_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/texture.cpp
-                   punchout/src/renderer.cpp punchout/src/interp.cpp punchout/src/priority.cpp)
+                   punchout/src/renderer.cpp punchout/src/interp.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
     target_include_directories(punchout_render_test PRIVATE punchout/src)
     target_link_libraries(punchout_render_test PRIVATE qilin_host qilin_rt qilin_warnings)
     qilin_tool(punchout_render_test)
@@ -436,7 +436,7 @@ if(QILIN_HOST)
     add_test(NAME punchout_render_test_msaa COMMAND punchout_render_test)
     set_tests_properties(punchout_render_test_msaa PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_MSAA=4")
     add_test(NAME punchout_pack_test COMMAND punchout_render_test --pack-test)  # (texture packs: names, PNG files, dumps, replacements; no GPU)
-    set_tests_properties(punchout_pack_test PROPERTIES TIMEOUT 60)
+    set_tests_properties(punchout_pack_test PROPERTIES TIMEOUT 300)  # (its 24 MB dump step took over 60 s next to the launcher build test under ctest -j4)
 
     # More environment for the tests that open a Vulkan device (VAR=value;...): CI's LeakSanitizer
     # run preloads the driver, so the loader's dlclose at vkDestroyInstance doesn't unmap it before
@@ -575,7 +575,7 @@ add_test(NAME punchout_settings_test COMMAND punchout_settings_test)
 # (The recorder's texture packs read and write PNG files through the host layer.)
 if(TARGET qilin_host)
     add_executable(punchout_enhance_test punchout/tests/enhance_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp
-                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/priority.cpp)
+                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
     target_include_directories(punchout_enhance_test PRIVATE punchout/src host/include)
     target_link_libraries(punchout_enhance_test PRIVATE qilin_host qilin_rt qilin_warnings)
     qilin_tool(punchout_enhance_test)
@@ -654,7 +654,7 @@ if(Python3_FOUND)
 endif()
 
 # The game's runtime: everything in punchout but the code lifted from main.dol.
-set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp)
+set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
 if(ANDROID)
     list(APPEND punchout_runtime_sources punchout/src/android_touch.cpp)  # the app's touch controls and their JNI natives
 endif()
@@ -731,7 +731,7 @@ if(QILIN_GAME_DOL)
     endif()
     target_compile_definitions(punchout PRIVATE PUNCHOUT_VERSION="${PROJECT_VERSION}")
     # Our own sources get the warning set; the lifter's output doesn't (unused labels and locals).
-    set_source_files_properties(punchout/src/main.cpp punchout/src/mii_db.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/settings.cpp
+    set_source_files_properties(punchout/src/main.cpp punchout/src/mii_db.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/settings.cpp punchout/src/latency.cpp
         PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4;/permissive-,-Wall;-Wextra;-Wpedantic;-Wshadow>")
     # The renderer writes Vulkan structures {sType} with the rest zeroed, as the host layer does.
     set_source_files_properties(punchout/src/renderer.cpp punchout/src/menu.cpp

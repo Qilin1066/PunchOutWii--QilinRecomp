@@ -261,9 +261,25 @@ int32_t read_file(Cpu& c, uint32_t start, uint32_t addr, uint32_t length, uint32
     if (it == g_by_start.end()) rt::fatal(&c, "DVD read from %09llX, which starts no file",
                                              static_cast<unsigned long long>(uint64_t{start} << 2));  // (past 4 GB on a Wii disc)
     const Entry& e = g_fst[it->second];
-    if (uint64_t{offset} + length > ((uint64_t{e.size} + 31) & ~uint64_t{31}))
+    // The SDK's own bound (DVDReadAsyncPrio's, checked in its debug build): the read may end up to
+    // 31 bytes past the file's end, in what follows it on the disc, whatever the file's size.
+    // Rounded up to 32 here, a file whose size was already a multiple of 32 had no tail at all, and
+    // a read into it stopped the game. (The release SDK checks nothing, so a read may also start
+    // in that tail.)
+    if (uint64_t{offset} + length >= uint64_t{e.size} + 32)
         rt::fatal(&c, "DVD read past the end of %s (%u bytes at %u)", e.path.c_str(), length, offset);
     if (length == 0) return 0;
+    // The drive's DMA takes a physical address (the low 29 bits of any of MEM1's or MEM2's views):
+    // a buffer passed through the uncached view, or physically, reached host memory that isn't the
+    // guest's. Outside both, the read stops the game naming the buffer, rather than writing past
+    // guest memory.
+    {
+        const uint32_t phys = addr & 0x1FFFFFFFu;
+        const uint64_t end = uint64_t{phys} + length;
+        if (!(end <= 0x01800000u || (phys >= 0x10000000u && end <= 0x14000000u)))
+            rt::fatal(&c, "DVD read of %u bytes of %s into %08X: outside MEM1 and MEM2", length, e.path.c_str(), addr);
+        addr = 0x80000000u | phys;
+    }
     const auto host = disc_file(e.host);
     const uint32_t data_size = offset < e.size ? std::min(length, e.size - offset) : 0;
     const auto read_tail = [&] {
@@ -352,7 +368,21 @@ void DVDInit(Cpu&) { load_fst(); }
 
 void DVDConvertPathToEntrynum(Cpu& c) {
     load_fst();
-    c.r[3] = static_cast<uint32_t>(path_to_entry(reinterpret_cast<const char*>(rt::guest_ptr(c.r[3]))));
+    // The path read no further than guest memory goes (it was read to its zero wherever that was:
+    // past the end of memory for a bad pointer). A path that doesn't end there is no file (-1).
+    std::string path;
+    for (uint32_t a = c.r[3];; ++a) {
+        const uint32_t phys = a & 0x1FFFFFFFu;
+        if (a < 0x80000000u || !(phys < 0x01800000u || (phys >= 0x10000000u && phys < 0x14000000u)) || path.size() > 4096) {
+            rt::log("dvd: DVDConvertPathToEntrynum(%08X): the path isn't in guest memory", c.r[3]);
+            c.r[3] = 0xFFFFFFFFu;
+            return;
+        }
+        const char ch = static_cast<char>(*rt::guest_ptr(0x80000000u | phys));
+        if (!ch) break;
+        path += ch;
+    }
+    c.r[3] = static_cast<uint32_t>(path_to_entry(path));
 }
 
 void DVDFastOpen(Cpu& c) {  // (entrynum, fileInfo) -> TRUE, or FALSE for a directory or a bad number

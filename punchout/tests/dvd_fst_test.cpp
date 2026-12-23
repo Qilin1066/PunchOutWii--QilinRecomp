@@ -8,7 +8,12 @@ namespace { fs::path folder; unsigned failures = 0; }
 namespace qilin::rt {
 [[noreturn]] void fatal(Cpu*, const char*, ...) { throw std::runtime_error("invalid disc table"); }
 void log(const char*, ...) {}
-uint8_t* guest_base() { static uint8_t memory[4096]; return memory; }
+// 4 KB of MEM1 from 80000000, where the test's addresses are (dvd.cpp checks that a buffer or path
+// is in guest memory: the cached view 80000000 is where the SDK keeps them).
+uint8_t* guest_base() {
+    static uint8_t memory[4096];
+    return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(memory) - 0x80000000u);
+}
 }
 namespace punchout {
 const fs::path& game_folder() { return folder; }
@@ -91,7 +96,7 @@ int main(int argc, char** argv) {
             ++failures;
         }
     {
-        constexpr uint32_t path_at = 0x300;
+        constexpr uint32_t path_at = 0x80000300u;
         std::memcpy(qilin::rt::guest_ptr(path_at), "/SUB/inner.bin", 15);
         qilin::rt::Cpu lookup_cpu;
         lookup_cpu.r[3] = path_at;
@@ -114,7 +119,7 @@ int main(int argc, char** argv) {
     { std::ofstream file(folder/"files"/"a.dat",std::ios::binary); file.write("AAAAA",5); }
     { std::ofstream file(folder/"files"/"b.dat",std::ios::binary); file.write("BBBBBBBB",8); }
     qilin::rt::Cpu cpu;
-    constexpr uint32_t fi = 0x100, buffer = 0x200;
+    constexpr uint32_t fi = 0x80000100u, buffer = 0x80000200u;
     qilin::rt::poke32(fi + 0x30, 0x10);
     std::memset(qilin::rt::guest_ptr(buffer), 0xEE, 32);
     cpu.r[3] = fi, cpu.r[4] = buffer, cpu.r[5] = 32, cpu.r[6] = 0, cpu.r[7] = 2;

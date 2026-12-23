@@ -66,9 +66,13 @@ void OSGetConsoleType(Cpu& c) { c.r[3] = rt::peek32(0x8000002Cu); }  // retail W
 // (OSReport, printf) goes. A retail console has none and the output is lost;
 // here it's the game's own log, kept as lines with a prefix.
 std::string g_console;
+uint8_t* guest_range(uint32_t a, uint32_t n);
 void InitializeUART(Cpu& c) { c.r[3] = 0; }  // (baud) -> 0: ready
 void WriteUARTN(Cpu& c) {                    // (buffer, count) -> 0
-    g_console.append(reinterpret_cast<const char*>(rt::guest_ptr(c.r[3])), c.r[4]);
+    // (A buffer outside guest memory, or a count running past its end, is left out and said once:
+    // it was copied from wherever it pointed.)
+    if (const uint8_t* p = guest_range(c.r[3], c.r[4])) g_console.append(reinterpret_cast<const char*>(p), c.r[4]);
+    else if (static bool said = false; !said) said = true, rt::log("game: console output of %u bytes at %08X isn't in guest memory", c.r[4], c.r[3]);
     for (size_t nl; (nl = g_console.find('\n')) != std::string::npos; g_console.erase(0, nl + 1))
         rt::log("game: %s", g_console.substr(0, nl).c_str());
     // Output that never ends its line is logged in pieces, rather than kept for the whole run.
@@ -79,11 +83,133 @@ void WriteUARTN(Cpu& c) {                    // (buffer, count) -> 0
     c.r[3] = 0;
 }
 
-void OSRegisterVersion(Cpu& c) { rt::log("%s", reinterpret_cast<const char*>(rt::guest_ptr(c.r[3]))); }
+// Guest memory a native function may look at: n bytes at a, in a cached or uncached view of
+// MEM1 or MEM2 or in the locked cache; null anywhere else (a bad pointer the game passed).
+uint8_t* guest_range(uint32_t a, uint32_t n) {
+    if (a >= 0xC0000000u && a < 0xE0000000u) a -= 0x40000000u;  // (the uncached mirrors: the same memory)
+    const uint64_t end = uint64_t{a} + n;
+    if ((a >= 0x80000000u && end <= 0x81800000u) || (a >= 0x90000000u && end <= 0x94000000u) ||
+        (a >= 0xE0000000u && end <= 0xE0004000u))
+        return rt::guest_ptr(a);
+    return nullptr;
+}
+// A guest C string, at most `max` bytes of it, read only where guest memory is: a pointer
+// outside it (or a string running off its end) reads as what there is and a mark, where it was
+// read without a bound, past the end of guest memory.
+std::string guest_text(uint32_t a, size_t max = 1024) {
+    std::string s;
+    for (size_t i = 0; i < max; ++i) {
+        const uint8_t* p = guest_range(a + uint32_t(i), 1);
+        if (!p) return s + (i ? "(cut short)" : "(bad pointer)");
+        if (!*p) return s;
+        s += char(*p);
+    }
+    return s + "...";
+}
 
-void OSPanic(Cpu& c) {  // OSPanic(file, line, format, ...): the format isn't expanded
-    rt::fatal(&c, "OSPanic in %s:%u: %s", reinterpret_cast<const char*>(rt::guest_ptr(c.r[3])), c.r[4],
-              reinterpret_cast<const char*>(rt::guest_ptr(c.r[5])));
+// The C library's printf as the game's code calls it, with the PowerPC EABI's variable arguments:
+// integers and pointers in r<first>..r10 then the caller's parameter area (r1 + 8 on), doubles in
+// f1..f8 then the same area, 8-byte aligned; 64-bit integers in an odd-even register pair. For
+// OSPanic's message, which was shown as its unexpanded format.
+std::string guest_format(Cpu& c, uint32_t format, unsigned first) {
+    const std::string f = guest_text(format);
+    unsigned gpr = first, fpr = 1;
+    uint32_t stack = c.r[1] + 8;
+    const auto word = [&]() -> uint32_t {
+        if (gpr <= 10) return c.r[gpr++];
+        const uint8_t* p = guest_range(stack, 4);
+        stack += 4;
+        return p ? rt::peek32(stack - 4) : 0;
+    };
+    const auto dword = [&]() -> uint64_t {
+        if (gpr <= 9) {
+            gpr += (gpr & 1) ? 0 : 1;  // (an odd register first: r3:r4, r5:r6...)
+            if (gpr <= 9) {
+                const uint64_t v = uint64_t{c.r[gpr]} << 32 | c.r[gpr + 1];
+                gpr += 2;
+                return v;
+            }
+        }
+        gpr = 11;
+        stack = (stack + 7) & ~7u;
+        const uint8_t* p = guest_range(stack, 8);
+        stack += 8;
+        return p ? uint64_t{rt::peek32(stack - 8)} << 32 | rt::peek32(stack - 4) : 0;
+    };
+    const auto real = [&]() -> double {
+        if (fpr <= 8) return c.ps0[fpr++];
+        stack = (stack + 7) & ~7u;
+        const uint8_t* p = guest_range(stack, 8);
+        stack += 8;
+        if (!p) return 0;
+        const uint64_t bits = uint64_t{rt::peek32(stack - 8)} << 32 | rt::peek32(stack - 4);
+        double d;
+        std::memcpy(&d, &bits, sizeof d);
+        return d;
+    };
+    std::string out;
+    for (size_t i = 0; i < f.size(); ++i) {
+        if (f[i] != '%') {
+            out += f[i];
+            continue;
+        }
+        // %[flags][width][.precision][length]conversion, rebuilt for the host's snprintf.
+        std::string spec = "%";
+        size_t j = i + 1;
+        while (j < f.size() && std::strchr("-+ #0", f[j])) spec += f[j++];
+        if (j < f.size() && f[j] == '*') spec += std::to_string(int32_t(word())), ++j;
+        while (j < f.size() && f[j] >= '0' && f[j] <= '9') spec += f[j++];
+        if (j < f.size() && f[j] == '.') {
+            spec += f[j++];
+            if (j < f.size() && f[j] == '*') spec += std::to_string(std::max(0, int32_t(word()))), ++j;
+            while (j < f.size() && f[j] >= '0' && f[j] <= '9') spec += f[j++];
+        }
+        int longs = 0;
+        bool half = false;
+        while (j < f.size() && std::strchr("hlLqjzt", f[j])) {
+            if (f[j] == 'l' || f[j] == 'q' || f[j] == 'L') ++longs;
+            if (f[j] == 'q') ++longs;
+            if (f[j] == 'h') half = true;
+            ++j;
+        }
+        if (j >= f.size()) {
+            out += f.substr(i);
+            break;
+        }
+        const char conv = f[j];
+        char buf[512];
+        buf[0] = 0;
+        switch (conv) {
+        case '%': std::snprintf(buf, sizeof buf, "%%"); break;
+        case 'd': case 'i': {
+            const int64_t v = longs >= 2 ? int64_t(dword()) : half ? int16_t(word()) : int32_t(word());
+            std::snprintf(buf, sizeof buf, (spec + "lld").c_str(), static_cast<long long>(v));
+            break;
+        }
+        case 'u': case 'x': case 'X': case 'o': {
+            const uint64_t v = longs >= 2 ? dword() : half ? uint16_t(word()) : uint32_t(word());
+            std::snprintf(buf, sizeof buf, (spec + "ll" + conv).c_str(), static_cast<unsigned long long>(v));
+            break;
+        }
+        case 'c': std::snprintf(buf, sizeof buf, (spec + "c").c_str(), int(char(word()))); break;
+        case 'p': std::snprintf(buf, sizeof buf, "%08X", word()); break;
+        case 's': std::snprintf(buf, sizeof buf, (spec + "s").c_str(), guest_text(word(), 256).c_str()); break;
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A':
+            std::snprintf(buf, sizeof buf, (spec + conv).c_str(), real());
+            break;
+        case 'n': (void)word(); break;  // (writes nothing back)
+        default: std::snprintf(buf, sizeof buf, "%s%c", spec.c_str(), conv); break;
+        }
+        out += buf;
+        i = j;
+    }
+    return out;
+}
+
+void OSRegisterVersion(Cpu& c) { rt::log("%s", guest_text(c.r[3]).c_str()); }
+
+void OSPanic(Cpu& c) {  // OSPanic(file, line, format, ...): the message filled in from its arguments
+    rt::fatal(&c, "OSPanic in %s:%u: %s", guest_text(c.r[3], 256).c_str(), c.r[4], guest_format(c, c.r[5], 6).c_str());
 }
 
 // ---- the reset and power buttons: the window's close button will be POWER.
@@ -205,18 +331,44 @@ void PPCMtwpar(Cpu& c) {
 // ---- caches: the host's are coherent, so only dcbz's zeroing is left to do.
 void nothing(Cpu&) {}
 void DCZeroRange(Cpu& c) {
-    const uint32_t start = c.r[3] & ~31u, end = (c.r[3] + c.r[4] + 31) & ~31u;
-    if (c.r[4]) std::memset(rt::guest_ptr(start), 0, end - start);
+    const uint32_t start = c.r[3] & ~31u;
+    const uint64_t end = (uint64_t{c.r[3]} + c.r[4] + 31) & ~uint64_t{31};
+    if (!c.r[4]) return;
+    // (dcbz on memory that isn't there faults on the console: here it stops naming the range, where
+    // it zeroed host memory past the guest's.)
+    uint8_t* p = end - start <= 0xFFFFFFFFu ? guest_range(start, uint32_t(end - start)) : nullptr;
+    if (!p) rt::fatal(&c, "DCZeroRange(%08X, %u): outside guest memory", c.r[3], c.r[4]);
+    std::memset(p, 0, size_t(end - start));
 }
 
 // ---- the locked cache: 16 KB at 0xE0000000 (the runtime backs it). Its DMA
-// is a copy, done at once, so there's never a queue to wait for.
+// is a copy, done at once, so there's never a queue to wait for. Both ends are checked: the
+// locked cache's within its 16 KB, the memory's within MEM1 or MEM2 (the DMA takes physical
+// addresses: the top bits of either are dropped, as before). A copy outside them stops the game
+// naming it, where it read or wrote host memory that isn't the guest's.
 uint32_t blocks(uint32_t n) { return n == 0 ? 128 : n; }  // 0 means 128 blocks of 32 bytes
-void LCLoadBlocks(Cpu& c) { std::memmove(rt::guest_ptr(c.r[3]), rt::guest_ptr(c.r[4] | 0x80000000u), 32 * blocks(c.r[5])); }
-void LCStoreBlocks(Cpu& c) { std::memmove(rt::guest_ptr(c.r[3] | 0x80000000u), rt::guest_ptr(c.r[4]), 32 * blocks(c.r[5])); }
+void lc_copy(Cpu& c, const char* what, uint32_t to, uint32_t from, uint32_t bytes) {
+    uint8_t* d = guest_range(to, bytes);
+    const uint8_t* s = guest_range(from, bytes);
+    if (!d || !s) rt::fatal(&c, "%s: %u bytes from %08X to %08X, outside the locked cache or MEM1 and MEM2", what, bytes, from, to);
+    std::memmove(d, s, bytes);
+}
+bool locked(uint32_t a) { return a >= 0xE0000000u && a < 0xE0004000u; }
+void LCLoadBlocks(Cpu& c) {  // (destLC, srcMem, blocks)
+    const uint32_t lc = c.r[3], mem = (c.r[4] & 0x1FFFFFFFu) | 0x80000000u;
+    if (!locked(lc)) rt::fatal(&c, "LCLoadBlocks to %08X: not the locked cache", lc);
+    lc_copy(c, "LCLoadBlocks", lc, mem, 32 * blocks(c.r[5]));
+}
+void LCStoreBlocks(Cpu& c) {  // (destMem, srcLC, blocks)
+    const uint32_t mem = (c.r[3] & 0x1FFFFFFFu) | 0x80000000u, lc = c.r[4];
+    if (!locked(lc)) rt::fatal(&c, "LCStoreBlocks from %08X: not the locked cache", lc);
+    lc_copy(c, "LCStoreBlocks", mem, lc, 32 * blocks(c.r[5]));
+}
 void LCStore(Cpu& c) {  // (dest, srcLC, bytes) -> DMA transactions issued
     const uint32_t n = (c.r[5] + 31) / 32;
-    std::memmove(rt::guest_ptr(c.r[3] | 0x80000000u), rt::guest_ptr(c.r[4]), 32 * n);
+    const uint32_t mem = (c.r[3] & 0x1FFFFFFFu) | 0x80000000u, lc = c.r[4];
+    if (!locked(lc)) rt::fatal(&c, "LCStoreData from %08X: not the locked cache", lc);
+    lc_copy(c, "LCStoreData", mem, lc, 32 * n);
     c.r[3] = (n + 127) / 128;
 }
 
@@ -343,6 +495,7 @@ const build::Native kNatives[] = {
 }  // namespace
 
 std::span<const rt::Provided> os_replacements() {
+    rt::set_time_base(time_base);  // (mftb in lifted code: the clock OSGetTime reads)
     static std::vector<rt::Provided> resolved;
     return build::resolve(kNatives, resolved);
 }
@@ -352,7 +505,13 @@ void post_interrupt(std::function<void(Cpu&)> work) { g_pending.push_back(std::m
 bool call_interrupt_handler(Cpu& c, uint32_t n) {
     if (g_mask & (0x80000000u >> n)) return false;
     const uint32_t h = g_handlers[n];
-    if (!h) rt::fatal(&c, "interrupt %u has no handler", n);
+    // None installed: the OS's dispatcher returns from it, the interrupt dropped (it stopped the
+    // game). Said once for each.
+    if (!h) {
+        static uint32_t said = 0;
+        if (!(said & (1u << n))) said |= 1u << n, rt::log("os: interrupt %u came with no handler installed: dropped, as the OS does", n);
+        return true;
+    }
     guest_callback(c, h, n, rt::peek32(0x800000D4u));
     return true;
 }

@@ -9,7 +9,7 @@
 // long before), not the new one: RFL (linked by this game) rebuilds Miis' shape lists
 // this way, and in Wii Sports Resort the decoder read a half-built list and lost its place.
 //
-// punchout_gpu_test --call-past-memory: a call whose end lies past 4 GB stops naming it.
+// punchout_gpu_test --call-past-memory: a call whose end lies past 4 GB is left out, naming it.
 //
 // punchout_gpu_test --watch-test: the texture cache's page watch, and each writer of guest memory against it.
 //
@@ -451,14 +451,14 @@ int main(int argc, char** argv) {
     rt::write16(c, kCpControl, 0x10);  // the command processor reads the CPU's FIFO
 
     // punchout_gpu_test --call-past-memory: a display list call whose end lies past 4 GB (a stream the
-    // decoder has lost its place in) stops naming it (CMake expects the message), where the bounds'
-    // sum wrapped to a small number and the decoder read on past MEM2.
+    // decoder has lost its place in) is left out, naming it once (CMake expects the message), where the
+    // bounds' sum wrapped to a small number and the decoder read on past MEM2. The stream goes on after it.
     if (argc >= 2 && std::strcmp(argv[1], "--call-past-memory") == 0) {
         byte(c, 0x40), word(c, 0x10000000u), word(c, 0x70000000u);  // MEM2's start, 1.75 GB
         flush(c);
         punchout::catch_up_gpu();
-        std::printf("FAIL the call was decoded\n");
-        return 1;
+        std::printf("the call was left out\n");
+        return 0;
     }
 
     // Vertices: a position and a normal index (CP 50), floats (VAT 0); their arrays.
