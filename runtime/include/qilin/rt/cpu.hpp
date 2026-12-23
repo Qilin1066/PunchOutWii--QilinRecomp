@@ -112,6 +112,7 @@ struct CpuHooks {
     void (*replaced)(Cpu&, uint32_t function);         // a function the plan replaces or drops was called
     void (*idle)(Cpu&);  // the back edge of a poll loop: a chance for interrupts to arrive (registers written back)
     void (*poll)(Cpu&);  // the back edge of any other loop, when g_poll_due is set: likewise, with only r1 written back
+    uint64_t (*time_base)();  // the guest's time base (60.75 MHz): mftb, mfspr TBL/TBU, the decrementer
 };
 
 // Safe points in long loops. Interrupts reach lifted code only where it lets
@@ -143,10 +144,33 @@ struct Cpu {
     double ps0[32] = {}, ps1[32] = {};  // FPRs: ps0 is the double the FP instructions use, ps1 the paired-single half
     uint32_t fpscr = 0;
     uint32_t reserve = 0, reserved = 0;  // lwarx's reservation
+    // The supervisor state lifted code may read or set (mfmsr/mtmsr, mfspr/mtspr of HID0, HID2,
+    // L2CR, DEC, the performance monitor, the locked cache's DMA). Memory is coherent and mapped
+    // once on the host, so none of it changes how memory behaves; new_cpu gives the values a
+    // booted Wii runs with.
+    static constexpr uint32_t kProblemState = 1u << 14;            // MSR[PR]: user mode
+    static constexpr uint32_t kFloatingPointAvailable = 1u << 13;  // MSR[FP]
+    static constexpr uint32_t kInstructionCacheInvalidate = 1u << 11;  // HID0[ICFI]: reads back 0
+    static constexpr uint32_t kHid2Writable = 0xF0FF0000u;     // LSQE, WPE, PSE, LCE and the error enables
+    static constexpr uint32_t kHid2QueueLength = 0x0F000000u;  // DMAQL: read only (the DMA is at once: 0)
+    static constexpr uint32_t kPerformanceFreeze = 0x80000000u;  // MMCR0[DIS]: no events are counted
+    uint32_t msr = 0, hid0 = 0, hid2 = 0, l2cr = 0;
+    uint32_t dec_value = 0xFFFFFFFFu;  // DEC as last written, at dec_written_at
+    uint64_t dec_written_at = 0;
+    uint32_t mmcr0 = 0;
+    uint32_t pmc[4] = {};
+    uint32_t dmau = 0, dmal = 0;  // DMA_U (SPR 922) and DMA_L (923): lock_dma, below
     uint8_t* mem = nullptr;              // base of the 4 GB guest address space
     const CpuHooks* hooks = nullptr;
 
     uint32_t xer() const { return xer_so << 31 | xer_ov << 30 | xer_ca << 29 | (xer_bc & 0x7F); }
+    // DEC counts down at the time base's rate from the value last written.
+    uint32_t read_decrementer() const { return dec_value - static_cast<uint32_t>(hooks->time_base() - dec_written_at); }
+    void write_decrementer(uint32_t value) {
+        dec_written_at = hooks->time_base();
+        dec_value = value;
+    }
+    void set_l2cr(uint32_t value) { l2cr = value & ~1u; }  // L2IP (an invalidate in progress): never, it's at once
     void set_xer(uint32_t v) {
         xer_so = v >> 31;
         xer_ov = (v >> 30) & 1;
@@ -408,14 +432,63 @@ QILIN_INLINE uint32_t mulhw(uint32_t a, uint32_t b) {
 }
 QILIN_INLINE uint32_t mulhwu(uint32_t a, uint32_t b) { return static_cast<uint32_t>((uint64_t{a} * b) >> 32); }
 
+// The overflow-enable forms ("o"): XER[OV], which also sets the sticky XER[SO]. x + y (+ a
+// carry in) overflowed as a signed sum when x and y have one sign and the 32-bit result r the
+// other (subf and its kin add the complement of rA: the same rule).
+QILIN_INLINE uint32_t add_overflow(uint32_t x, uint32_t y, uint32_t r) { return (~(x ^ y) & (x ^ r)) >> 31; }
+QILIN_INLINE uint32_t mullw_overflow(uint32_t a, uint32_t b) {
+    const int64_t p = int64_t{static_cast<int32_t>(a)} * static_cast<int32_t>(b);
+    return p < INT32_MIN || p > INT32_MAX;
+}
+QILIN_INLINE uint32_t divw_overflow(uint32_t a, uint32_t b) { return b == 0 || (a == 0x80000000u && b == 0xFFFFFFFFu); }
+
+// lswi, lswx, stswi and stswx: one register's share of a string, n bytes of it at a (four or
+// more: the whole word), in the register's high bytes first; a short last share leaves the
+// register's low bytes zero, and stores only its own bytes.
+QILIN_INLINE uint32_t string_word(Mem m, uint32_t a, uint32_t n) {
+    if (n >= 4) return read32(m, a);
+    uint32_t v = 0;
+    for (uint32_t k = 0; k < n; ++k) v |= read8(m, a + k) << (24 - 8 * k);
+    return v;
+}
+QILIN_INLINE void string_put(Mem m, uint32_t a, uint32_t v, uint32_t n) {
+    if (n >= 4) return write32(m, a, v);
+    for (uint32_t k = 0; k < n; ++k) write8(m, a + k, v >> (24 - 8 * k));
+}
+
+// The locked cache's DMA (what the SDK's LCLoadBlocks and LCStoreBlocks do with mtspr): DMA_U
+// holds the memory address (physical, 32-byte lines) and the length's high five bits; DMA_L the
+// locked-cache address, DMA_LD (16: memory to the locked cache, else back), the length's low two
+// bits (a length of 0 lines is 128) and the trigger, T (2). A write of DMA_L with T moves the lines
+// at once and clears T, so HID2's queue length (kept 0) says the queue is empty. Wii memory is
+// MEM1 (physical 0) and MEM2 (physical 0x10000000); anything not wholly in one of them and the
+// 16 KB locked cache stops with the trap hook.
+QILIN_OUTLINE void lock_dma(Cpu& c, uint32_t pc, uint32_t value) {
+    c.dmal = value & ~2u;
+    if (!(value & 2u)) return;
+    uint32_t lines = (c.dmau & 31u) << 2 | ((value >> 2) & 3u);
+    if (lines == 0) lines = 128;
+    const uint32_t bytes = 32 * lines;
+    const uint32_t memory = c.dmau & 0x1FFFFFE0u, cache = value & ~31u;
+    uint32_t at = 0;
+    if (memory <= 0x01800000u - bytes) at = 0x80000000u + memory;
+    else if (memory >= 0x10000000u && memory - 0x10000000u <= 0x04000000u - bytes) at = 0x90000000u + (memory - 0x10000000u);
+    if (!at || cache - 0xE0000000u > 0x4000u - bytes)
+        return c.hooks->trap(c, pc, "locked-cache DMA outside MEM1, MEM2 or the locked cache");
+    if (value & 16u) std::memcpy(c.mem + cache, c.mem + at, bytes);
+    else std::memcpy(c.mem + at, c.mem + cache, bytes);
+}
+
 // ---------------------------------------------------------------- floating point
 //
 // Broadway's floating-point results, bit for bit, as Dolphin's interpreter
 // records them from hardware tests (Source/Core/Core/PowerPC/Interpreter/
 // Interpreter_FPUtils.h, Common/FloatUtils.cpp; written here from those rules).
 // The game runs with FPSCR[NI] set (OSInit calls PPCSetFpNonIEEEMode), round
-// to nearest, and every exception disabled, so those are fixed here; the FPSCR
-// flags themselves aren't kept (only the replaced OS reads them).
+// to nearest, and every exception disabled, so those are fixed here. Plain
+// arithmetic leaves the FPSCR's flags alone (keeping them would cost every
+// operation); the record forms (fadd. and the rest), NaN compares and the
+// FPSCR instructions (mffs, mtfsf, mcrfs...) keep them (merge_fpscr, below).
 namespace fp {
 
 constexpr uint64_t kSign = 0x8000000000000000ull, kExp = 0x7FF0000000000000ull, kFrac = 0x000FFFFFFFFFFFFFull;
@@ -882,6 +955,222 @@ QILIN_INLINE float rsqrte_s(float f) { return to_f(single(estimate_rsqrt(to_d(f)
 QILIN_INLINE uint32_t compare_s(float a, float b) {
     if (a != a || b != b) return 1;  // unordered
     return a < b ? 8u : a > b ? 4u : 2u;
+}
+
+// ---- the FPSCR, where lifted code reads or sets it
+//
+// Lifted arithmetic leaves the FPSCR alone (above). These places keep it as Broadway does with
+// every exception disabled (the only mode lifted code runs in), out of line and for nothing on
+// the common path: the FPSCR instructions, a compare with a NaN operand, and the record forms
+// (fadd. and the rest, ps_add. and the rest), which copy FX, FEX, VX and OX to CR1 and so must
+// know what the instruction itself raised.
+constexpr uint32_t kFpscrFX = 0x80000000u, kFpscrFEX = 0x40000000u, kFpscrVX = 0x20000000u, kFpscrOX = 0x10000000u;
+constexpr uint32_t kFpscrUX = 0x08000000u, kFpscrZX = 0x04000000u, kFpscrXX = 0x02000000u, kFpscrVXSNAN = 0x01000000u;
+constexpr uint32_t kFpscrVXISI = 0x00800000u, kFpscrVXIDI = 0x00400000u, kFpscrVXZDZ = 0x00200000u, kFpscrVXIMZ = 0x00100000u;
+constexpr uint32_t kFpscrVXVC = 0x00080000u, kFpscrFR = 0x00040000u, kFpscrFI = 0x00020000u, kFpscrFPRF = 0x0001F000u;
+constexpr uint32_t kFpscrVXSQRT = 0x00000200u, kFpscrVXCVI = 0x00000100u, kFpscrNI = 0x00000004u;
+constexpr uint32_t kFpscrExceptions = 0x1FF80700u;  // OX to VXVC, VXSOFT, VXSQRT, VXCVI: FX rises with a new one
+constexpr uint32_t kFpscrInvalid = 0x01F80700u;     // VX sums these
+
+// mtfsf, mtfsfi, mtfsb0 and mtfsb1: the bits under `mask` set from `value`. FEX and VX are
+// summaries (VX worked out again, FEX 0 with every enable clear) and bit 20 is reserved, so none
+// of them is written; mtfsb1 (`sticky`) of a new exception bit sets FX as well. An exception
+// enable or a rounding direction other than to nearest isn't something lifted arithmetic can
+// do: false, and the caller traps, rather than computing silently in the wrong mode. (NI may be
+// set or cleared: the arithmetic is NI's either way, the game never clears it.)
+inline bool write_fpscr(Cpu& cpu, uint32_t value, uint32_t mask, bool sticky = false) {
+    constexpr uint32_t kUnsupportedControls = 0x000000FBu;  // VE, OE, UE, ZE, XE; RN
+    constexpr uint32_t kSummariesAndReserved = 0x60000800u;
+    uint32_t next = (cpu.fpscr & ~mask) | (value & mask);
+    if (next & kUnsupportedControls) return false;
+    if (sticky && (next & ~cpu.fpscr & kFpscrExceptions)) next |= kFpscrFX;
+    next &= ~kSummariesAndReserved;
+    if (next & kFpscrInvalid) next |= kFpscrVX;
+    cpu.fpscr = next;
+    return true;
+}
+// mcrfs: FPSCR field `field` (0-7) for a CR field. The exception bits it copied are cleared (FX
+// and the exception causes; FEX and VX are summaries, VX worked out again), the rest stay.
+inline uint32_t move_fpscr_field(Cpu& cpu, unsigned field) {
+    constexpr uint32_t kCleared = 0x9FF80700u;
+    const unsigned shift = 28 - 4 * field;
+    const uint32_t value = (cpu.fpscr >> shift) & 15u;
+    uint32_t next = cpu.fpscr & ~((15u << shift) & kCleared);
+    next = (next & ~kFpscrVX) | ((next & kFpscrInvalid) ? kFpscrVX : 0u);
+    cpu.fpscr = next;
+    return value;
+}
+
+QILIN_INLINE bool is_snan(double d) { return is_nan(d) && !(bits(d) & kQuiet); }
+
+// The new FPSCR: `raised` (exception bits, and FR and FI where `rounding`) merged in. Exception
+// bits are sticky and FX rises with any new one; FR, FI and FPRF are the instruction's own
+// where it defines them; VX and FEX are summaries. CR1's value after it is returned.
+inline uint32_t merge_fpscr(uint32_t& fpscr, uint32_t raised, bool rounding, bool sets_fprf, uint32_t fprf) {
+    uint32_t f = fpscr;
+    if (raised & kFpscrExceptions & ~f) f |= kFpscrFX;
+    f |= raised & kFpscrExceptions;
+    if (rounding) f = (f & ~(kFpscrFR | kFpscrFI)) | (raised & (kFpscrFR | kFpscrFI));
+    if (sets_fprf) f = (f & ~kFpscrFPRF) | fprf;
+    f = (f & ~kFpscrVX) | ((f & kFpscrInvalid) ? kFpscrVX : 0u);
+    // FEX: an exception whose enable is set (VE, OE, UE, ZE, XE against VX, OX, UX, ZX, XX).
+    const bool enabled = ((f & kFpscrVX) && (f & 0x80u)) || ((f & kFpscrOX) && (f & 0x40u)) || ((f & kFpscrUX) && (f & 0x20u)) ||
+                         ((f & kFpscrZX) && (f & 0x10u)) || ((f & kFpscrXX) && (f & 0x08u));
+    f = (f & ~kFpscrFEX) | (enabled ? kFpscrFEX : 0u);
+    fpscr = f;
+    return f >> 28;
+}
+
+// fcmpu and fcmpo with a NaN operand: VXSNAN for a signalling one; fcmpo (and ps_cmpo0/1) also
+// VXVC, for any NaN (with VE clear, as it always is here). Ordered results set nothing. (The
+// overloads without the FPSCR, above, are for callers with none: the tests.)
+QILIN_COLD_OUTLINE uint32_t compare_unordered(uint32_t& fpscr, double a, double b, bool ordered) {
+    uint32_t e = (is_snan(a) || is_snan(b)) ? kFpscrVXSNAN : 0u;
+    if (ordered) e |= kFpscrVXVC;
+    merge_fpscr(fpscr, e, false, false, 0);
+    return 1;
+}
+QILIN_INLINE uint32_t compare(uint32_t& fpscr, double a, double b, bool ordered) {
+    if (is_nan(a) || is_nan(b)) [[unlikely]] return compare_unordered(fpscr, a, b, ordered);
+    return a < b ? 8u : a > b ? 4u : 2u;
+}
+QILIN_INLINE uint32_t compare_s(uint32_t& fpscr, float a, float b, bool ordered) {
+    if (a != a || b != b) [[unlikely]] return compare_unordered(fpscr, to_d(a), to_d(b), ordered);  // (to_d keeps a signalling NaN)
+    return a < b ? 8u : a > b ? 4u : 2u;
+}
+
+// The record forms. What an instruction computed, for working out what it raised:
+enum class Rec : uint8_t {
+    kAdd, kSub, kMul, kDiv,  // a op b (kMul: a * c)
+    kMadd, kMsub,            // a * c + b, a * c - b (fnmadd and fnmsub: the same, `negated`)
+    kRound,                  // frsp of b (and ps_sum's moved half)
+    kRes, kRsqrte,           // the estimates of b
+    kToInt, kToIntZ,         // fctiw and fctiwz of b
+    kMove,                   // fmr, fneg, fabs, fnabs, fsel, the merges: no FPSCR change
+};
+
+// FPRF: the result's class and sign (C and FPCC), by single precision's ranges for a single result.
+inline uint32_t fprf_of(double v, bool is_single) {
+    uint32_t k;
+    const bool neg = std::signbit(v);
+    if (is_nan(v)) k = 0x11u;
+    else if (std::isinf(v)) k = neg ? 0x09u : 0x05u;
+    else if (v == 0.0) k = neg ? 0x12u : 0x02u;
+    else if (std::fabs(v) < (is_single ? 0x1p-126 : 0x1p-1022)) k = neg ? 0x18u : 0x14u;
+    else k = neg ? 0x08u : 0x04u;
+    return k << 12;
+}
+
+// The exact result's excess over the double the host rounded it to (r), by error-free
+// transformations: its sign tells which way r was rounded, and zero that it is exact. Finite
+// operands and a finite r only.
+inline double rounding_excess(Rec op, double a, double b, double cc, double r) {
+    switch (op) {
+    case Rec::kAdd: case Rec::kSub: {
+        const double y = op == Rec::kSub ? -b : b, yy = r - a;
+        return (a - (r - yy)) + (y - yy);
+    }
+    case Rec::kMul: return fused(a, cc, -r);
+    case Rec::kDiv: {
+        const double rem = fused(-r, b, a);  // a - r * b, exactly; the excess has its sign over b's
+        return std::signbit(b) ? -rem : rem;
+    }
+    case Rec::kMadd: case Rec::kMsub: {
+        const double y = op == Rec::kMsub ? -b : b;
+        const double p = a * cc, pe = fused(a, cc, -p);  // a * c = p + pe
+        const double s = p + y, yy = s - p, se = (p - (s - yy)) + (y - yy);  // p + y = s + se
+        return ((s - r) + se) + pe;
+    }
+    default: return 0.0;
+    }
+}
+
+// What one instruction raised (exception bits, FR and FI), from its operands (zero where it
+// has none) and its result as written: `negated` for fnmadd and fnmsub, whose result is the
+// negation of the rounded one.
+QILIN_COLD_OUTLINE uint32_t raised(Rec op, bool is_single, double a, double b, double cc, double r, bool negated) {
+    constexpr uint32_t kInexact = kFpscrXX | kFpscrFI;
+    if (negated) r = neg_unless_nan(r);
+    switch (op) {
+    case Rec::kMove: return 0;
+    case Rec::kToInt: case Rec::kToIntZ: {
+        const uint32_t e = is_snan(b) ? kFpscrVXSNAN : 0u;
+        if (is_nan(b)) return e | kFpscrVXCVI;
+        const double t = op == Rec::kToIntZ ? std::trunc(b) : std::nearbyint(b);
+        if (t >= 2147483648.0 || t < -2147483648.0) return e | kFpscrVXCVI;
+        return t == b ? e : e | kInexact | (std::fabs(t) > std::fabs(b) ? kFpscrFR : 0u);
+    }
+    case Rec::kRes: case Rec::kRsqrte: {
+        if (is_nan(b)) return is_snan(b) ? kFpscrVXSNAN : 0u;
+        if (b == 0.0) return kFpscrZX;
+        if (op == Rec::kRsqrte) return b < 0.0 ? kFpscrVXSQRT : 0u;
+        const double m = std::fabs(b);
+        if (m < 0x1p-128) return kFpscrOX | kInexact;  // the reciprocal is beyond a single: the largest one
+        if (m >= 0x1p126 && !std::isinf(b)) return kFpscrUX | kInexact;  // below the smallest normal single: zero
+        return 0;
+    }
+    case Rec::kRound: {
+        if (is_nan(b)) return is_snan(b) ? kFpscrVXSNAN : 0u;
+        if (std::isinf(b)) return 0;
+        if (std::isinf(r)) return kFpscrOX | kInexact;
+        if (r == 0.0 && b != 0.0) return kFpscrUX | kInexact;  // NI: below the smallest normal, zero
+        return r == b ? 0u : kInexact | (std::fabs(r) > std::fabs(b) ? kFpscrFR : 0u);
+    }
+    default: break;
+    }
+    // The arithmetic. frC of a single multiply is rounded to 25 bits first, as the result was.
+    const bool uses_c = op == Rec::kMul || op == Rec::kMadd || op == Rec::kMsub, uses_b = op != Rec::kMul;
+    const double cv = uses_c && is_single ? round25(cc) : cc;
+    if (is_snan(a) || (uses_b && is_snan(b)) || (uses_c && is_snan(cc))) return kFpscrVXSNAN;
+    if (is_nan(a) || (uses_b && is_nan(b)) || (uses_c && is_nan(cc))) return 0;  // a quiet NaN goes through
+    const bool ia = std::isinf(a), ib = std::isinf(b), ic = std::isinf(cv);
+    switch (op) {
+    case Rec::kAdd: case Rec::kSub:
+        if (ia && ib && ((std::signbit(a) != std::signbit(b)) == (op == Rec::kAdd))) return kFpscrVXISI;
+        if (ia || ib) return 0;
+        break;
+    case Rec::kMul:
+        if ((a == 0.0 && ic) || (ia && cv == 0.0)) return kFpscrVXIMZ;
+        if (ia || ic) return 0;
+        break;
+    case Rec::kDiv:
+        if (a == 0.0 && b == 0.0) return kFpscrVXZDZ;
+        if (ia && ib) return kFpscrVXIDI;
+        if (b == 0.0) return ia ? 0u : kFpscrZX;
+        if (ia || ib) return 0;
+        break;
+    default: {  // the multiply-adds
+        if ((a == 0.0 && ic) || (ia && cv == 0.0)) return kFpscrVXIMZ;
+        const bool product_negative = std::signbit(a) != std::signbit(cv), addend_negative = std::signbit(b) != (op == Rec::kMsub);
+        if ((ia || ic) && ib && product_negative != addend_negative) return kFpscrVXISI;
+        if (ia || ib || ic) return 0;
+        break;
+    }
+    }
+    // Finite operands: the host's rounding of the exact result to a double, then the
+    // instruction's own (NI's flush; single precision).
+    const double raw = op == Rec::kAdd ? a + b : op == Rec::kSub ? a - b : op == Rec::kMul ? a * cv : op == Rec::kDiv ? a / b
+                     : fused(a, cv, op == Rec::kMsub ? -b : b);
+    if (std::isinf(raw) || std::isinf(r)) return kFpscrOX | kInexact;
+    const double x = rounding_excess(op, a, b, cv, raw);
+    if (r == 0.0 && (raw != 0.0 || x != 0.0)) return kFpscrUX | kInexact;  // a tiny result made zero
+    if (r != raw) return kInexact | (std::fabs(r) > std::fabs(raw) ? kFpscrFR : 0u);
+    if (x != 0.0) return kInexact | (std::signbit(x) != std::signbit(r) ? kFpscrFR : 0u);
+    return 0;
+}
+
+// A record form of a scalar instruction: the FPSCR (the Cpu's) as it leaves it, and CR1.
+QILIN_COLD_OUTLINE uint32_t record(uint32_t& fpscr, Rec op, bool is_single, double a, double b, double cc, double r, bool negated = false) {
+    if (op == Rec::kMove) return fpscr >> 28;
+    const bool sets_fprf = op != Rec::kToInt && op != Rec::kToIntZ;  // (fctiw leaves FPRF undefined: unchanged)
+    return merge_fpscr(fpscr, raised(op, is_single, a, b, cc, r, negated), true, sets_fprf, sets_fprf ? fprf_of(r, is_single) : 0u);
+}
+// A paired one: both halves' exceptions; FR, FI and FPRF are ps0's.
+QILIN_COLD_OUTLINE uint32_t record_pair(uint32_t& fpscr, Rec op0, double a0, double b0, double c0, double r0, Rec op1, double a1, double b1,
+                                        double c1, double r1, bool negated = false) {
+    if (op0 == Rec::kMove && op1 == Rec::kMove) return fpscr >> 28;
+    const uint32_t e0 = raised(op0, true, a0, b0, c0, r0, negated), e1 = raised(op1, true, a1, b1, c1, r1, negated);
+    return merge_fpscr(fpscr, e0 | (e1 & kFpscrExceptions), true, true, fprf_of(r0, true));
 }
 
 }  // namespace fp

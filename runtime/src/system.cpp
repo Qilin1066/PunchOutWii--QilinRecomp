@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -167,7 +168,19 @@ void on_poll(Cpu& c) {
     else g_poll_due.store(false, std::memory_order_relaxed);
 }
 
-const CpuHooks kHooks{on_read, on_write, on_call, on_trap, on_replaced, on_idle, on_poll};
+// The time base lifted code reads (mftb, the decrementer): the game's own clock when the runtime
+// gives one (set_time_base: the clock OSGetTime reads, so the two agree), else 60.75 MHz from
+// the host's steady clock.
+std::atomic<uint64_t (*)()> g_time_base{nullptr};
+const auto g_time_base_start = std::chrono::steady_clock::now();
+uint64_t on_time_base() {
+    if (const auto source = g_time_base.load(std::memory_order_acquire)) return source();
+    const auto ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_time_base_start).count());
+    return ns / 4000u * 243u + ns % 4000u * 243u / 4000u;  // (without ns * 243 overflowing)
+}
+
+const CpuHooks kHooks{on_read, on_write, on_call, on_trap, on_replaced, on_idle, on_poll, on_time_base};
 
 bool in_ram(uint32_t a, uint32_t n) {
     return (a >= kMem1 && a - kMem1 + n <= kMem1Size) || (a >= kMem2 && a - kMem2 + n <= kMem2Size);
@@ -234,6 +247,7 @@ void provide(std::span<const Provided> replacements) {
 }
 
 void set_idle(IdleHook hook) { g_idle = hook; }
+void set_time_base(uint64_t (*source)()) { g_time_base.store(source, std::memory_order_release); }
 void set_poll(IdleHook hook) { g_poll = hook; }
 void set_mmio(MmioRead read, MmioWrite write) {
     g->mmio_read = read;
@@ -244,6 +258,15 @@ Cpu new_cpu() {
     Cpu c;
     c.mem = g->memory.base();
     c.hooks = &kHooks;
+    // As a booted Wii runs its game (the apploader and OSInit's settings): supervisor mode with
+    // the FPU, translation and machine checks on (MSR 0xB032; interrupts are the runtime's), the
+    // caches and their fills on (HID0), the locked cache, the write-gather pipe, paired singles
+    // and their quantised loads on (HID2: this runtime always has the locked cache mapped, and
+    // HID2's DMA queue is always empty), FPSCR[NI] as PPCSetFpNonIEEEMode leaves it.
+    c.msr = 0x0000B032u;
+    c.hid0 = 0x0011C464u;
+    c.hid2 = 0xF0000000u;
+    c.fpscr = fp::kFpscrNI;
     return c;
 }
 

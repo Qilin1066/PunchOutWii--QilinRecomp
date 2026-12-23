@@ -1396,17 +1396,76 @@ void test_lift() {
     // Outside the slice: the reason, and where.
     LiftInput ps;
     ps.start = 0x80003000;
-    ps.insns = {{0x80003000, ppc::decode(0x100327ECu)}, {0x80003004, ppc::decode(0x4E800020u)}};  // dcbz_l r3,r4; blr
+    ps.insns = {{0x80003000, ppc::decode(0x44000002u)}, {0x80003004, ppc::decode(0x4E800020u)}};  // sc; blr
     const Lifted no = lift(ps);
-    CHECK(!no.ok && no.why == "locked cache (dcbz_l)" && no.why_at == 0x80003000);
+    CHECK(!no.ok && no.why == "system call" && no.why_at == 0x80003000);
+    // dcbz_l is lifted: the runtime keeps the locked cache mapped, so it zeroes the line.
+    ps.insns[0].second = ppc::decode(0x100327ECu);  // dcbz_l r3,r4
+    const Lifted zero_locked = lift(ps);
+    CHECK(zero_locked.ok && zero_locked.code.contains("zero_block(m, r3 + r4);"));
     // Paired singles: both halves from the old values, then written.
     LiftInput pa;
     pa.start = 0x80003000;
     pa.insns = {{0x80003000, ppc::decode(0x1021102Au)}, {0x80003004, ppc::decode(0x4E800020u)}};  // ps_add f1,f1,f2; blr
     const Lifted pl = lift(pa);
     CHECK(pl.ok && pl.code.contains("const double t0 = fp::single(fp::add(f1, f2)); const double t1 = fp::single(fp::add(p1, p2)); f1 = t0; p1 = t1;"));
-    std::string why;
-    CHECK(!in_slice(ppc::decode(0x7C632614u), &why) && why.contains("overflow-enable"));  // addo r3,r3,r4
+    // The overflow-enable forms: the operands kept before rD changes, then OV and the sticky SO,
+    // then the record form's CR0 (with the new SO).
+    const auto one = [](uint32_t w) {
+        LiftInput li;
+        li.start = 0x80003000;
+        li.insns = {{0x80003000, ppc::decode(w)}, {0x80003004, ppc::decode(0x4E800020u)}};
+        return lift(li);
+    };
+    CHECK(in_slice(ppc::decode(0x7C632614u)));  // addo r3,r3,r4
+    const Lifted addo = one(0x7C632615u);        // addo. r3,r3,r4
+    CHECK(addo.ok && addo.code.contains("{ const uint32_t x = r3, y = r4; r3 = x + y; ov = add_overflow(x, y, r3); so |= ov; cr0 = record(r3, so); }"));
+    const Lifted subfo = one(0x7C632450u);  // subfo r3,r3,r4
+    CHECK(subfo.ok && subfo.code.contains("x = ~r3, y = r4; r3 = x + y + 1u; ov = add_overflow(x, y, r3);"));
+    const Lifted divwo = one(0x7C6327D6u);  // divwo r3,r3,r4
+    CHECK(divwo.ok && divwo.code.contains("r3 = divw(x, y); ov = divw_overflow(x, y);"));
+    // The string forms: lswi r5,r3,6 is a word to r5 and two bytes to r6; lswx goes by XER[BC].
+    const Lifted lswi = one(0x7CA334AAu);
+    CHECK(lswi.ok && lswi.code.contains("r5 = read32(m, ea); r6 = string_word(m, ea + 4u, 2u);"));
+    const Lifted stswi = one(0x7CA335AAu);  // stswi r5,r3,6
+    CHECK(stswi.ok && stswi.code.contains("write32(m, ea, r5); string_put(m, ea + 4u, r6, 2u);"));
+    const Lifted lswx = one(0x7CA3242Au);  // lswx r5,r3,r4
+    CHECK(lswx.ok && lswx.code.contains("c.xer_bc & 0x7Fu") && lswx.code.contains("if (n > 4u) r6 = string_word(m, ea + 4u, n - 4u);") &&
+          lswx.code.contains("if (n > 124u) r4 = string_word("));  // (round past r31: rD + 31)
+    // The FPSCR instructions, each behind the FP-available check: mcrfs cr2,cr0; mffs f1; mtfsf 255,f1
+    // (every field, through write_fpscr, which traps on a mode lifted arithmetic hasn't); mtfsb1 3.
+    const Lifted mcrfs = one(0xFD000080u);
+    CHECK(mcrfs.ok && mcrfs.code.contains("cr2 = fp::move_fpscr_field(c, 0u);") && mcrfs.code.contains("kFloatingPointAvailable"));
+    const Lifted mffs = one(0xFC20048Eu);
+    CHECK(mffs.ok && mffs.code.contains("f1 = fp::from_bits(0xFFF8000000000000ull | c.fpscr);"));
+    const Lifted mtfsf = one(0xFDFE0D8Eu);
+    CHECK(mtfsf.ok && mtfsf.code.contains("fp::write_fpscr(c, static_cast<uint32_t>(fp::bits(f1)), 0xFFFFFFFFu, false)") &&
+          mtfsf.code.contains("unsupported FPSCR rounding or exception mode"));
+    const Lifted mtfsfi = one(0xFF80210Cu);  // mtfsfi 7,2: the low field only
+    CHECK(mtfsfi.ok && mtfsfi.code.contains("fp::write_fpscr(c, 0x00000002u, 0x0000000Fu, false)"));
+    const Lifted mtfsb1 = one(0xFC60004Cu);  // mtfsb1 3: OX, sticky
+    CHECK(mtfsb1.ok && mtfsb1.code.contains("fp::write_fpscr(c, 0x10000000u, 0x10000000u, true)"));
+    // The time base (mftb and mfspr TBL/TBU) from the runtime's clock.
+    const Lifted mftb = one(0x7C6C42E6u);  // mftb r3
+    CHECK(mftb.ok && mftb.code.contains("r3 = static_cast<uint32_t>(c.hooks->time_base());"));
+    const Lifted mftbu = one(0x7C6D42E6u);  // mftbu r3
+    CHECK(mftbu.ok && mftbu.code.contains("r3 = static_cast<uint32_t>(c.hooks->time_base() >> 32);"));
+    // The processor version (Broadway's; supervisor only), HID0, the decrementer, and the locked
+    // cache's DMA started by DMA_L; the MSR.
+    const Lifted pvr = one(0x7C7F42A6u);  // mfspr r3,PVR
+    CHECK(pvr.ok && pvr.code.contains("r3 = 0x00087102u;"));
+    const Lifted hid0 = one(0x7C70FBA6u);  // mtspr HID0,r3
+    CHECK(hid0.ok && hid0.code.contains("c.hid0 = r3 & ~Cpu::kInstructionCacheInvalidate;"));
+    const Lifted dec = one(0x7C7603A6u);  // mtspr DEC,r3
+    CHECK(dec.ok && dec.code.contains("c.write_decrementer(r3);"));
+    const Lifted dmal = one(0x7C7BE3A6u);  // mtspr DMA_L,r3
+    CHECK(dmal.ok && dmal.code.contains("lock_dma(c, 0x80003000u, r3);") && dmal.code.contains("Cpu::kProblemState"));
+    const Lifted msr = one(0x7C6000A6u);  // mfmsr r3
+    CHECK(msr.ok && msr.code.contains("r3 = c.msr;"));
+    CHECK(!in_slice(ppc::decode(0x7C7A02A6u)));  // mfspr r3,SRR0: still outside
+    // An update-form store goes through the function's Mem, not the Cpu's pointer again.
+    const Lifted stwu = one(0x94640008u);  // stwu r3,8(r4)
+    CHECK(stwu.ok && stwu.code.contains("write32(m, ea, r3); r4 = ea;") && !stwu.code.contains("(c, ea,"));
     // Single mode with fmr to itself (a no-op, naming no register): it isn't a read of the
     // register, which would check a float the function never declares (qilin_seqtest found it).
     LiftInput self;
@@ -1954,6 +2013,15 @@ void test_cfg_switches() {
                  {0x800032FC, blr}})
             c.code.push_back(w);
         CHECK(proven_two(run_switch(c), 0x800032F0, 0x800032F8));
+        // A compare into another CR field in between leaves the proof as it was (cmpwi cr1,r4,0) ...
+        SwitchCase other = c;
+        other.code[5].second = 0x2C840000;
+        CHECK(proven_two(run_switch(other), 0x800032F0, 0x800032F8));
+        // ... but one into cr0 means the bgt no longer tests the bound (cmpwi r4,0).
+        SwitchCase clobbered = c;
+        clobbered.code[5].second = 0x2C040000;
+        const auto f = run_switch(clobbered);
+        CHECK(f && (f->jtabs.empty() || !f->jtabs[0].proven));
     }
     // The GameCube SDK's shape (GXSetVtxDescv): the table's whole address in a
     // register set before a loop that is entered by a jump to its condition
@@ -2131,6 +2199,162 @@ void test_poll_loops() {
     CHECK(!loop({0x2C1F0000, 0x4082000C, 0x38600001, 0x48000014, 0x80630000, 0x2C030000, 0x4082FFE8}));
     // bdnz counts down CTR: a delay loop, not a poll.
     CHECK(!loop({0x800DC7B8, 0x4200FFF8}));
+    // A CR field carried from the pass before: beq cr1,+8 tests what the last pass's
+    // cmpwi cr1,r3,0 left; then lwz r0,-14408(r13); cmpwi r0,0; beq back.
+    CHECK(!loop({0x41860008, 0x2C830000, 0x800DC7B8, 0x2C000000, 0x4182FFF0}));
+    // ... but compared first in the same pass, it isn't carried.
+    CHECK(loop({0x2C830000, 0x41860008, 0x38A00000, 0x800DC7B8, 0x2C000000, 0x4182FFEC}));  // (li r5,0 skipped)
+    // An overflow-enable form sets the sticky SO, which the next pass's compare copies: addo r4,r3,r3.
+    CHECK(!loop({0x800DC7B8, 0x7C831E14, 0x2C000000, 0x4182FFF4}));
+    // A wait on the time base is a delay, not a poll of memory: mftb r3; lwz r0,..; cmpw; blt back.
+    CHECK(!loop({0x7C6C42E6, 0x800DC7B8, 0x7C001800, 0x4180FFF4}));
+}
+
+// The helpers behind the overflow-enable forms, the FPSCR instructions, the string forms and the
+// locked cache's DMA (MEM1 and MEM2).
+void test_cpu_helpers() {
+    namespace rt = ::qilin::rt;
+    CHECK(rt::add_overflow(0x7FFFFFFFu, 1u, 0x80000000u) == 1 && rt::add_overflow(1u, 2u, 3u) == 0);
+    CHECK(rt::add_overflow(0x80000000u, 0x80000000u, 0u) == 1 && rt::add_overflow(0xFFFFFFFFu, 1u, 0u) == 0);
+    CHECK(rt::add_overflow(~1u, 0x80000000u, 0x7FFFFFFFu) == 1);  // subfo: 0x80000000 - 1
+    CHECK(rt::mullw_overflow(0x10000u, 0x8000u) == 1 && rt::mullw_overflow(0xFFFF0000u, 0x8000u) == 0);
+    CHECK(rt::divw_overflow(0x80000000u, 0xFFFFFFFFu) == 1 && rt::divw_overflow(5u, 0u) == 1 && rt::divw_overflow(5u, 2u) == 0);
+    {
+        rt::Cpu c{};
+        c.fpscr = 0xA1000000u;  // FX, VX, VXSNAN
+        CHECK(rt::fp::move_fpscr_field(c, 0) == 0xAu && c.fpscr == 0x21000000u);  // FX cleared; VX stays (VXSNAN)
+        CHECK(rt::fp::move_fpscr_field(c, 1) == 0x1u && c.fpscr == 0u);           // VXSNAN cleared, so VX too
+        c.fpscr = 0x000000F8u | 0x4000u;  // the enables and FPRF: copied, never cleared
+        CHECK(rt::fp::move_fpscr_field(c, 7) == 0x8u && rt::fp::move_fpscr_field(c, 4) == 0x4u && c.fpscr == 0x000040F8u);
+        // write_fpscr: NI may be set, an enable or a rounding direction can't; the summaries are worked out.
+        c.fpscr = 0;
+        CHECK(rt::fp::write_fpscr(c, 0x00000004u, 0xFFFFFFFFu) && c.fpscr == 0x00000004u);
+        CHECK(!rt::fp::write_fpscr(c, 0x00000080u, 0x000000F0u) && c.fpscr == 0x00000004u);  // VE
+        CHECK(!rt::fp::write_fpscr(c, 0x00000001u, 0x0000000Fu) && c.fpscr == 0x00000004u);  // round toward zero
+        CHECK(rt::fp::write_fpscr(c, 0x61000800u, 0xFFFFFFFFu) && c.fpscr == 0x21000000u);   // FEX, bit 20 dropped; VX from VXSNAN
+        c.fpscr = 0;
+        CHECK(rt::fp::write_fpscr(c, 0x10000000u, 0x10000000u, true) && c.fpscr == 0x90000000u);  // mtfsb1 OX: FX too
+        CHECK(rt::fp::write_fpscr(c, 0x10000000u, 0x10000000u, true) && c.fpscr == 0x90000000u);  // (already set: no change)
+    }
+    rt::GuestMemory mem;
+    const bool mapped = mem.reserve() && mem.commit(0x80000000u, 0x01800000u) && mem.commit(0x90000000u, 0x10000u) &&
+                        mem.commit(0xE0000000u, 0x4000u);
+    CHECK(mapped);
+    if (!mapped) return;
+    rt::Cpu c{};
+    c.mem = mem.base();
+    const rt::Mem m{c.mem, c};
+    for (uint32_t k = 0; k < 8; ++k) c.mem[0x80100000u + k] = static_cast<uint8_t>(k + 1);
+    CHECK(rt::string_word(m, 0x80100000u, 3) == 0x01020300u && rt::string_word(m, 0x80100004u, 4) == 0x05060708u);
+    rt::string_put(m, 0x80100010u, 0xAABBCCDDu, 2);
+    CHECK(c.mem[0x80100010u] == 0xAA && c.mem[0x80100011u] == 0xBB && c.mem[0x80100012u] == 0);
+    // Two lines from memory to the locked cache (DMA_LD), then one back to another place.
+    for (uint32_t k = 0; k < 64; ++k) c.mem[0x80200000u + k] = static_cast<uint8_t>(k * 3 + 1);
+    c.dmau = 0x00200000u;
+    rt::lock_dma(c, 0x80003000u, 0xE0000100u | 2u << 2 | 16u | 2u);
+    CHECK(std::memcmp(c.mem + 0xE0000100u, c.mem + 0x80200000u, 64) == 0 && c.mem[0xE0000140u] == 0 && !(c.dmal & 2u));
+    c.mem[0xE0000100u] = 0x5A;
+    c.dmau = 0x80300000u;  // (an effective address: the physical part is used)
+    rt::lock_dma(c, 0x80003000u, 0xE0000100u | 1u << 2 | 2u);
+    CHECK(c.mem[0x80300000u] == 0x5A && c.mem[0x8030001Fu] == c.mem[0x8020001Fu] && c.mem[0x80300020u] == 0);
+    // MEM2 (physical 0x10000000, the cached 0x90000000): a line there and back.
+    c.dmau = 0x10000040u;
+    rt::lock_dma(c, 0x80003000u, 0xE0000200u | 1u << 2 | 2u);  // locked cache to MEM2
+    CHECK(c.mem[0x90000040u] == c.mem[0xE0000200u] && std::memcmp(c.mem + 0x90000040u, c.mem + 0xE0000200u, 32) == 0);
+    // Without T, DMA_L is only written.
+    rt::lock_dma(c, 0x80003000u, 0xE0000000u | 16u);
+    CHECK(c.dmal == 0xE0000010u && c.mem[0xE0000000u] == 0);
+}
+
+// The floating-point record forms (fp::record, fp::record_pair) and the compares' exception bits:
+// what each sets in the FPSCR, and CR1 (FX, FEX, VX, OX); and how the lifter emits them.
+void test_fp_record() {
+    namespace fp = ::qilin::rt::fp;
+    using R = fp::Rec;
+    const double inf = std::numeric_limits<double>::infinity(), qnan = std::numeric_limits<double>::quiet_NaN();
+    const double snan = fp::from_bits(0x7FF0000000000001ull);
+    uint32_t f = 0;
+    // Inexact (rounded down): XX, FI, FX; FPRF +normal.
+    CHECK(fp::record(f, R::kAdd, false, 1.0, 0x1p-60, 0.0, fp::flush(fp::add(1.0, 0x1p-60))) == 0x8u && f == 0x82024000u);
+    // XX already set: nothing new, so no FX; FR and FI are the instruction's own.
+    f = 0x02000000u;
+    CHECK(fp::record(f, R::kAdd, false, 1.0, 0x1p-60, 0.0, 1.0) == 0x0u && f == 0x02024000u);
+    // inf - inf: VXISI (and VX), a quiet NaN's FPRF, FR and FI clear.
+    f = 0x00060000u;
+    CHECK(fp::record(f, R::kSub, false, inf, inf, 0.0, fp::sub(inf, inf)) == 0xAu && f == 0xA0811000u);
+    // 1 / 0: ZX (not in CR1), +infinity. (The zero through a volatile: MSVC refuses a constant division by zero.)
+    volatile double zero_v = 0.0;
+    const double zero = zero_v;
+    f = 0;
+    CHECK(fp::record(f, R::kDiv, false, 1.0, 0.0, 0.0, fp::div(1.0, zero)) == 0x8u && f == 0x84005000u);
+    // 0 / 0 and inf * 0.
+    f = 0;
+    CHECK(fp::record(f, R::kDiv, false, 0.0, 0.0, 0.0, fp::div(0.0, zero)) == 0xAu && (f & 0x00200000u));
+    f = 0;
+    CHECK(fp::record(f, R::kMul, false, inf, 0.0, 0.0, fp::mul(inf, 0.0)) == 0xAu && (f & 0x00100000u));
+    // Overflow: OX, XX, FI; +infinity.
+    f = 0;
+    const double big = std::numeric_limits<double>::max();
+    CHECK(fp::record(f, R::kMul, false, big, 0.0, 2.0, fp::flush(fp::mul(big, 2.0))) == 0x9u && f == 0x92025000u);
+    // A tiny double result flushed to zero (NI): UX, XX, FI; +zero.
+    f = 0;
+    CHECK(fp::record(f, R::kMul, false, 0x1p-1000, 0.0, 0x1p-30, fp::flush(fp::mul(0x1p-1000, 0x1p-30))) == 0x8u && f == 0x8A022000u);
+    // Single precision: rounded down (1 + 2^-30), then up (1 + 0.75 of a single's ulp): FR.
+    f = 0;
+    CHECK(fp::record(f, R::kAdd, true, 1.0, 0x1p-30, 0.0, fp::single(fp::add(1.0, 0x1p-30))) == 0x8u && f == 0x82024000u);
+    f = 0;
+    CHECK(fp::record(f, R::kAdd, true, 1.0, 3 * 0x1p-25, 0.0, fp::single(fp::add(1.0, 3 * 0x1p-25))) == 0x8u && f == 0x82064000u);
+    // An exact fmadd sets no exception, FPRF -normal for fnmadd's negated result.
+    f = 0;
+    CHECK(fp::record(f, R::kMadd, false, 2.0, 1.0, 3.0, fp::neg_unless_nan(fp::flush(fp::madd(2.0, 3.0, 1.0, false))), true) == 0 && f == 0x8000u);
+    // A signalling NaN operand: VXSNAN.
+    f = 0;
+    CHECK(fp::record(f, R::kAdd, false, snan, 1.0, 0.0, fp::add(snan, 1.0)) == 0xAu && f == 0xA1011000u);
+    // fctiw: 3.5 to 4 is inexact and rounded up (FPRF left alone); a NaN is VXCVI.
+    f = 0x4000u;
+    CHECK(fp::record(f, R::kToInt, false, 0.0, 3.5, 0.0, fp::to_int(3.5, false)) == 0x8u && f == 0x82064000u);
+    f = 0;
+    CHECK(fp::record(f, R::kToInt, false, 0.0, qnan, 0.0, fp::to_int(qnan, false)) == 0xAu && f == 0xA0000100u);
+    // frsqrte of a negative number: VXSQRT; of zero: ZX.
+    f = 0;
+    CHECK(fp::record(f, R::kRsqrte, false, 0.0, -1.0, 0.0, fp::estimate_rsqrt(-1.0)) == 0xAu && f == 0xA0011200u);
+    f = 0;
+    CHECK(fp::record(f, R::kRsqrte, false, 0.0, 0.0, 0.0, fp::estimate_rsqrt(0.0)) == 0x8u && (f & 0x04000000u));
+    // The moves change nothing: CR1 is the FPSCR as it stands.
+    f = 0xA0811000u;
+    CHECK(fp::record(f, R::kMove, false, 0.0, 1.0, 0.0, 1.0) == 0xAu && f == 0xA0811000u);
+    // A pair: exceptions from both halves, FPRF from ps0.
+    f = 0;
+    CHECK(fp::record_pair(f, R::kAdd, 1.0, 1.0, 0.0, 2.0, R::kAdd, inf, -inf, 0.0, fp::add(inf, -inf)) == 0xAu && f == 0xA0804000u);
+    // Compares: a quiet NaN sets nothing for fcmpu, VXVC for fcmpo; a signalling one VXSNAN.
+    f = 0;
+    CHECK(fp::compare(f, 1.0, qnan, false) == 1 && f == 0);
+    CHECK(fp::compare(f, 1.0, 2.0, true) == 8 && f == 0);
+    CHECK(fp::compare(f, qnan, 1.0, true) == 1 && f == 0xA0080000u);
+    f = 0;
+    CHECK(fp::compare(f, snan, 1.0, false) == 1 && f == 0xA1000000u);
+    f = 0;
+    CHECK(fp::compare_s(f, 1.0f, fp::ffrom(0x7F800001u), false) == 1 && f == 0xA1000000u);  // (a float's signalling NaN too)
+
+    // The lifter: no longer outside the slice; operands copied first, then CR1 from the helper.
+    const auto one = [](uint32_t w) {
+        LiftInput li;
+        li.start = 0x80003000;
+        li.insns = {{0x80003000, ppc::decode(w)}, {0x80003004, ppc::decode(0x4E800020u)}};
+        return lift(li);
+    };
+    CHECK(in_slice(ppc::decode(0xFC21102Bu)) && in_slice(ppc::decode(0x1021102Bu)));
+    const Lifted fadd = one(0xFC21102Bu);  // fadd. f1,f1,f2
+    CHECK(fadd.ok && fadd.code.contains("const double o0 = f1, o1 = f2, o2 = 0.0; f1 = fp::flush(fp::add(f1, f2)); cr1 = fp::record(c.fpscr, fp::Rec::kAdd, false, o0, o1, o2, f1, false);"));
+    const Lifted ps = one(0x1021102Bu);  // ps_add. f1,f1,f2
+    CHECK(ps.ok && ps.code.contains("fp::record_pair(c.fpscr, fp::Rec::kAdd, o0, o1, o2, f1, fp::Rec::kAdd, o3, o4, o5, p1, false)"));
+    CHECK(!ps.code.contains("float f1"));  // (double mode)
+    const Lifted fmr = one(0xFC201091u);  // fmr. f1,f2
+    CHECK(fmr.ok && fmr.code.contains("f1 = f2; cr1 = c.fpscr >> 28;"));
+    const Lifted fnmadds = one(0xEC2218FFu);  // fnmadds. f1,f2,f3,f3
+    CHECK(fnmadds.ok && fnmadds.code.contains("fp::Rec::kMadd, true,") && fnmadds.code.contains(", true); }"));
+    const Lifted fcmpo = one(0xFC811040u);  // fcmpo cr1,f1,f2
+    CHECK(fcmpo.ok && (fcmpo.code.contains("cr1 = fp::compare(c.fpscr, f1, f2, true);") || fcmpo.code.contains("cr1 = fp::compare_s(c.fpscr, f1, f2, true);")));
 }
 
 // Single mode's psq_l and psq_st (rt::psq_load_s, psq_store_s) at a GQR other than GQR0, inline
@@ -2515,6 +2739,8 @@ int main(int argc, char** argv) {
     test_fp();
     test_fp_single_mode();
     test_poll_loops();
+    test_cpu_helpers();
+    test_fp_record();
     if (failures) {
         std::println(stderr, "{} check(s) failed", failures);
         return 1;

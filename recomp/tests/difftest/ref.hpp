@@ -18,6 +18,7 @@ namespace qilin::ref {
 struct State {
     uint32_t gpr[32] = {};
     uint32_t cr = 0, xer = 0, lr = 0, ctr = 0;
+    uint32_t fpscr = 0;  // (the FPU is taken as available: the test runs with MSR[FP] set)
     uint32_t gqr[8] = {};
     uint64_t ps0[32] = {}, ps1[32] = {};  // FPRs as bit patterns
     bool reserve = false;

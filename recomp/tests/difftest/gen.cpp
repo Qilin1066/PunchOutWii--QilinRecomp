@@ -80,11 +80,15 @@ int main(int argc, char** argv) {
         bare.op = s.op;
         bare.word = s.match;
         if (!in_slice(bare, nullptr) && s.op != Op::mfspr && s.op != Op::mtspr) continue;  // SPRs are picked below
+        // Not the time base, the MSR, nor the cache instructions that need the supervisor state or
+        // the locked cache: the reference has neither (recomp/tests/tests.cpp checks them).
+        if (s.op == Op::mftb || s.op == Op::mfmsr || s.op == Op::mtmsr || s.op == Op::dcbi || s.op == Op::dcbz_l) continue;
         int made = 0;
         for (int tries = 0; made < per && tries < per * 400; ++tries) {
             uint32_t w = s.match;
             for (ppc::Opnd o : s.operands) w |= rng() & ppc::field_mask(o);
             if (s.flags & ppc::kRc) w |= rng() & 1;
+            if (s.flags & ppc::kOe) w |= rng() & 0x400;  // the overflow-enable forms too
             if (s.op == Op::mfspr || s.op == Op::mtspr) {
                 static const unsigned sprs[] = {1, 8, 9, 912, 913, 914, 915, 916, 917, 918, 919};
                 const unsigned n = sprs[rng() % std::size(sprs)];
@@ -101,6 +105,8 @@ int main(int argc, char** argv) {
                         w = (w & 0xFFFF0000u) | (static_cast<uint32_t>(static_cast<int32_t>(rng() % 1024) - 512) & 0xFFFF);
                         if (ppc::decode(w).op != s.op) continue;
                     }
+                } else if (s.op == Op::lswi || s.op == Op::stswi) {
+                    if (in.ra() == 0) continue;  // the address would be 0 (rB's field is the count)
                 } else if (in.ra() == in.rb()) {
                     continue;  // base and index the same register: no one value serves as both
                 }

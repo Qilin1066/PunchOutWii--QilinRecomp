@@ -112,7 +112,9 @@ uint32_t random_insn(bool callee) {
             default: w |= static_cast<uint32_t>(g_rng()) & ppc::field_mask(o); break;
             }
         }
-        if (s.flags & ppc::kRc) w |= g_rng() & 1;
+        // (A floating-point record form only now and then: it keeps its function out of single mode.)
+        if (s.flags & ppc::kRc) w |= (s.flags & ppc::kFloat) ? static_cast<uint32_t>(below(32) == 0) : static_cast<uint32_t>(g_rng() & 1);
+        if ((s.flags & ppc::kOe) && below(4) == 0) w |= 0x400;  // now and then an overflow-enable form (SO is sticky)
         if (s.op == Op::mfspr || s.op == Op::mtspr) {
             // (CTR is read only: the loops count with it. Not LR in a callee. A GQR is written from r26.)
             static const unsigned from[] = {1, 8, 9, 912, 913, 914, 915, 916, 917, 918, 919};
@@ -307,7 +309,13 @@ int main(int argc, char** argv) {
     const unsigned psq_count = argc > 4 ? static_cast<unsigned>(std::atoi(argv[4])) : 400;
     if (argc > 5) g_rng.seed(static_cast<unsigned>(std::strtoul(argv[5], nullptr, 10)));
     for (const ppc::Spec& s : ppc::specs()) {
-        if (s.op == Op::invalid || (s.flags & ppc::kBranch) || s.op == Op::lmw) continue;
+        // Not lmw, nor the string forms (they write registers from rD on, the bases among them); not
+        // the FPSCR's instructions, the time base, the MSR or the supervisor cache instructions
+        // (the sequence runs have no FPU-enabled MSR or clock: recomp/tests/tests.cpp checks them).
+        if (s.op == Op::invalid || (s.flags & ppc::kBranch) || s.op == Op::lmw || s.op == Op::lswi || s.op == Op::lswx || s.op == Op::stswi ||
+            s.op == Op::stswx || s.op == Op::mffs || s.op == Op::mtfsf || s.op == Op::mtfsfi || s.op == Op::mtfsb0 || s.op == Op::mtfsb1 ||
+            s.op == Op::mcrfs || s.op == Op::mftb || s.op == Op::mfmsr || s.op == Op::mtmsr || s.op == Op::dcbi || s.op == Op::dcbz_l)
+            continue;
         Insn bare;
         bare.op = s.op;
         bare.word = s.match;

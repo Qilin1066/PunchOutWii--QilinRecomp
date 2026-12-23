@@ -50,7 +50,7 @@ void on_replaced(rt::Cpu&, uint32_t f) {
 }
 unsigned g_polls = 0;
 void on_poll(rt::Cpu&) { ++g_polls; }  // (leaves the Cpu as it found it, as the runtime's must)
-const rt::CpuHooks kHooks{slow_read, slow_write, on_call, on_trap, on_replaced, [](rt::Cpu&) {}, on_poll};
+const rt::CpuHooks kHooks{slow_read, slow_write, on_call, on_trap, on_replaced, [](rt::Cpu&) {}, on_poll, [] { return uint64_t{0}; }};
 
 // The program on the reference interpreter: branches here, everything else ref::step.
 // False if it runs away (a generator bug: the loops are bounded).

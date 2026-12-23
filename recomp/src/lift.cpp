@@ -16,7 +16,30 @@ std::string fn_name(uint32_t address) { return std::format("fn_{:08X}", address)
 
 namespace {
 
-constexpr unsigned kXer = 1, kLr = 8, kCtr = 9, kGqr0 = 912;
+constexpr unsigned kDec = 22, kTbl = 268, kTbu = 269, kPvr = 287;
+constexpr unsigned kXer = 1, kLr = 8, kCtr = 9, kGqr0 = 912, kHid2 = 920, kDmaU = 922, kDmaL = 923, kHid0 = 1008, kL2cr = 1017;
+constexpr unsigned kMmcr0 = 952, kPmc1 = 953, kPmc2 = 954, kMmcr1 = 956, kPmc3 = 957, kPmc4 = 958;
+
+// The supervisor registers lifted code may read and write (cpu.hpp's Cpu keeps them), as the
+// expression that reads one; empty for any other.
+constexpr std::string_view supervisor_register(unsigned spr) {
+    switch (spr) {
+    case kDec: return "c.read_decrementer()";
+    case kHid0: return "c.hid0";
+    case kHid2: return "c.hid2";
+    case kL2cr: return "c.l2cr";
+    case kMmcr0: return "c.mmcr0";
+    case kMmcr1: return "0u";  // (no events are counted: written only as 0)
+    case kPmc1: return "c.pmc[0]";
+    case kPmc2: return "c.pmc[1]";
+    case kPmc3: return "c.pmc[2]";
+    case kPmc4: return "c.pmc[3]";
+    case kPvr: return "0x00087102u";  // Broadway's processor version (read only)
+    case kDmaU: return "c.dmau";
+    case kDmaL: return "c.dmal";
+    default: return {};
+    }
+}
 
 // The mask rlwinm and friends build from MB and ME (IBM bit numbering).
 uint32_t rot_mask(unsigned mb, unsigned me) {
@@ -53,28 +76,18 @@ bool in_slice(const Insn& in, std::string* why) {
     };
     if (!in.valid()) return no(std::format("an invalid word ({:08X})", in.word));
     const ppc::Spec& s = ppc::spec(in.op);
-    if (s.flags & ppc::kPaired) {
-        if (in.op == Op::dcbz_l) return no("locked cache (dcbz_l)");
-        if ((s.flags & ppc::kRc) && in.rc()) return no(std::format("paired-single record form ({}.)", s.name));
-    }
-    if (s.flags & ppc::kFloat) {
-        switch (in.op) {
-        case Op::mffs: case Op::mtfsf: case Op::mtfsfi: case Op::mtfsb0: case Op::mtfsb1: case Op::mcrfs:
-            return no(std::format("FPSCR access ({})", s.name));
-        default: break;
-        }
-        if ((s.flags & ppc::kRc) && in.rc()) return no(std::format("floating-point record form ({}.)", s.name));
-    }
-    if (s.flags & ppc::kPrivileged) return no(std::format("privileged ({})", s.name));
-    if ((s.flags & ppc::kOe) && in.oe()) return no(std::format("overflow-enable form ({}o)", s.name));
+    // (The FPSCR instructions, the floating-point and paired-single record forms, the overflow-enable
+    // and string forms are lifted: cpu.hpp's fp::record, write_fpscr, add_overflow, string_word.)
+    if ((s.flags & ppc::kPrivileged) && in.op != Op::mfmsr && in.op != Op::mtmsr && in.op != Op::dcbi)
+        return no(std::format("privileged ({})", s.name));
     switch (in.op) {
-    case Op::lswi: case Op::lswx: case Op::stswi: case Op::stswx: return no("string load/store");
     case Op::sc: return no("system call");
-    case Op::mftb: return no("time base");
+    case Op::mftb: return (in.spr() == kTbl || in.spr() == kTbu) || no("invalid time-base selector");
     case Op::eciwx: case Op::ecowx: return no("external control");
     case Op::mfspr: case Op::mtspr: {
         const unsigned n = in.spr();
-        if (n == kXer || n == kLr || n == kCtr || (n >= kGqr0 && n < kGqr0 + 8)) return true;
+        if (in.op == Op::mfspr && (n == kTbl || n == kTbu)) return true;
+        if (n == kXer || n == kLr || n == kCtr || (n >= kGqr0 && n < kGqr0 + 8) || !supervisor_register(n).empty()) return true;
         return no(std::format("special-purpose register {}", n));
     }
     default: return true;
@@ -268,6 +281,9 @@ struct SingleInfo {
     std::vector<uint64_t> store_cpu;  // per store: the halves it takes as the register stands (not all ours)
 };
 
+// fcmpo and ps_cmpo0/1, which also note an unordered compare in VXVC (fp::compare's argument).
+const char* ordered(Op op) { return op == Op::fcmpo || op == Op::ps_cmpo0 || op == Op::ps_cmpo1 ? "true" : "false"; }
+
 bool double_store(Op op) { return op == Op::stfd || op == Op::stfdx || op == Op::stfdu || op == Op::stfdux; }
 bool double_load(Op op) { return op == Op::lfd || op == Op::lfdx || op == Op::lfdu || op == Op::lfdux; }
 
@@ -285,6 +301,8 @@ SingleInfo analyse_single(const LiftInput& f) {
     std::vector<std::vector<size_t>> succ(n), pred(n);
     for (size_t k = 0; k < n; ++k) {
         const auto& [a, in] = f.insns[k];
+        // A floating-point record form works out its FPSCR from doubles (fp::record): double mode.
+        if ((ppc::spec(in.op).flags & (ppc::kFloat | ppc::kRc)) == (ppc::kFloat | ppc::kRc) && in.rc()) return info;
         if (double_store(in.op)) {
             if (f.single_leaf_only) return info;
             // (reads the register as it stands, single or not: no use, no definition)
@@ -1147,9 +1165,11 @@ private:
         case Op::fnabs: return one(d, std::format("fp::nabs_s({})", F(b)));
         case Op::fsel: return one(d, std::format("{} >= -0.0f ? {} : {}", F(a), F(cr), F(b)));
         case Op::fcmpu: case Op::fcmpo: case Op::ps_cmpu0: case Op::ps_cmpo0:
-            line(std::format("{} = fp::compare_s({}, {});", CR(in.crfd()), F(a), F(b)));
+            line(std::format("{} = fp::compare_s(c.fpscr, {}, {}, {});", CR(in.crfd()), F(a), F(b), ordered(in.op)));
             return true;
-        case Op::ps_cmpu1: case Op::ps_cmpo1: line(std::format("{} = fp::compare_s({}, {});", CR(in.crfd()), P(a), P(b))); return true;
+        case Op::ps_cmpu1: case Op::ps_cmpo1:
+            line(std::format("{} = fp::compare_s(c.fpscr, {}, {}, {});", CR(in.crfd()), P(a), P(b), ordered(in.op)));
+            return true;
         case Op::lfs: return fill(out, d, std::format("fp::ffrom(read32(m, {}))", ea_d()));
         case Op::lfsx: return fill(out, d, std::format("fp::ffrom(read32(m, {}))", ea_x()));
         case Op::lfsu: case Op::lfsux: {
@@ -1320,14 +1340,94 @@ private:
             if (cpu & (F0(b) | F0(cr))) return dbl(std::format("{} >= -0.0 ? {} : {}", v(a), v(cr), v(b)));
             return line(std::format("{}{}", set_ps0(d, std::format("{} >= -0.0 ? {} : {}", v(a), F(cr), F(b))), wrote(F0(d))));
         case Op::fcmpu: case Op::fcmpo: case Op::ps_cmpu0: case Op::ps_cmpo0:
-            return line(std::format("{} = fp::compare({}, {});", CR(in.crfd()), v(a), v(b)));
-        case Op::ps_cmpu1: case Op::ps_cmpo1: return line(std::format("{} = fp::compare({}, {});", CR(in.crfd()), vp(a), vp(b)));
+            return line(std::format("{} = fp::compare(c.fpscr, {}, {}, {});", CR(in.crfd()), v(a), v(b), ordered(in.op)));
+        case Op::ps_cmpu1: case Op::ps_cmpo1:
+            return line(std::format("{} = fp::compare(c.fpscr, {}, {}, {});", CR(in.crfd()), vp(a), vp(b), ordered(in.op)));
         case Op::stfs: case Op::stfsx: case Op::stfsu: case Op::stfsux: return mem(std::format("write32(m, ea, fp::store_single({}));", v(d)));
         case Op::stfiwx: return mem(std::format("write32(m, ea, static_cast<uint32_t>(fp::bits({})));", v(d)));
         default:
             error_ = std::format("single mode: {} with a double in the Cpu", ppc::spec(in.op).name);
             return false;
         }
+    }
+
+    // A floating-point or paired-single record form ("fadd.", "ps_add." and the rest; double
+    // mode only, analyse_single sees to that): the instruction as without the record bit, on
+    // copies of its operands taken first (frD may be one of them), then fp::record with what
+    // it computed, for the FPSCR and CR1.
+    bool float_record(uint32_t pc, const Insn& in, std::string& out) {
+        Insn plain = in;
+        plain.word &= ~1u;
+        std::string body;
+        if (!insn(pc, plain, body)) return false;
+        while (!body.empty() && (body.back() == '\n' || body.back() == ' ')) body.pop_back();
+        while (!body.empty() && body.front() == ' ') body.erase(body.begin());
+        const unsigned d = in.rd(), a = in.ra(), b = in.rb(), cc = in.rc_reg();
+        // One half's computation: its kind, and its operands (frA, frB, frC; "0.0" where none).
+        struct Half {
+            const char* rec = "kMove";
+            std::string x = "0.0", y = "0.0", z = "0.0";
+        };
+        Half h0, h1;
+        bool is_single = false, negated = false;
+        const bool paired = (ppc::spec(in.op).flags & ppc::kPaired) != 0;
+        auto both = [&](const char* rec, bool ua, bool ub, bool uc, bool c0_only = false, bool c1_only = false) {
+            h0.rec = h1.rec = rec;
+            if (ua) h0.x = F(a), h1.x = P(a);
+            if (ub) h0.y = F(b), h1.y = P(b);
+            if (uc) h0.z = c1_only ? P(cc) : F(cc), h1.z = c0_only ? F(cc) : P(cc);
+        };
+        switch (in.op) {
+        case Op::fadds: case Op::fsubs: case Op::fmuls: case Op::fdivs: case Op::fmadds: case Op::fmsubs: case Op::fnmadds:
+        case Op::fnmsubs: case Op::frsp: case Op::fres:
+            is_single = true;
+            break;
+        default: break;
+        }
+        switch (in.op) {
+        case Op::fadd: case Op::fadds: h0 = {"kAdd", F(a), F(b), "0.0"}; break;
+        case Op::fsub: case Op::fsubs: h0 = {"kSub", F(a), F(b), "0.0"}; break;
+        case Op::fmul: case Op::fmuls: h0 = {"kMul", F(a), "0.0", F(cc)}; break;
+        case Op::fdiv: case Op::fdivs: h0 = {"kDiv", F(a), F(b), "0.0"}; break;
+        case Op::fnmadd: case Op::fnmadds: negated = true; [[fallthrough]];
+        case Op::fmadd: case Op::fmadds: h0 = {"kMadd", F(a), F(b), F(cc)}; break;
+        case Op::fnmsub: case Op::fnmsubs: negated = true; [[fallthrough]];
+        case Op::fmsub: case Op::fmsubs: h0 = {"kMsub", F(a), F(b), F(cc)}; break;
+        case Op::frsp: h0 = {"kRound", "0.0", F(b), "0.0"}; break;
+        case Op::fres: h0 = {"kRes", "0.0", F(b), "0.0"}; break;
+        case Op::frsqrte: h0 = {"kRsqrte", "0.0", F(b), "0.0"}; break;
+        case Op::fctiw: h0 = {"kToInt", "0.0", F(b), "0.0"}; break;
+        case Op::fctiwz: h0 = {"kToIntZ", "0.0", F(b), "0.0"}; break;
+        case Op::ps_add: both("kAdd", true, true, false); break;
+        case Op::ps_sub: both("kSub", true, true, false); break;
+        case Op::ps_div: both("kDiv", true, true, false); break;
+        case Op::ps_mul: both("kMul", true, false, true); break;
+        case Op::ps_muls0: both("kMul", true, false, true, true); break;
+        case Op::ps_muls1: both("kMul", true, false, true, false, true); break;
+        case Op::ps_nmadd: negated = true; [[fallthrough]];
+        case Op::ps_madd: both("kMadd", true, true, true); break;
+        case Op::ps_nmsub: negated = true; [[fallthrough]];
+        case Op::ps_msub: both("kMsub", true, true, true); break;
+        case Op::ps_madds0: both("kMadd", true, true, true, true); break;
+        case Op::ps_madds1: both("kMadd", true, true, true, false, true); break;
+        case Op::ps_sum0: h0 = {"kAdd", F(a), P(b), "0.0"}, h1 = {"kRound", "0.0", P(cc), "0.0"}; break;
+        case Op::ps_sum1: h0 = {"kRound", "0.0", F(cc), "0.0"}, h1 = {"kAdd", F(a), P(b), "0.0"}; break;
+        case Op::ps_res: both("kRes", false, true, false); break;
+        case Op::ps_rsqrte: both("kRsqrte", false, true, false); break;
+        default: break;  // the moves, sign changes and selects: kMove
+        }
+        if (std::string_view(h0.rec) == "kMove" && std::string_view(h1.rec) == "kMove") {
+            out = std::format("    {} {} = c.fpscr >> 28;\n", body, CR(1));
+            return true;
+        }
+        // The operands, as they were.
+        std::string saves = std::format("const double o0 = {}, o1 = {}, o2 = {};", h0.x, h0.y, h0.z);
+        if (paired) saves += std::format(" const double o3 = {}, o4 = {}, o5 = {};", h1.x, h1.y, h1.z);
+        const std::string call = paired
+            ? std::format("fp::record_pair(c.fpscr, fp::Rec::{}, o0, o1, o2, {}, fp::Rec::{}, o3, o4, o5, {}, {})", h0.rec, F(d), h1.rec, P(d), negated)
+            : std::format("fp::record(c.fpscr, fp::Rec::{}, {}, o0, o1, o2, {}, {})", h0.rec, is_single, F(d), negated);
+        out = std::format("    {{ {} {} {} = {}; }}\n", saves, body, CR(1), call);
+        return true;
     }
 
     std::string trap(uint32_t pc, const char* why) {
@@ -1337,6 +1437,9 @@ private:
     bool insn(uint32_t pc, const Insn& in, std::string& out) {
         if (single_ && mixed()) return mixed_insn(in, out);
         if (single_ && single_insn(in, out)) return true;
+        if ((ppc::spec(in.op).flags & (ppc::kFloat | ppc::kRc)) == (ppc::kFloat | ppc::kRc) && in.rc() && in.op != Op::mffs &&
+            in.op != Op::mtfsf && in.op != Op::mtfsfi && in.op != Op::mtfsb0 && in.op != Op::mtfsb1)
+            return float_record(pc, in, out);
         const unsigned d = in.rd(), a = in.ra(), b = in.rb();
         const bool record_form = (ppc::spec(in.op).flags & ppc::kRc) && in.rc();
         auto line = [&](std::string s) { out = "    " + s + "\n"; };
@@ -1348,6 +1451,41 @@ private:
         };
         auto ea_d = [&]() { return a ? R(a) + plus(in.simm()) : std::format("{}u", static_cast<uint32_t>(in.simm())); };
         auto ea_x = [&]() { return std::format("{} + {}", RA0(a), R(b)); };
+        // An overflow-enable form ("o"): the operands as added (rA's complement for subf and its
+        // kin) in temporaries first, as rD may be one of them; the result, then XER[OV] (by
+        // default the signed sum's overflow) and the sticky SO, then the record form, which
+        // copies the new SO.
+        const bool overflow_form = (ppc::spec(in.op).flags & ppc::kOe) && in.oe();
+        auto with_ov = [&](const std::string& x, const std::string& y, const std::string& expr, std::string ov = {}) {
+            const std::string rd = R(d);
+            if (ov.empty()) ov = std::format("add_overflow(x, y, {})", rd);
+            std::string s = std::format("{{ const uint32_t x = {}, y = {}; {} = {}; {} = {}; {} |= {};", x, y, rd, expr, OV(), ov, SO(), OV());
+            if (record_form) s += std::format(" {} = record({}, {});", CR(0), rd, SO());
+            line(s + " }");
+            return true;
+        };
+        if (overflow_form) {
+            const std::string carry = std::format("add_carry(x, y, {0}, {0})", CA());
+            switch (in.op) {
+            case Op::add: return with_ov(R(a), R(b), "x + y");
+            case Op::addc: return with_ov(R(a), R(b), std::format("add_carry(x, y, 0u, {})", CA()));
+            case Op::adde: return with_ov(R(a), R(b), carry);
+            case Op::addme: return with_ov(R(a), "0xFFFFFFFFu", carry);
+            case Op::addze: return with_ov(R(a), "0u", carry);
+            case Op::subf: return with_ov("~" + R(a), R(b), "x + y + 1u");
+            case Op::subfc: return with_ov("~" + R(a), R(b), std::format("add_carry(x, y, 1u, {})", CA()));
+            case Op::subfe: return with_ov("~" + R(a), R(b), carry);
+            case Op::subfme: return with_ov("~" + R(a), "0xFFFFFFFFu", carry);
+            case Op::subfze: return with_ov("~" + R(a), "0u", carry);
+            case Op::neg: return with_ov("~" + R(a), "0u", "x + y + 1u");
+            case Op::mullw: return with_ov(R(a), R(b), "x * y", "mullw_overflow(x, y)");
+            case Op::divw: return with_ov(R(a), R(b), "divw(x, y)", "divw_overflow(x, y)");
+            case Op::divwu: return with_ov(R(a), R(b), "divwu(x, y)", "static_cast<uint32_t>(y == 0u)");
+            default:
+                error_ = std::format("{}o isn't handled by the lifter", ppc::spec(in.op).name);
+                return false;
+            }
+        }
         switch (in.op) {
         // ---------------------------------------------------------------- integer arithmetic
         case Op::addi: arith(d, a ? R(a) + plus(in.simm()) : std::format("{}u", static_cast<uint32_t>(in.simm()))); return true;
@@ -1452,7 +1590,7 @@ private:
             const bool x = in.op == Op::stbux || in.op == Op::sthux || in.op == Op::stwux;
             const std::string ea = x ? std::format("{} + {}", R(a), R(b)) : R(a) + plus(in.simm());
             const char* w = (in.op == Op::stbu || in.op == Op::stbux) ? "write8" : (in.op == Op::sthu || in.op == Op::sthux) ? "write16" : "write32";
-            line(std::format("{{ const uint32_t ea = {}; {}(c, ea, {}); {} = ea; }}", ea, w, R(d), R(a)));
+            line(std::format("{{ const uint32_t ea = {}; {}(m, ea, {}); {} = ea; }}", ea, w, R(d), R(a)));
             return true;
         }
         // One check for all the words (cpu.hpp, is_slow_n); the slow way goes through the Cpu's registers.
@@ -1467,6 +1605,33 @@ private:
             line(std::format("{{ const uint32_t ea = {}; if (is_slow_n(ea, {}u)) [[unlikely]] {{{} }} else {{{} }} }}", ea_d(), 4 * (32 - d), slow, fast));
             return true;
         }
+        // The string forms: lswi's count is the instruction's (0 means 32), lswx's XER[BC]'s (at most
+        // 127 bytes); the registers from rD on, round past r31 to r0, four bytes each.
+        case Op::lswi: case Op::stswi: {
+            const bool load = in.op == Op::lswi;
+            const unsigned n = b ? b : 32;
+            std::string s = std::format("{{ const uint32_t ea = {};", RA0(a));
+            for (unsigned k = 0; k < n; k += 4) {
+                const unsigned r = (d + k / 4) & 31, left = n - k;
+                const std::string at = k ? std::format("ea + {}u", k) : std::string("ea");
+                if (load) s += left >= 4 ? std::format(" {} = read32(m, {});", R(r), at) : std::format(" {} = string_word(m, {}, {}u);", R(r), at, left);
+                else s += left >= 4 ? std::format(" write32(m, {}, {});", at, R(r)) : std::format(" string_put(m, {}, {}, {}u);", at, R(r), left);
+            }
+            line(s + " }");
+            return true;
+        }
+        case Op::lswx: case Op::stswx: {
+            const bool load = in.op == Op::lswx;
+            std::string s = std::format("{{ const uint32_t ea = {}; const uint32_t n = c.xer_bc & 0x7Fu;", ea_x());
+            for (unsigned k = 0; k < 128; k += 4) {
+                const unsigned r = (d + k / 4) & 31;
+                const std::string at = k ? std::format("ea + {}u", k) : std::string("ea"), left = k ? std::format("n - {}u", k) : std::string("n");
+                s += load ? std::format(" if (n > {}u) {} = string_word(m, {}, {});", k, R(r), at, left)
+                          : std::format(" if (n > {}u) string_put(m, {}, {}, {});", k, at, R(r), left);
+            }
+            line(s + " }");
+            return true;
+        }
         case Op::lwarx:
             line(std::format("{{ const uint32_t ea = {}; {} = read32(m, ea); c.reserve = 1; c.reserved = ea; }}", ea_x(), R(d)));
             return true;
@@ -1476,6 +1641,12 @@ private:
                              ea_x(), R(d), CR(0), SO()));
             return true;
         case Op::dcbz: line(std::format("zero_block(m, {});", ea_x())); return true;
+        // dcbz_l: a line of the locked cache zeroed. The runtime keeps the locked cache mapped (LCEnable
+        // is the runtime's, HID2's LCE always on), so it is dcbz there.
+        case Op::dcbz_l: line(std::format("zero_block(m, {});", ea_x())); return true;
+        case Op::dcbi:  // (no separate dirty lines to throw away on a coherent host: only the privilege)
+            line(std::format("if (c.msr & Cpu::kProblemState) {{ {} }}", trap(pc, "privileged data-cache invalidate")));
+            return true;
         case Op::dcbf: case Op::dcbst: case Op::dcbt: case Op::dcbtst: case Op::icbi:
         case Op::sync: case Op::isync: case Op::eieio:
             line("/* cache or ordering hint: nothing to do on a coherent host */");
@@ -1521,12 +1692,24 @@ private:
             return true;
         }
         // ---------------------------------------------------------------- special-purpose registers
-        case Op::mfspr: {
+        case Op::mfmsr: case Op::mtmsr: {
+            const auto reg = R(d);
+            line(std::format("if (c.msr & Cpu::kProblemState) {{ {} }} else {{ {}; }}",
+                             trap(pc, "supervisor register access"), in.op == Op::mfmsr ? reg + " = c.msr" : "c.msr = " + reg));
+            return true;
+        }
+        case Op::mftb: case Op::mfspr: {
             const unsigned n = in.spr();
-            if (n == kLr) line(std::format("{} = {};", R(d), LR()));
+            if (n == kTbl || n == kTbu)
+                line(std::format("{} = static_cast<uint32_t>(c.hooks->time_base(){});", R(d), n == kTbu ? " >> 32" : ""));
+            else if (n == kLr) line(std::format("{} = {};", R(d), LR()));
             else if (n == kCtr) line(std::format("{} = {};", R(d), CTR()));
             else if (n == kXer) {
                 line(std::format("{} = ({} << 31) | ({} << 30) | ({} << 29) | (c.xer_bc & 0x7Fu);", R(d), SO(), OV(), CA()));
+            } else if (const auto value = supervisor_register(n); !value.empty()) {
+                const auto reg = R(d);
+                line(std::format("if (c.msr & Cpu::kProblemState) {{ {} }} else {{ {} = {}; }}",
+                                 trap(pc, "supervisor register access"), reg, value));
             } else line(std::format("{} = c.gqr[{}];", R(d), n - kGqr0));
             return true;
         }
@@ -1536,7 +1719,24 @@ private:
             else if (n == kCtr) line(std::format("{} = {};", CTR(), R(d)));
             else if (n == kXer)
                 line(std::format("{0} = {4} >> 31; {1} = ({4} >> 30) & 1u; {2} = ({4} >> 29) & 1u; c.xer_bc = {4} & 0x7Fu;", SO(), OV(), CA(), "", R(d)));
-            else {
+            else if (const auto value = supervisor_register(n); !value.empty()) {
+                const auto reg = R(d);
+                std::string write;
+                if (n == kHid0) write = std::format("c.hid0 = {} & ~Cpu::kInstructionCacheInvalidate;", reg);
+                else if (n == kHid2) write = std::format("c.hid2 = (c.hid2 & Cpu::kHid2QueueLength) | ({} & Cpu::kHid2Writable);", reg);
+                else if (n == kL2cr) write = std::format("c.set_l2cr({});", reg);
+                else if (n == kDec) write = std::format("c.write_decrementer({});", reg);
+                else if (n == kDmaL) write = std::format("{} lock_dma(c, {}, {});", sync_out(), hex(pc), reg);  // (the registers out first: it may trap)
+                else if (n == kPvr) write = trap(pc, "write to the read-only processor version register");
+                else if (n == kMmcr0)
+                    write = std::format("if ({} & ~Cpu::kPerformanceFreeze) {{ {} }} else {{ c.mmcr0 = {}; }}",
+                                        reg, trap(pc, "unsupported performance counter configuration"), reg);
+                else if (n == kMmcr1)
+                    write = std::format("if ({}) {{ {} }}", reg, trap(pc, "unsupported performance counter configuration"));
+                else write = std::format("{} = {};", value, reg);
+                line(std::format("if (c.msr & Cpu::kProblemState) {{ {} }} else {{ {} }}",
+                                 trap(pc, "supervisor register access"), write));
+            } else {
                 // Through to the Cpu (native code and the out-of-line psq helpers read it there) and the local.
                 writes_gqr_ = true;
                 // (@GQn=rX@: the local's update, if a psq instruction uses that GQR; expand() knows.)
@@ -1647,6 +1847,40 @@ private:
             return true;
         }
         // ---------------------------------------------------------------- floating point (rt::fp)
+        // The FPSCR instructions. mffs reads it with the high word all ones (as the 750 leaves it);
+        // the writes go through fp::write_fpscr, which traps on an enable or a rounding direction
+        // lifted arithmetic doesn't have (every exception off, round to nearest: the SDK's); the
+        // record forms copy FX, FEX, VX and OX to CR1. With MSR[FP] off they trap, as the FPU's
+        // unavailable exception would stop the game.
+        case Op::mffs: case Op::mtfsf: case Op::mtfsfi: case Op::mtfsb0: case Op::mtfsb1: case Op::mcrfs: {
+            std::string body;
+            if (in.op == Op::mcrfs) {
+                body = std::format("{} = fp::move_fpscr_field(c, {}u);", CR(in.crfd()), in.crfs());
+            } else if (in.op == Op::mffs) {
+                body = std::format("{} = fp::from_bits(0xFFF8000000000000ull | c.fpscr);", F(d));
+            } else {
+                uint32_t mask = 0;
+                std::string value;
+                if (in.op == Op::mtfsf) {
+                    for (unsigned field = 0; field < 8; ++field)
+                        if (in.fm() & (0x80u >> field)) mask |= 0xF0000000u >> (4 * field);
+                    value = std::format("static_cast<uint32_t>(fp::bits({}))", F(b));
+                } else if (in.op == Op::mtfsfi) {
+                    const unsigned shift = 28 - 4 * in.crfd();
+                    mask = 15u << shift;
+                    value = hex(((in.word >> 12) & 15u) << shift);
+                } else {
+                    mask = 0x80000000u >> d;
+                    value = hex(in.op == Op::mtfsb1 ? mask : 0u);
+                }
+                body = std::format("if (!fp::write_fpscr(c, {}, {}, {})) {{ {} }}", value, hex(mask), in.op == Op::mtfsb1,
+                                   trap(pc, "unsupported FPSCR rounding or exception mode"));
+            }
+            if (record_form) body += std::format(" {} = c.fpscr >> 28;", CR(1));
+            line(std::format("if (!(c.msr & Cpu::kFloatingPointAvailable)) {{ {} }} else {{ {} }}",
+                             trap(pc, "floating-point unit unavailable"), body));
+            return true;
+        }
         case Op::fadd: line(std::format("{} = fp::flush(fp::add({}, {}));", F(d), F(a), F(b))); return true;
         case Op::fsub: line(std::format("{} = fp::flush(fp::sub({}, {}));", F(d), F(a), F(b))); return true;
         case Op::fmul: line(std::format("{} = fp::flush(fp::mul({}, {}));", F(d), F(a), F(in.rc_reg()))); return true;
@@ -1676,7 +1910,9 @@ private:
         case Op::fabs: line(std::format("{} = fp::from_bits(fp::bits({}) & ~fp::kSign);", F(d), F(b))); return true;
         case Op::fnabs: line(std::format("{} = fp::from_bits(fp::bits({}) | fp::kSign);", F(d), F(b))); return true;
         case Op::fsel: line(std::format("{} = {} >= -0.0 ? {} : {};", F(d), F(a), F(in.rc_reg()), F(b))); return true;
-        case Op::fcmpu: case Op::fcmpo: line(std::format("{} = fp::compare({}, {});", CR(in.crfd()), F(a), F(b))); return true;
+        case Op::fcmpu: case Op::fcmpo:
+            line(std::format("{} = fp::compare(c.fpscr, {}, {}, {});", CR(in.crfd()), F(a), F(b), ordered(in.op)));
+            return true;
         // FP loads and stores: lfs fills both halves (the manual's bit conversion), lfd only ps0.
         case Op::lfs: return fill(out, d, std::format("fp::load_single(read32(m, {}))", ea_d()));
         case Op::lfsx: return fill(out, d, std::format("fp::load_single(read32(m, {}))", ea_x()));
@@ -1767,8 +2003,12 @@ private:
         case Op::ps_res: return pair(out, d, std::format("fp::estimate_reciprocal({})", F(b)), std::format("fp::estimate_reciprocal({})", P(b)));
         case Op::ps_rsqrte:
             return pair(out, d, std::format("fp::single(fp::estimate_rsqrt({}))", F(b)), std::format("fp::single(fp::estimate_rsqrt({}))", P(b)));
-        case Op::ps_cmpu0: case Op::ps_cmpo0: line(std::format("{} = fp::compare({}, {});", CR(in.crfd()), F(a), F(b))); return true;
-        case Op::ps_cmpu1: case Op::ps_cmpo1: line(std::format("{} = fp::compare({}, {});", CR(in.crfd()), P(a), P(b))); return true;
+        case Op::ps_cmpu0: case Op::ps_cmpo0:
+            line(std::format("{} = fp::compare(c.fpscr, {}, {}, {});", CR(in.crfd()), F(a), F(b), ordered(in.op)));
+            return true;
+        case Op::ps_cmpu1: case Op::ps_cmpo1:
+            line(std::format("{} = fp::compare(c.fpscr, {}, {}, {});", CR(in.crfd()), P(a), P(b), ordered(in.op)));
+            return true;
         default:
             error_ = std::format("{} isn't handled by the lifter", ppc::spec(in.op).name);
             return false;

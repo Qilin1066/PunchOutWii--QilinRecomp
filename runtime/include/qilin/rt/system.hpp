@@ -69,6 +69,9 @@ void set_idle(IdleHook hook);
 // calls this when it is set: the hook clears the flag and delivers what's due.
 // Whoever keeps time sets the flag (from any thread). Without a hook, nothing.
 void set_poll(IdleHook hook);
+// The guest's time base (60.75 MHz ticks) as lifted code reads it (mftb, mfspr TBL/TBU, DEC):
+// the runtime's own clock, so that it agrees with OSGetTime. Without one, the host's steady clock.
+void set_time_base(uint64_t (*source)());
 
 // A Cpu for a new guest thread: zeroed registers, guest memory and the hooks.
 Cpu new_cpu();

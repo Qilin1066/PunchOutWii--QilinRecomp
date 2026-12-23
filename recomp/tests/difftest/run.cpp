@@ -46,7 +46,7 @@ void on_replaced(rt::Cpu&, uint32_t f) {
     std::println(stderr, "difftest: unexpected call to replaced function {:08X}", f);
     std::abort();
 }
-const rt::CpuHooks kHooks{slow_read, slow_write, on_call, on_trap, on_replaced, [](rt::Cpu&) {}, [](rt::Cpu&) {}};
+const rt::CpuHooks kHooks{slow_read, slow_write, on_call, on_trap, on_replaced, [](rt::Cpu&) {}, [](rt::Cpu&) {}, [] { return uint64_t{0}; }};
 
 bool memory_op(ppc::Op op) {
     const auto f = ppc::spec(op).flags;
@@ -126,7 +126,7 @@ int main() {
             for (uint32_t& r : c.r) r = value();
             if (t.kind == 0 && memory_op(in.op)) {
                 const uint32_t addr = kWin + 0x900 + (rng() % 0x2600);  // room for d (+-512, psq +-2048), an index (< 0x400) and lmw
-                if (!indexed(in.op)) {
+                if (!indexed(in.op) || in.op == ppc::Op::lswi || in.op == ppc::Op::stswi) {  // (lswi's rB field is its count)
                     c.r[in.ra()] = addr;
                 } else if (in.ra() == 0) {
                     c.r[in.rb()] = addr;
@@ -156,6 +156,11 @@ int main() {
                 c.ps0[n] = std::bit_cast<double>(f0[n]);
                 c.ps1[n] = std::bit_cast<double>(f1[n]);
             }
+            // The FPU on, and an FPSCR in the modes lifted code runs in (round to nearest, exceptions
+            // off) seven times in eight, anything the rest (the FPSCR instructions trap on those).
+            c.msr = rt::Cpu::kFloatingPointAvailable;
+            c.fpscr = static_cast<uint32_t>(rng());
+            if (rng() % 8) c.fpscr &= ~0xFBu;
             c.reserve = rng() % 2;
             if (in.op == ppc::Op::stwcx_rc) {
                 const uint32_t ea = (in.ra() ? c.r[in.ra()] : 0) + c.r[in.rb()];
@@ -174,6 +179,7 @@ int main() {
             s.xer = c.xer();
             s.lr = c.lr;
             s.ctr = c.ctr;
+            s.fpscr = c.fpscr;
             std::memcpy(s.gqr, c.gqr, sizeof s.gqr);
             std::memcpy(s.ps0, f0, sizeof f0);
             std::memcpy(s.ps1, f1, sizeof f1);
@@ -228,6 +234,7 @@ int main() {
             if (c.xer() != (s.xer & 0xE000007Fu)) diffs.push_back(std::format("xer {:08X} vs {:08X}", c.xer(), s.xer & 0xE000007Fu));
             if (c.lr != s.lr) diffs.push_back(std::format("lr {:08X} vs {:08X}", c.lr, s.lr));
             if (c.ctr != s.ctr) diffs.push_back(std::format("ctr {:08X} vs {:08X}", c.ctr, s.ctr));
+            if (c.fpscr != s.fpscr) diffs.push_back(std::format("fpscr {:08X} vs {:08X}", c.fpscr, s.fpscr));
             for (unsigned n = 0; n < 32; ++n) {
                 const uint64_t x0 = std::bit_cast<uint64_t>(c.ps0[n]), x1 = std::bit_cast<uint64_t>(c.ps1[n]);
                 if (x0 != s.ps0[n]) diffs.push_back(std::format("f{}.ps0 {:016X} vs {:016X}", n, x0, s.ps0[n]));
