@@ -10,6 +10,9 @@
 #include <cmath>
 #include <chrono>
 #include <atomic>
+#include <cstdlib>
+#include <string>
+#include <thread>
 
 #include <vector>
 
@@ -23,6 +26,7 @@
 #include "video.hpp"
 #include "os.hpp"
 #include "threads.hpp"
+#include "qilin/rt/report.hpp"
 
 namespace punchout {
 namespace rt = qilin::rt;
@@ -158,11 +162,47 @@ void report() {
 // posting the missed ones back to back, which would run several game frames
 // at once and then stall (one hitch becoming a stagger). The game then runs
 // a little behind the wall clock; its frames stay evenly spaced.
+// PUNCHOUT_STALL_LOG=1: where the game is when its retraces stop coming (a hitch at a load, the
+// sound skipping ahead after it). A thread of its own looks every 10 ms; when no retrace has been
+// taken for 100 ms (the game not paused) it logs the running guest thread, its LR and the return
+// addresses on its back chain, every 50 ms while the stall lasts (4 times at most), and the stall's
+// length when it ends. The addresses name the guest functions (a lift's map) the time went to.
+std::atomic<uint64_t> g_retrace_taken_ns{0};  // the host's steady clock at the last retrace taken
+uint64_t steady_ns() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+void start_stall_log() {
+    const char* e = std::getenv("PUNCHOUT_STALL_LOG");
+    if (!e || *e == '0' || replay()) return;
+    std::thread([] {
+        rt::set_thread_role("the stall log");
+        uint64_t reported = 0;  // the retrace the stall being logged began after
+        unsigned samples = 0;
+        uint64_t next_sample = 0;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const uint64_t taken = g_retrace_taken_ns.load(std::memory_order_relaxed), now = steady_ns();
+            if (taken == 0) continue;
+            if (reported && taken != reported) {
+                rt::log("stall: retraces again after %.0f ms", double(taken - reported) / 1e6);
+                reported = 0;
+            }
+            if (game_parked() || now - taken < 100'000'000u) continue;
+            if (reported != taken) reported = taken, samples = 0, next_sample = now;
+            if (samples < 4 && now >= next_sample) {
+                ++samples, next_sample = now + 50'000'000u;
+                rt::log("stall: no retrace for %.0f ms: %s", double(now - taken) / 1e6, describe_running_thread().c_str());
+            }
+        }
+    }).detach();
+}
+
 void poll_retrace() {
     if (g_next_retrace == 0) return;  // before VIInit
     const uint64_t now = time_base();
     const uint64_t period = g_period.load(std::memory_order_relaxed);
     if (now >= g_next_retrace) {
+        g_retrace_taken_ns.store(steady_ns(), std::memory_order_relaxed);
         const uint64_t late = now - g_next_retrace;
         const uint64_t late_us = late * 1000000 / kTimerHz;
         ++g_late.retraces, g_late.total_us += late_us;
@@ -203,6 +243,7 @@ void VIInit(Cpu&) {
     if (g_next_retrace) return;
     g_next_retrace = time_base() + g_period.load(std::memory_order_relaxed);
     add_timer_source(poll_retrace, [] { return g_next_retrace; }, true);  // it paces the frames
+    start_stall_log();
 }
 
 void VISetPreRetraceCallback(Cpu& c) {

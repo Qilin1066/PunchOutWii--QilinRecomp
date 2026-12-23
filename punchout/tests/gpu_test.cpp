@@ -344,6 +344,24 @@ int writers(rt::Cpu& c, const std::filesystem::path& folder) {
         native(punchout::dvd_replacements(), "DVDReadPrio")(c);
         check(c.r[3] == 32 && *rt::guest_ptr(0x80409000u) == 0x10 && *rt::guest_ptr(0x80409008u) == 0x40, "  (the read gave the file and the next file's bytes)");
     });
+    // An asynchronous read, made by the drive's thread into a buffer of its own: busy until the drive
+    // is done, then the bytes copied in on the guest's thread, at the interrupt a status poll lets in.
+    writer("a DVD read on the drive's thread (DVDReadAsyncPrio)", 0x8040B000u, [&] {
+        const bool was = punchout::interrupts_enabled();
+        punchout::set_interrupts_enabled(true);
+        c.r[3] = file_info, c.r[4] = 0x8040B000u, c.r[5] = 32, c.r[6] = 0, c.r[7] = 0, c.r[8] = 2;
+        native(punchout::dvd_replacements(), "DVDReadAsyncPrio")(c);
+        uint32_t state = 1;
+        for (int i = 0; i < 5000 && state != 0; ++i) {
+            c.r[3] = file_info;
+            native(punchout::dvd_replacements(), "DVDGetCommandBlockStatus")(c);
+            state = c.r[3];
+            if (state != 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        punchout::set_interrupts_enabled(was);
+        check(state == 0 && rt::peek32(file_info + 0x20) == 32 && *rt::guest_ptr(0x8040B000u) == 0x10 && *rt::guest_ptr(0x8040B008u) == 0x40,
+              "  (the read completed with the file and the next file's bytes)");
+    });
     // NAND reads: a save read back into memory. 8 KB, more than the C library's buffer, which reads
     // straight into the destination: into a protected page that failed in the kernel.
     const uint32_t path = 0x8040F800u, info = 0x8040F900u, buffer = 0x8040C000u;

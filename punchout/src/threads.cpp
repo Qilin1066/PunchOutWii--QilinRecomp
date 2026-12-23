@@ -820,6 +820,7 @@ void wake_all(Cpu& c, uint32_t queue) {
 }
 
 void wait_on(Cpu& c, uint32_t queue) { sleep_on(c, queue); }
+bool guest_threads_running() { return g_current != nullptr; }
 
 void run_on_host_thread(void (*fn)(void*), void* arg) {
     struct Start {

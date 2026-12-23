@@ -17,6 +17,8 @@ std::span<const qilin::rt::Provided> thread_replacements();
 // key of the runtime's own below 0x80000000), and wake every thread on one.
 void wait_on(qilin::rt::Cpu& c, uint32_t queue);
 void wake_all(qilin::rt::Cpu& c, uint32_t queue);
+// Whether the thread model is up (init_threads has run): wait_on needs it.
+bool guest_threads_running();
 
 // Run fn(arg) on a new host thread with a stack big enough for lifted code
 // (16 MB), detached.
