@@ -18,8 +18,8 @@
 // Three Wii versions differ in their command numbering and PB layout; the
 // microcode's hash says which. The polyphase resampling coefficients live
 // in the DSP's ROM: if the user puts a 4096-byte dump at
-// <user folder>/dsp_coef.bin it's used, otherwise polyphase voices are
-// resampled linearly.
+// <user folder>/dsp_coef.bin it's used, otherwise tables of this project's
+// own in the same form (make_coefs).
 //
 // After Dolphin's AX.cpp, AXWii.cpp, AXVoice.h, AXStructs.h and
 // DSPAccelerator.cpp: the formats, the arithmetic and the order of
@@ -27,6 +27,7 @@
 // like); the code is this project's own.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <fstream>
@@ -240,7 +241,7 @@ struct Accelerator {
             if ((end & 0xF) == 0 && current == end) current = start + 1;
             else if ((end & 0xF) == 1 && current == end - 1) current = start;
             else if ((current & 15) == 0) {  // a frame header: the next frame's predictor and scale
-                pred_scale = memory((current & ~15u) >> 1);
+                pred_scale = memory((current & ~15u) >> 1) & 0x7F;  // (the register keeps seven bits)
                 current += 2;
                 step += 2;
             }
@@ -273,6 +274,39 @@ struct Accelerator {
 
 std::array<s16, 0x800> g_coefs;
 bool g_have_coefs = false;
+
+// Without the ROM's tables: tables of this project's own in their place, in the same form (four
+// tables of 128 phases, four taps each, Q15, oldest sample first), each a windowed sinc. AX picks a
+// table by the band it wants kept (AXSetVoiceSrcType's 8, 12 and 16 kHz of the 32 kHz output: half,
+// three quarters and all of the band), so table k keeps that fraction of the input's band, the
+// fourth as the third. The point between frames sits between the second and third taps (one
+// sample's history on its other side), each phase's taps summing to 1. Polyphase voices were
+// resampled linearly before, which aliases what is pitched up and dulls what is pitched down.
+void make_coefs() {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kBand[4] = {0.5, 0.75, 1.0, 1.0};
+    for (unsigned table = 0; table < 4; ++table)
+        for (unsigned phase = 0; phase < 128; ++phase) {
+            const double f = phase / 128.0, fc = kBand[table];
+            double h[4], sum = 0;
+            for (unsigned k = 0; k < 4; ++k) {
+                const double x = double(k) - 1.0 - f;  // from the point, in input samples
+                const double sinc = x == 0 ? 1.0 : std::sin(kPi * fc * x) / (kPi * fc * x);
+                const double window = std::fabs(x) >= 2.0 ? 0.0 : 0.5 * (1.0 + std::cos(kPi * x / 2.0));
+                h[k] = fc * sinc * window;
+                sum += h[k];
+            }
+            int total = 0, largest = 0;
+            s16* c = &g_coefs[size_t(table) * 0x200 + phase * 4];
+            for (unsigned k = 0; k < 4; ++k) {
+                c[k] = s16(std::clamp(std::lround(h[k] / sum * 32768.0), -32768L, 32767L));
+                total += c[k];
+                if (c[k] > c[largest]) largest = int(k);
+            }
+            // (Rounding: the largest tap takes the difference, so a steady signal keeps its level.)
+            c[largest] = s16(std::clamp(c[largest] + (32768 - total), -32768, 32767));
+        }
+}
 
 template <class Input>
 uint32_t resample(Input&& input, s16* out, unsigned count, s16* last, uint32_t pos, uint32_t ratio, u16 type, const s16* coefs) {
@@ -324,7 +358,11 @@ enum : uint32_t {
     AuxBL = 1u << 12, AuxBLRamp = 1u << 13, AuxBR = 1u << 14, AuxBRRamp = 1u << 15, AuxBS = 1u << 16, AuxBSRamp = 1u << 17,
     AuxCL = 1u << 18, AuxCLRamp = 1u << 19, AuxCR = 1u << 20, AuxCRRamp = 1u << 21, AuxCS = 1u << 22, AuxCSRamp = 1u << 23,
 };
-uint32_t mixer_control(uint32_t m) {  // the PB's bits to which buses get the voice, and which ramp
+// The PB's bits to which buses get the voice, and which ramp. Five a bus: left, right, the ramp of
+// both, surround, the ramp of surround. A ramp bit only ramps what the other bits mix: taken as
+// mixing too, a voice sent left alone with its ramp on was mixed right as well, and one ramping a
+// surround it didn't mix was heard in the surround.
+uint32_t mixer_control(uint32_t m) {
     uint32_t r = 0;
     struct Bus { uint32_t l, r, both, s, s_ramp, out_l, out_r, ramp_l, ramp_r, out_s, ramp_s; };
     static constexpr Bus kBuses[] = {
@@ -336,9 +374,9 @@ uint32_t mixer_control(uint32_t m) {  // the PB's bits to which buses get the vo
     for (const Bus& b : kBuses) {
         if (m & b.l) r |= b.out_l;
         if (m & b.r) r |= b.out_r;
-        if (m & b.both) r |= b.out_l | b.out_r | b.ramp_l | b.ramp_r;
+        if (m & b.both) r |= b.ramp_l | b.ramp_r;
         if (m & b.s) r |= b.out_s;
-        if (m & b.s_ramp) r |= b.out_s | b.ramp_s;
+        if (m & b.s_ramp) r |= b.ramp_s;
     }
     return r;
 }
@@ -397,8 +435,7 @@ void process_voice(Cpu& c, PB& pb, const BusPtrs& out, unsigned count) {
     if (pb.running != 1) return;
     ++dsp::stats().voices;
     // Four tables of 0x200 in the DSP's coefficient ROM: a voice block naming another (a game's bug,
-    // a block not yet set up) would read past the copy here, on the host; it resamples linearly, as
-    // without the ROM's tables.
+    // a block not yet set up) would read past the copy here, on the host; it resamples linearly.
     const s16* coefs = g_have_coefs && pb.coef_select < g_coefs.size() / 0x200 ? &g_coefs[size_t(pb.coef_select) * 0x200] : nullptr;
     s16 s[kSamples];
     Accelerator acc;
@@ -461,7 +498,13 @@ void process_voice(Cpu& c, PB& pb, const BusPtrs& out, unsigned count) {
 
 void process_list(Cpu& c, uint32_t a) {
     PB pb;
+    // AX has 96 voices: a list that runs on past several times that links back into itself (a
+    // damaged block, one freed while linked), which kept the mixer going round it for ever, the
+    // game hung with no word of why.
+    unsigned blocks = 0;
+    const uint32_t head = a;
     while (a) {
+        if (++blocks > 512) rt::fatal(&c, "AX's voice list loops: more than 512 blocks from %08X", head);
         // A voice that isn't playing (most of the 96, most of the time) mixes nothing, and its block
         // would go back as it came: only its link to the next is read. (Not with the older versions'
         // timed updates, which change a block whether or not it plays.) The words read are the first
@@ -485,8 +528,10 @@ void process_list(Cpu& c, uint32_t a) {
             const u16 counts[3] = {pb.updates.count[0], pb.updates.count[1], pb.updates.count[2]};
             unsigned first = 0;
             for (unsigned ms = 0; ms < 3; ++ms) {
-                const unsigned n = counts[ms];
-                if (first < 32 && n <= 32 - first)
+                // (More than the 32 pairs there are, in all: those that are there are made. The
+                // whole millisecond's were skipped, the voice's change lost.)
+                const unsigned n = first < 32 ? std::min<unsigned>(counts[ms], 32 - first) : 0;
+                {
                     for (unsigned i = first; i < first + n; ++i) {
                         // The offset is the guest's block's: its word in our struct, past the
                         // layout's gap (it landed six words early from the remote's fields on, the
@@ -509,7 +554,8 @@ void process_list(Cpu& c, uint32_t a) {
                             std::memcpy(&pb, w, sizeof pb);
                         }
                     }
-                first += n;
+                }
+                first += counts[ms];
                 process_voice(c, pb, out, 32);
                 for (auto& r : out.regular) r += 32;
                 for (auto& r : out.remote) r += 6;
@@ -681,6 +727,14 @@ void run_list(Cpu& c) {
         return hilo(hi, next());
     };
     for (;;) {
+        // A list with no End (its last command the output, say) ends where the game said it does:
+        // the list is done and the microcode yields, as it would after End. That stopped the game.
+        // (A command cut short by the list's end still stops it: its arguments aren't there.)
+        if (i >= g_list_size) {
+            static bool said = false;
+            if (!said) said = true, rt::log("dsp: an AX command list of %u halfwords has no End: it ends there", unsigned(g_list_size));
+            return;
+        }
         const u16 cmd = next();
         const size_t n = old ? std::size(kOld) : std::size(kNew);
         if (cmd >= n) rt::fatal(&c, "AX command %u: not known to this microcode", cmd);
@@ -759,10 +813,21 @@ void start(uint32_t crc) {
         rt::log("dsp: polyphase resampling with dsp_coef.bin");
     } else if (f.is_open()) {
         rt::log("dsp: dsp_coef.bin in the user folder isn't the DSP's 4096-byte coefficient ROM (it is %s): "
-                "polyphase voices are resampled linearly", whole ? "larger" : "smaller");
+                "polyphase voices are resampled with built-in tables", whole ? "larger" : "smaller");
     } else {
-        rt::log("dsp: no dsp_coef.bin in the user folder: polyphase voices are resampled linearly");
+        rt::log("dsp: no dsp_coef.bin in the user folder: polyphase voices are resampled with built-in tables");
     }
+    if (!exact) {
+        make_coefs();
+        g_have_coefs = true;
+    }
+    // A new boot starts from rest, as the microcode does: the last session's volumes (which its
+    // first mixes ramped from), its compressor's count and what was left on the buses carried over
+    // a reset of the game.
+    g_bus = {};
+    g_last_main_volume = 0x8000;
+    for (u16& v : g_last_aux_volume) v = 0x8000;
+    g_compressor = 0;
     g_state = State::ListSize;
     dsp::push_mail(0xDCD10000, true);  // DSP_INIT
 }

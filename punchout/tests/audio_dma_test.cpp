@@ -1,7 +1,9 @@
 // The real DSP and AI registers and the audio DMA's clock, with synthetic
 // stereo data and a clock the test moves (after Mario Kart's audio_dma_test):
-// a stall discards the stale buffer and asks for fresh sound at once, and a
-// stream-rate change keeps the sample counter's place.
+// each buffer goes to the host as it starts, a stall asks for fresh sound at
+// once without repeating any, a stream-rate change keeps the sample counter's
+// place, and the counter reaching the interrupt timing raises the AI's
+// interrupt once, held by "valid".
 #include <algorithm>
 #include <cstdio>
 #include <functional>
@@ -20,6 +22,7 @@ std::vector<std::pair<std::function<void()>, std::function<uint64_t()>>> sources
 std::vector<int16_t> played;
 uint64_t now = 1000;
 unsigned interrupts = 0;
+std::vector<uint32_t> raised;  // raise_interrupt's (the AI's)
 int failures = 0;
 
 // DSP control as the test keeps it: halted, not reset (the microcode's side isn't under test).
@@ -65,6 +68,7 @@ uint64_t time_base() { return now; }
 uint64_t register_change = UINT64_MAX;  // the soonest note_register_change since the test cleared it
 void note_register_change(uint64_t t) { register_change = std::min(register_change, t); }
 uint32_t interrupt_mask() { return 0; }
+void raise_interrupt(uint32_t n) { raised.push_back(n); }
 bool call_interrupt_handler(rt::Cpu& c, uint32_t n) {
     check(n == 5, "audio DMA uses interrupt 5");
     ++interrupts;
@@ -79,6 +83,7 @@ void mail(rt::Cpu&, uint32_t) {}
 }  // namespace punchout
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // (each check's line kept if a later one crashes)
     rt::init({{}, {}});
     auto c = rt::new_cpu();
     punchout::init_audio();
@@ -99,9 +104,12 @@ int main() {
     write(0x36, 0x8000 | 20);
     deliver(c);
     check(interrupts == 1, "starting DMA requests the next buffer immediately");
+    check(played.size() == 320 && played[0] == 100 && played[1] == 200, "a buffer goes to the host as it starts, left/right in order");
     write(0x30, b >> 16); write(0x32, b & 0xFFFF);
-    advance(c, ms(5));
-    check(played.size() == 320 && played[0] == 100 && played[1] == 200, "DMA preserves left/right order");
+    advance(c, ms(5) - 1);
+    check(played.size() == 320, "the next buffer waits for the one playing to end");
+    advance(c, 1);
+    check(played.size() == 640 && played[320] == 300 && played[321] == 400, "the reloaded buffer goes as it starts");
     check(interrupts == 2, "a completed buffer requests fresh sound");
     write(0x30, a >> 16); write(0x32, a & 0xFFFF);
     // A shader compilation or disc stall keeps the guest from polling for 150 ms.
@@ -111,7 +119,7 @@ int main() {
     check(interrupts == 3, "a long stall immediately requests fresh sound");
     check(next_deadline() == now + ms(5), "the next DMA period starts at the recovery time");
     const auto recovered = played.size();
-    check(recovered == 320, "recovery discards the stale buffer instead of repeating it");
+    check(recovered == 960 && played[640] == 100, "recovery sends the fresh buffer once, the late one not again");
     advance(c, ms(5));
     check(interrupts == 4 && played.size() == recovered + 320 && played[recovered] == 100 && played[recovered + 1] == 200,
           "the reloaded buffer plays normally after recovery");
@@ -141,6 +149,29 @@ int main() {
     ai_write(0x63);  // restart and reset
     advance(c, ms(3));
     check(counter() == 144, "counter reset starts counting anew at the selected rate");
+
+    // The interrupt timing: 96 counts on (2 ms at 48 kHz), the interrupt enabled.
+    const auto control = [&] { return ranges[1].read(c, 0xCD006C00, 4); };
+    ranges[1].write(c, 0xCD006C0C, 144 + 96, 4);
+    ai_write(0x47);  // running, stream 48 kHz, interrupt enabled
+    advance(c, ms(1));
+    check(raised.empty() && !(control() & 8), "no AI interrupt before the counter reaches the timing");
+    check(next_deadline() <= now + ms(1), "the timer wakes for the counter reaching the timing");
+    advance(c, ms(1));
+    check(raised.size() == 1 && raised[0] == 8 && (control() & 8), "the counter reaching the timing raises OS interrupt 8 and the flag");
+    advance(c, ms(5));
+    check(raised.size() == 1, "one interrupt until the flag is cleared");
+    ai_write(0x4F);  // the flag written 1: cleared
+    check(!(control() & 8) && (control() & 4), "writing the flag 1 clears it, the enable kept");
+    ai_write(0x47);
+    check(!(control() & 8), "writing the flag 0 leaves it as it is");
+    ranges[1].write(c, 0xCD006C0C, counter() + 48, 4);
+    ai_write(0x57);  // "valid": the flag holds
+    advance(c, ms(3));
+    check(raised.size() == 1 && !(control() & 8), "with valid set the timing raises nothing");
+    ai_write(0x47);  // compares again from here: the timing passed while held isn't seen
+    advance(c, ms(3));
+    check(raised.size() == 1, "a timing passed while held raises nothing later");
     if (failures) std::printf("%d failed\n", failures);
     else std::printf("all passed\n");
     return failures ? 1 : 0;
