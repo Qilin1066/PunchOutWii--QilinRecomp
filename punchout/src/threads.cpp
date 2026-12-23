@@ -890,10 +890,15 @@ std::string describe_running_thread() {
     char text[96];
     std::snprintf(text, sizeof text, "thread %08X, LR %08X, r1 %08X; back chain:", t->guest, c.lr, c.r[1]);
     std::string s = text;
+    // Only words in MEM1 or MEM2 are read: read while the thread runs (the stall log), a stack word
+    // can be anything, and 81800000-90000000 is no memory at all (it faulted there).
+    const auto in_ram = [](uint32_t a) {
+        return (a & 3) == 0 && ((a >= 0x80000000u && a + 8 <= 0x81800000u) || (a >= 0x90000000u && a + 8 <= 0x94000000u));
+    };
     uint32_t sp = c.r[1];
-    for (int i = 0; i < 24 && sp >= 0x80000000u && sp < 0x94000000u && (sp & 3) == 0; ++i) {
+    for (int i = 0; i < 24 && in_ram(sp); ++i) {
         const uint32_t next = rt::peek32(sp);
-        if (next <= sp) break;
+        if (next <= sp || !in_ram(next)) break;
         std::snprintf(text, sizeof text, " %08X", rt::peek32(next + 4));
         s += text;
         sp = next;
