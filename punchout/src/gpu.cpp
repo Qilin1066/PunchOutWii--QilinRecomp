@@ -85,6 +85,27 @@ uint32_t g_dl_address = 0;        // the display list being decoded (physical), 
 uint32_t g_dl_size = 0;           // and its size
 size_t g_dl_call_at = 0;          // PUNCHOUT_DFF: where in the commands the call to it is
 
+// Display lists copied as the guest sent the calls to them (ListScan, below): those called from
+// the FIFO in the batch being decoded, each with its call's stream offset (the GPU thread's).
+struct ListCopy {
+    uint64_t at;             // the call's offset in the stream
+    uint32_t address, size;  // physical and 32-byte aligned, as the decoder takes them
+    size_t offset;           // of its bytes in the copies' bytes
+};
+std::vector<ListCopy> g_list_copies;
+std::vector<uint8_t> g_list_copy_bytes;
+size_t g_list_copy_next = 0;
+bool g_dl_copied = false;  // the display list being decoded is a copy
+// The copy of the list called at stream offset `at`, or null (those of calls passed are dropped).
+const uint8_t* copied_list(uint64_t at, uint32_t address, uint32_t size) {
+    while (g_list_copy_next < g_list_copies.size() && g_list_copies[g_list_copy_next].at < at) ++g_list_copy_next;
+    if (g_list_copy_next == g_list_copies.size()) return nullptr;
+    const ListCopy& l = g_list_copies[g_list_copy_next];
+    if (l.at != at || l.address != address || l.size != size) return nullptr;
+    ++g_list_copy_next;
+    return g_list_copy_bytes.data() + l.offset;
+}
+
 std::vector<uint8_t> g_fifo;  // bytes written to the pipe, not yet a whole command
 size_t g_fifo_at = 0;
 
@@ -139,9 +160,9 @@ unsigned index_size(unsigned how) { return how == 2 ? 1 : 2; }                  
 
 // The size of one vertex in format `vat`, from the vertex descriptor and the
 // attribute table (VertexLoaderBase::GetVertexSize's rules).
-unsigned vertex_size(unsigned vat) {
-    const uint32_t lo = g_cpmem[0x50], hi = g_cpmem[0x60];
-    const uint32_t a = g_cpmem[0x70 + vat], b = g_cpmem[0x80 + vat], c = g_cpmem[0x90 + vat];
+unsigned vertex_size_of(const std::array<uint32_t, 256>& cp, unsigned vat) {
+    const uint32_t lo = cp[0x50], hi = cp[0x60];
+    const uint32_t a = cp[0x70 + vat], b = cp[0x80 + vat], c = cp[0x90 + vat];
     unsigned size = std::popcount(lo & 0x1FFu);  // position and texture matrix indices
     auto part = [&](unsigned how, unsigned direct) { return how == 0 ? 0u : how == 1 ? direct : index_size(how); };
     size += part((lo >> 9) & 3, ((a & 1) ? 3 : 2) * component_size((a >> 1) & 7));  // position: xy or xyz
@@ -159,6 +180,19 @@ unsigned vertex_size(unsigned vat) {
     const unsigned tc_fmt[8] = {(a >> 22) & 7, (b >> 1) & 7, (b >> 10) & 7, (b >> 19) & 7, (b >> 28) & 7, (c >> 6) & 7, (c >> 15) & 7, (c >> 24) & 7};
     for (unsigned i = 0; i < 8; ++i) size += part((hi >> (2 * i)) & 3, (tc_count[i] ? 2 : 1) * component_size(tc_fmt[i]));
     return size;
+}
+unsigned vertex_size(unsigned vat) { return vertex_size_of(g_cpmem, vat); }
+
+// The register a CP register write reaches, as the command processor decodes it: its group by the
+// high nibble, the vertex format by the low three bits (0x78-0x7F are 0x70-0x77; 0x51-0x5F still
+// the descriptor). Stored at the exact byte, an aliased write was lost and every later vertex
+// sized by the old format.
+uint8_t cp_register(uint8_t reg) {
+    switch (reg & 0xF0) {
+    case 0x30: case 0x40: case 0x50: case 0x60: return uint8_t(reg & 0xF0);
+    case 0x70: case 0x80: case 0x90: return uint8_t((reg & 0xF0) | (reg & 7));
+    default: return reg;
+    }
 }
 
 const bool g_trace = [] {
@@ -295,7 +329,7 @@ void on_bp(Cpu& c, uint32_t reg, uint32_t value) {
 
 void decode(Cpu& c, const uint8_t* data, size_t size, size_t& used, bool in_display_list);
 
-void call_display_list(Cpu& c, uint32_t address, uint32_t size) {
+void call_display_list(Cpu& c, uint32_t address, uint32_t size, const uint8_t* copy) {
     // Physical addresses: MEM1 from 0, MEM2 from 0x10000000; both cached at
     // +0x80000000. The GPU ignores the top three bits, so a virtual address
     // (GXCallDisplayList passes the caller's pointer) reaches the same memory.
@@ -308,9 +342,10 @@ void call_display_list(Cpu& c, uint32_t address, uint32_t size) {
     }
     ++g_stats.display_lists;
     size_t used = 0;
-    g_dl_address = va & 0x1FFFFFFFu, g_dl_size = size;
-    decode(c, rt::guest_ptr(va), size, used, true);
-    g_dl_address = 0;
+    g_dl_address = va & 0x1FFFFFFFu, g_dl_size = size, g_dl_copied = copy != nullptr;
+    if (copy) ++g_stats.display_lists_copied;
+    decode(c, copy ? copy : rt::guest_ptr(va), size, used, true);
+    g_dl_address = 0, g_dl_copied = false;
 }
 
 // The last primitive decoded, for bad_command: a wrong vertex size is the
@@ -357,7 +392,11 @@ size_t walk_display_list(const uint8_t* d, size_t size, size_t stop) {
 
 [[noreturn]] void bad_command(Cpu& c, const uint8_t* base, size_t used, size_t left, bool in_display_list) {
     char where[256] = {};
-    if (in_display_list) {
+    if (in_display_list && g_dl_copied) {
+        const bool same = std::memcmp(base, rt::guest_ptr(0x80000000u | g_dl_address), g_dl_size) == 0;
+        std::snprintf(where, sizeof where, "at offset %zu of the display list at %08X (%u bytes, copied as it was called; its memory %s) ",
+                      used, g_dl_address, g_dl_size, same ? "is still the same" : "has changed since");
+    } else if (in_display_list) {
         const size_t walked = walk_display_list(base, g_dl_size, used);
         std::snprintf(where, sizeof where, "at offset %zu of the display list at %08X (%u bytes; as its memory is now, its commands %s) ",
                       used, g_dl_address, g_dl_size, walked > used ? "pass this place: it was rewritten after the call to it" : "stop here too");
@@ -673,17 +712,9 @@ void decode(Cpu& c, const uint8_t* data, size_t size, size_t& used, bool in_disp
         } else if (op == 0x08) {  // LOAD_CP_REG: register, value
             if (left < 6) return;
             uint32_t v = be32(p + 2);
-            // The register as the command processor decodes it: its group by the high nibble, the
-            // vertex format by the low three bits (0x78-0x7F are 0x70-0x77; 0x51-0x5F still the
-            // descriptor), an array's stride 8 bits. Stored at the exact byte, an aliased write was
-            // lost and every later vertex sized by the old format.
-            uint8_t reg = p[1];
-            switch (reg & 0xF0) {
-            case 0x30: case 0x40: case 0x50: case 0x60: reg &= 0xF0; break;
-            case 0x70: case 0x80: case 0x90: reg = uint8_t((reg & 0xF0) | (reg & 7)); break;
-            case 0xB0: v &= 0xFF; break;
-            default: break;
-            }
+            // The register as the command processor decodes it (cp_register); an array's stride is 8 bits.
+            const uint8_t reg = cp_register(p[1]);
+            if ((reg & 0xF0) == 0xB0) v &= 0xFF;
             g_cpmem[reg] = v;  // vertex formats and arrays: read by each primitive, not part of a draw's state
             g_cp_writes[g_cp_write_count++ % 8] = {p[1], v, in_display_list};
             n = 6;
@@ -749,7 +780,9 @@ void decode(Cpu& c, const uint8_t* data, size_t size, size_t& used, bool in_disp
                     g_dff->prims += line;
                     gx::dff_use_memory(be32(p + 1) & 0x1FFFFFE0u, be32(p + 5) & ~31u);
                 }
-                call_display_list(c, be32(p + 1), be32(p + 5));
+                const uint32_t list = be32(p + 1), list_size = be32(p + 5);
+                const uint8_t* copy = data == g_fifo.data() ? copied_list(g_stream_base + used, list & 0x1FFFFFE0u, list_size & ~31u) : nullptr;
+                call_display_list(c, list, list_size, copy);
             }
         } else if (op == 0x44 || op == 0x48) {  // metrics; invalidate the vertex cache
             n = 1;
@@ -804,7 +837,120 @@ size_t g_outgoing_size = 0;
 
 void send_burst(Cpu& c);
 void hand_over();
+
+// ---- display lists copied as they're called (the guest's side)
+// The GPU thread reads a display list when it reaches the call to it, which can be a frame's
+// commands after the game sent it (while it waits for the renderer to take a frame). By then the
+// game may have freed the list, and its heap cleared or reused the memory: the decoder then read
+// bytes that weren't commands and stopped ("unknown command"), or drew the wrong thing. The
+// console's GPU reads a list a few commands after the call. So the guest's side follows the
+// commands it sends, only as far as their lengths (the vertex formats, as the FIFO and the lists
+// set them), and copies each list called as the call goes; the decoder reads the copy.
+// PUNCHOUT_GPU_COPY_LISTS=0 reads them from memory as before.
+unsigned head_size(uint8_t op) {  // a command's first bytes, enough to know its length (0: unknown)
+    if (op == 0x00 || op == 0x44 || op == 0x48) return 1;
+    if (op == 0x08) return 6;
+    if (op == 0x10 || op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38 || op == 0x61) return 5;
+    if (op == 0x40) return 9;
+    if (op >= 0x80 && op <= 0xBF) return 3;
+    return 0;
+}
+struct ListScan {
+    std::array<uint32_t, 256> cp{};  // the CP registers as the commands sent so far set them
+    uint8_t head[9] = {};            // the first bytes of the command being read
+    unsigned have = 0, need = 0;
+    uint64_t skip = 0;        // the rest of its bytes, still to pass
+    uint64_t at = 0;          // the stream offset of the next byte
+    uint64_t command_at = 0;  // and of the command being read
+    bool lost = false;        // an unknown command: the decoder stops there, so this does too
+    uint8_t known = 0;        // a bit a vertex format whose size is in sizes[]
+    unsigned sizes[8] = {};
+    void set_cp(uint8_t written, uint32_t value) {  // (as the decoder's LOAD_CP_REG, aliases and all)
+        const uint8_t reg = cp_register(written);
+        if (cp[reg] == value) return;
+        cp[reg] = value;  // (an array stride's 8 bits don't size a vertex)
+        if (reg == 0x50 || reg == 0x60) known = 0;
+        else if (reg >= 0x70 && reg <= 0x97 && (reg & 8u) == 0) known = static_cast<uint8_t>(known & ~(1u << (reg & 7u)));
+    }
+    unsigned vertex(unsigned vat) {  // (as vertex_size, from this one's registers)
+        if (!(known & (1u << vat))) sizes[vat] = vertex_size_of(cp, vat), known = static_cast<uint8_t>(known | (1u << vat));
+        return sizes[vat];
+    }
+    void feed(const uint8_t* p, size_t n);
+    void walk_list(const uint8_t* d, size_t size);
+    void called(uint64_t call_at, uint32_t address, uint32_t size);
+};
+ListScan g_scan;
+const bool g_copy_lists = [] {
+    const char* e = std::getenv("PUNCHOUT_GPU_COPY_LISTS");
+    return !(e && *e == '0');
+}();
+constexpr uint32_t kMaxListCopy = 4u << 20;  // a larger list is read from memory when decoded
+std::vector<ListCopy> g_lists_out;  // copies made since the last hand_over
+std::vector<uint8_t> g_list_bytes_out;
+std::vector<ListCopy> g_lists_in;   // handed over with the bursts, not yet taken (under g_gpu_lock)
+std::vector<uint8_t> g_list_bytes_in;
+
+void ListScan::feed(const uint8_t* p, size_t n) {
+    for (size_t i = 0; i < n && !lost;) {
+        if (skip) {
+            const size_t k = static_cast<size_t>(std::min<uint64_t>(skip, n - i));
+            skip -= k, i += k;
+            continue;
+        }
+        if (have == 0) {
+            command_at = at + i;
+            if ((need = head_size(p[i])) == 0) {
+                lost = true;
+                break;
+            }
+        }
+        head[have++] = p[i++];
+        if (have < need) continue;
+        have = 0;
+        const uint8_t op = head[0];
+        if (op == 0x08) set_cp(head[1], be32(head + 2));
+        else if (op == 0x10) skip = 4u * ((head[2] & 0xFu) + 1);
+        else if (op == 0x40) called(command_at, be32(head + 1), be32(head + 5));
+        else if (op >= 0x80) skip = uint64_t{static_cast<uint32_t>(head[1] << 8 | head[2])} * vertex(op & 7);
+    }
+    at += n;
+}
+
+// A list's commands, as the decoder takes them: a command cut off at its end ends it, and a call
+// in it is passed over (the decoder skips it).
+void ListScan::walk_list(const uint8_t* d, size_t size) {
+    for (size_t used = 0; used < size;) {
+        const uint8_t op = d[used];
+        const size_t left = size - used, h = head_size(op);
+        if (h == 0) {
+            lost = true;
+            return;
+        }
+        if (left < h) return;
+        size_t n = h;
+        if (op == 0x10) n += 4u * ((d[used + 2] & 0xFu) + 1);
+        else if (op >= 0x80) n += size_t{static_cast<uint32_t>(d[used + 1] << 8 | d[used + 2])} * vertex(op & 7);
+        if (left < n) return;
+        if (op == 0x08) set_cp(d[used + 1], be32(d + used + 2));
+        used += n;
+    }
+}
+
+void ListScan::called(uint64_t call_at, uint32_t address, uint32_t size) {
+    const uint32_t physical = address & 0x1FFFFFE0u;
+    size &= ~31u;
+    const uint64_t end = uint64_t{physical} + size;
+    if (!((end <= 0x01800000u) || (physical >= 0x10000000u && end <= 0x14000000u))) return;  // the decoder skips it too
+    const uint8_t* list = rt::guest_ptr(0x80000000u | physical);
+    if (size <= kMaxListCopy) {
+        g_lists_out.push_back({call_at, physical, size, g_list_bytes_out.size()});
+        g_list_bytes_out.insert(g_list_bytes_out.end(), list, list + size);
+    }
+    walk_list(list, size);
+}
 void consume(Cpu& c, const uint8_t* bytes, size_t n);
+
 
 // The GPU thread (v0.17.0): the guest's thread only queues the pipe's bursts;
 // this one decodes and records them, as the console's GPU works beside its
@@ -901,6 +1047,7 @@ void send_burst(Cpu& c) {
     // To the GPU thread, a few bursts at a time: a fight's frame is 13,000 of
     // them, and each trip takes the queue's lock and may wake the thread.
     g_guest_cpu.store(&c, std::memory_order_relaxed);
+    if (g_copy_lists) g_scan.feed(g_gather, 32);
     std::memcpy(g_outgoing + g_outgoing_size, g_gather, 32);
     if ((g_outgoing_size += 32) == sizeof g_outgoing) hand_over();
 }
@@ -919,6 +1066,12 @@ void hand_over() {
                                  std::memory_order_relaxed);
     }
     const bool was_empty = g_incoming.empty();
+    for (ListCopy copy : g_lists_out) {  // (their bytes' offsets, past those already waiting)
+        copy.offset += g_list_bytes_in.size();
+        g_lists_in.push_back(copy);
+    }
+    g_list_bytes_in.insert(g_list_bytes_in.end(), g_list_bytes_out.begin(), g_list_bytes_out.end());
+    g_lists_out.clear(), g_list_bytes_out.clear();
     g_incoming.insert(g_incoming.end(), g_outgoing, g_outgoing + g_outgoing_size);
     g_handed_over.store(g_handed_over.load(std::memory_order_relaxed) + g_outgoing_size, std::memory_order_relaxed);
     g_outgoing_size = 0;
@@ -955,6 +1108,9 @@ void gpu_thread() {
             std::unique_lock l(g_gpu_lock);
             g_gpu_cv.wait(l, [] { return !g_incoming.empty(); });
             batch.swap(g_incoming);
+            g_list_copies.clear(), g_list_copy_bytes.clear();  // (the last batch's: its calls are all decoded)
+            g_list_copies.swap(g_lists_in), g_list_copy_bytes.swap(g_list_bytes_in);
+            g_list_copy_next = 0;
             c = g_guest_cpu.load(std::memory_order_relaxed);
         }
         g_gpu_cv.notify_all();  // room again

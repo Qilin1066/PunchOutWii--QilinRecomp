@@ -485,8 +485,22 @@ int main(int argc, char** argv) {
 
     write_list(kList, 3);
     const punchout::Stats before = punchout::gpu_stats();
+    // First a list that sets a vertex format of its own (a position matrix index too: 3 bytes a
+    // vertex), by the descriptor's alias 0x58, and draws 3 vertices; then the FIFO's draw of 2 in
+    // that format after it. The list's memory is cleared before the GPU thread reaches the call (a
+    // game freeing it). The guest's side follows the formats to find the calls after it, and the GPU
+    // thread decodes the copy.
+    constexpr uint32_t kFreedList = 0x80300100u;
+    {
+        const uint8_t list[32] = {0x08, 0x58, 0x00, 0x00, 0x14, 0x01, 0x98, 0x00, 0x03, 0, 0, 0, 0, 1, 1, 0, 2, 2};
+        std::memcpy(rt::guest_ptr(kFreedList), list, sizeof list);
+    }
+    byte(c, 0x40), word(c, kFreedList & 0x1FFFFFFFu), word(c, 32);
+    byte(c, 0x98), byte(c, 0), byte(c, 2), byte(c, 0), byte(c, 1), byte(c, 1), byte(c, 0), byte(c, 2), byte(c, 2);
+    cp(c, 0x50, 0x1400);
     byte(c, 0x40), word(c, kList & 0x1FFFFFFFu), word(c, 32);  // GXCallDisplayList
     flush(c);
+    std::memset(rt::guest_ptr(kFreedList), 0, 32);
     // The renderer takes the frames a while later: until then the GPU thread hasn't reached the call.
     std::thread later([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -499,8 +513,11 @@ int main(int argc, char** argv) {
     rt::write16(c, kCpControl, 0x10);  // GXEndDisplayList
     punchout::catch_up_gpu();
     const punchout::Stats after = punchout::gpu_stats();
-    check(after.display_lists - before.display_lists == 1, "the display list called is decoded once");
-    check(after.vertices - before.vertices == 3, "and as it was when it was called (3 vertices, not the new list's 5)");
+    check(after.display_lists - before.display_lists == 2, "the display lists called are decoded once each");
+    check(after.display_lists_copied - before.display_lists_copied == 2, "both from the copies made as the calls were sent");
+    check(after.vertices - before.vertices == 3 + 2 + 3,
+          "each as it was when it was called (3 vertices from the one cleared since, 2 in the format it set, "
+          "3 from the one written again, not the new list's 5)");
 
     // A vertex colour in format 6 or 7, which GX doesn't define: four bytes, as the recorder reads it
     // (as RGBA8). The decoder took none, and lost its place in the vertices after the first.

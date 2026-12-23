@@ -214,6 +214,7 @@ Two threads share the work. The game's thread records what the command stream as
   - `PUNCHOUT_POINTER="x,y"` holds the pointer at a point (−1 to 1, y up); `"x,y;x,y@40;x,y@52"` moves it at those times.
   - The save lives in the per-user folder's `nand/`; copying it aside and back makes a scripted run repeatable.
   - `PUNCHOUT_GPU_THREAD=0` decodes the command stream on the guest's thread instead of the GPU thread (v0.17.0; gpu.cpp explains the 16 KB queue).
+  - `PUNCHOUT_GPU_COPY_LISTS=0` has the GPU thread read each display list from memory when it reaches the call, instead of from the copy the guest's side makes as it sends the call (gpu.cpp's ListScan: a list freed and cleared before the GPU thread got to it was read as it was cleared). The five-second report counts the copies.
   - **Deterministic replays** (`os.hpp`, `replay`): `PUNCHOUT_REPLAY=1` makes a scripted run the same every time, to compare two builds by.
     - The time base is the guest's alone. It starts at 1 January 2026, moves on half a microsecond at each reading, and jumps to the next timer's deadline whenever every guest thread waits. In a polling loop it steps a microsecond at a time (Wii Party's AI initialisation times one step of its sample counter to within 3 µs). The game never waits for the wall clock and runs as fast as the host can take it.
     - The GPU's commands are decoded on the guest's thread, and the shaders are the ubershader alone (nothing compiles meanwhile to change a picture).
