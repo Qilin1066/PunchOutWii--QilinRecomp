@@ -961,6 +961,8 @@ endif()
 
 if(Python3_FOUND)
     add_test(NAME punchout_timing_check_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/timing_check_test.py)
+    # tools/check/save_fixture.py: the generated career save's layout and CRC.
+    add_test(NAME punchout_save_fixture_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/save_fixture_test.py)
     # kit/game.txt's old_files spares what the launcher keeps (work/built-with.txt: else a rebuild at every start).
     add_test(NAME punchout_game_txt_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/game_txt_test.py)
     # The Android setup's scripts (downloads, the SDK Manager's prompts, recovery), without downloading anything.
