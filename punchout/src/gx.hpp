@@ -85,6 +85,20 @@ struct State {
     float fog_range[3][4];
 };
 
+constexpr uint8_t kDepthFromShader = 1, kDepthEarly = 2;
+
+// Whether GX's alpha test always passes, from BP 0xF3 bits 16-23 (the two compare functions,
+// 7 always and 0 never, and how they combine: and, or, xor, xnor).
+constexpr bool alpha_test_always_passes(uint32_t f3_high) {
+    const uint32_t a = f3_high & 7, c = (f3_high >> 3) & 7;
+    switch ((f3_high >> 6) & 3) {
+        case 0: return a == 7 && c == 7;
+        case 1: return a == 7 || c == 7;
+        case 2: return (a == 7 && c == 0) || (a == 0 && c == 7);
+        default: return (a == 7 && c == 7) || (a == 0 && c == 0);
+    }
+}
+
 // What a pipeline is made from: everything Vulkan 1.3 can't change dynamically.
 struct PipelineKey {
     uint8_t topology = 0;     // 0 triangles, 1 lines, 2 points
@@ -93,7 +107,9 @@ struct PipelineKey {
     uint8_t op = 0, op_alpha = 0;                            // Vulkan blend ops
     uint8_t write_mask = 0xF;  // RGBA
     uint8_t logic = 0;        // logic op + 1, or 0 (approximated where the GPU has none)
-    uint8_t depth_out = 0;    // the shader writes depth: Z textures with the Z test after texturing
+    // 1: the shader writes depth (Z textures with the Z test after texturing); 2: the depth test
+    // and write come before the shader (kDepthEarly), as the console's Z before texturing.
+    uint8_t depth_out = 0;
     uint8_t small_vertices = 0;  // the draw's vertices are SmallVertex (Frame::small)
     bool operator==(const PipelineKey&) const = default;
 };

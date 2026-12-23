@@ -465,6 +465,24 @@ if(QILIN_HOST)
     endif()
 endif()
 
+# The shader compiler, for developers who change punchout/shaders or host/shaders:
+# the qilin_shader_compiler target builds Khronos's glslang from source (pinned),
+# and tools/build_shaders.py finds it in a build* folder (--compiler names it when
+# the build folder is elsewhere). Off by default: the SPIR-V is committed.
+option(QILIN_SHADER_COMPILER "Build glslang, to regenerate the committed SPIR-V" OFF)
+if(QILIN_SHADER_COMPILER)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+    set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang GIT_TAG 15.1.0 GIT_SHALLOW ON
+                         EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(glslang)
+    add_custom_target(qilin_shader_compiler DEPENDS glslang-standalone)
+endif()
+
 # The macOS download's CMake side (the universal kit): tools/player-kit/macos.cmake.
 # The iOS kit (iPadOS and iOS, a device or the Simulator) is the Mac
 # download's too, but built for iOS: tools/player-kit/ios.cmake. Android's

@@ -113,7 +113,12 @@ void main() {
     case 0u: ocol0 = vec4(R4); break;                                                // R4 / I4
     case 1u: case 8u: ocol0 = vec4(R); break;                                        // R8 / I8
     case 2u: ocol0 = vec4(R4, R4, R4, float(a8 & 0xF0u) / 240.0); break;             // RA4 / IA4
-    case 3u: ocol0 = vec4(R, R, R, c.a); break;                                      // RA8 / IA8
+    case 3u:                                                                         // RA8 / IA8; Z16
+        // Z16 is the depth's top 16 bits stored as IA8: the high byte where IA8 keeps
+        // alpha, the middle one as intensity (Dolphin's depth copies: gggr).
+        if ((pc.flags & 2u) != 0u) ocol0 = vec4(c.g, c.g, c.g, c.r);
+        else ocol0 = vec4(R, R, R, c.a);
+        break;
     case 4u: ocol0 = vec4(float(rgb.r & 0xF8u) / 248.0, float(rgb.g & 0xFCu) / 252.0, float(rgb.b & 0xF8u) / 248.0, 1.0); break;  // RGB565
     case 5u:                                                                         // RGB5A3: five bits opaque, else four and three of alpha
         if (a8 >= 224u) ocol0 = vec4(vec3(rgb & 0xF8u) / 248.0, 1.0);

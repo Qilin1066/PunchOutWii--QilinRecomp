@@ -1506,7 +1506,12 @@ static void record_primitive_timed(const Registers& r, uint8_t opcode, const uin
     if ((r.bp[0x43] & 7) >= 4) d.depth_test = 0, d.depth_write = 0;
     // Z textures change the depth written only when Z is compared after texturing
     // (BP 0x43 bit 6 clear); then the shader writes depth.
-    if (((r.bp[0xF5] >> 2) & 3) != 0 && d.depth_test && !((r.bp[0x43] >> 6) & 1)) d.pipeline.depth_out = 1;
+    if (((r.bp[0xF5] >> 2) & 3) != 0 && d.depth_test && !((r.bp[0x43] >> 6) & 1)) d.pipeline.depth_out = kDepthFromShader;
+    // Z before texturing (BP 0x43 bit 6) with an alpha test that can fail: the console has
+    // written the pixel's depth before the test drops it, which a discard would undo, so the
+    // depth test runs before the shader.
+    else if (((r.bp[0x43] >> 6) & 1) && d.depth_test && d.depth_write && !alpha_test_always_passes((r.bp[0xF3] >> 16) & 0xFFu))
+        d.pipeline.depth_out = kDepthEarly;
     viewport_and_scissor(r, d);
     bind_textures(r, d);
     d.primitive = g_primitive_serial;

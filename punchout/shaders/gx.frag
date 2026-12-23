@@ -7,6 +7,13 @@
 #define BP_SPECIALIZED
 #include "state.glsl"
 
+// Early depth (EARLY_Z): Z compared before texturing (BP 0x43 bit 6) in a draw whose alpha
+// test can fail. The console tests and writes Z before the TEV runs, so a pixel the alpha
+// test then drops has still written its depth; a discard here would otherwise stop that.
+#ifdef EARLY_Z
+layout(early_fragment_tests) in;
+#endif
+
 // Specialisation (gx.hpp shape_of, in the same order): with SPECIALIZED set,
 // the shape registers are constants of the pipeline, so the driver folds
 // the per-pixel decisions away; unset, this is the ubershader, reading them
@@ -362,6 +369,9 @@ void tev_stage(uint stage, uint genmode, inout ivec3 tevcoord) {
             uv = uv >> ivec2(int(bits(scale, 0u, 4u)), int(bits(scale, 4u, 4u)));
             ivec3 indcoord = sample_tex(ind_map, uv).abg;
             if (bs != 0u) AlphaBump = indcoord[bs - 1u];
+            // The formats (ITF_8, 5, 4, 3) take the offset from the low bits of each
+            // channel and the bump alpha from the bits above them (Dolphin's TEV:
+            // offset & 0x1F, alpha & 0xE0 for ITF_5), so the two never overlap.
             switch (fmt) {
             case 0u:
                 indcoord.x += (bias & 1u) != 0u ? -128 : 0;
@@ -370,16 +380,16 @@ void tev_stage(uint stage, uint genmode, inout ivec3 tevcoord) {
                 AlphaBump = AlphaBump & 0xf8;
                 break;
             case 1u:
-                indcoord = (indcoord >> 3) + ivec3((bias & 1u) != 0u ? 1 : 0, (bias & 2u) != 0u ? 1 : 0, (bias & 4u) != 0u ? 1 : 0);
-                AlphaBump = AlphaBump << 5;
+                indcoord = (indcoord & 0x1f) + ivec3((bias & 1u) != 0u ? 1 : 0, (bias & 2u) != 0u ? 1 : 0, (bias & 4u) != 0u ? 1 : 0);
+                AlphaBump = AlphaBump & 0xe0;
                 break;
             case 2u:
-                indcoord = (indcoord >> 4) + ivec3((bias & 1u) != 0u ? 1 : 0, (bias & 2u) != 0u ? 1 : 0, (bias & 4u) != 0u ? 1 : 0);
-                AlphaBump = AlphaBump << 4;
+                indcoord = (indcoord & 0x0f) + ivec3((bias & 1u) != 0u ? 1 : 0, (bias & 2u) != 0u ? 1 : 0, (bias & 4u) != 0u ? 1 : 0);
+                AlphaBump = AlphaBump & 0xf0;
                 break;
             default:
-                indcoord = (indcoord >> 5) + ivec3((bias & 1u) != 0u ? 1 : 0, (bias & 2u) != 0u ? 1 : 0, (bias & 4u) != 0u ? 1 : 0);
-                AlphaBump = AlphaBump << 3;
+                indcoord = (indcoord & 0x07) + ivec3((bias & 1u) != 0u ? 1 : 0, (bias & 2u) != 0u ? 1 : 0, (bias & 4u) != 0u ? 1 : 0);
+                AlphaBump = AlphaBump & 0xf8;
                 break;
             }
             if (matrix_index != 0u) {
