@@ -1482,6 +1482,23 @@ void Display::reset_player_order() {
     }
 }
 bool Display::pad_connected(int place) const { return impl_->pad_at(place) != nullptr; }
+int Display::pad_battery(int place) const {
+    const auto battery = [](SDL_Gamepad* pad) {
+        int percent = -1;
+        return pad && SDL_GetGamepadPowerInfo(pad, &percent) == SDL_POWERSTATE_ON_BATTERY && percent >= 0 ? percent : -1;
+    };
+    if (place >= 0) {
+        const Impl::Pad* pad = impl_->pad_at(place);
+        return pad ? battery(pad->pad) : -1;
+    }
+    int lowest = -1, count = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; ++i)
+            if (const int p = battery(SDL_GetGamepadFromID(ids[i])); p >= 0 && (lowest < 0 || p < lowest)) lowest = p;
+        SDL_free(ids);
+    }
+    return lowest;
+}
 std::string Display::player_controller_name(int place) const {
     const Impl::Pad* pad = impl_->pad_at(place);
     const char* name = pad ? SDL_GetGamepadName(pad->pad) : nullptr;

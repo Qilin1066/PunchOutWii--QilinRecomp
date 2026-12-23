@@ -23,6 +23,7 @@
 #include "boot.hpp"
 #include "build.hpp"
 #include "input.hpp"
+#include "latency.hpp"
 #include "os.hpp"
 #include "settings.hpp"
 #include "speaker.hpp"
@@ -35,6 +36,7 @@ namespace {
 
 // WPAD's numbers (wpad.h).
 constexpr uint32_t kErrNone = 0, kErrNoController = 0xFFFFFFFFu;  // WPAD_ERR_NONE, WPAD_ERR_NO_CONTROLLER (-1)
+constexpr uint32_t kErrInvalid = 0xFFFFFFFCu;  // WPAD_ERR_INVALID (-4)
 constexpr uint32_t kDevCore = 0, kDevNotFound = 253;
 constexpr uint32_t kStateSetup = 3;
 enum : uint16_t {
@@ -206,9 +208,14 @@ void WPADGetInfoAsync(Cpu& c) {  // (chan, WPADInfo*, cb) -> error
     rt::poke32(info + 0, g_dpd[ch]);
     rt::poke32(info + 4, g_speaker[ch]);
     rt::poke32(info + 8, 0);   // nothing attached
-    rt::poke32(info + 12, 0);  // battery not low
-    rt::poke32(info + 16, 0);
-    rt::poke8(info + 20, 4);   // battery: full
+    // The battery, as the player's controller tells it (input.hpp, g_battery; the HOME Button Menu
+    // shows it as the remote's bars): its five levels, low at 1 or below and nearly empty at 0. A
+    // controller on a cable, or one that doesn't say, is full, as before.
+    const int percent = g_battery[ch & 1].load(std::memory_order_relaxed);
+    const uint8_t level = percent < 0 ? 4 : percent > 75 ? 4 : percent > 50 ? 3 : percent > 25 ? 2 : percent > 10 ? 1 : 0;
+    rt::poke32(info + 12, level <= 1);  // battery low
+    rt::poke32(info + 16, percent >= 0 && percent <= 5);  // nearly empty
+    rt::poke8(info + 20, level);
     rt::poke8(info + 21, static_cast<uint8_t>(1u << ch));  // LED 1, or LED 2
     later(cb, ch, kErrNone);
     c.r[3] = kErrNone;
@@ -256,6 +263,7 @@ void WPADRead(Cpu& c) {
     std::memset(rt::guest_ptr(s), 0, 0x2A);
     if (here(ch)) {
         rt::poke16(s, wii_buttons(ch));
+        if (ch == 0) latency::pad_read(g_controls.load(std::memory_order_relaxed));  // PUNCHOUT_LATENCY (latency.hpp)
         rt::poke16(s + 6, static_cast<uint16_t>(kOneG));  // resting flat: 1 g on z
         if (g_dpd[ch]) write_dots(s + 8, ch);
         rt::poke8(s + 0x28, kDevCore);
@@ -312,7 +320,14 @@ void WPADSendStreamData(Cpu& c) {  // (chan, data, length): 20 bytes of 4-bit AD
         c.r[3] = kErrNoController;
         return;
     }
-    if (n > 64) rt::fatal(&c, "WPADSendStreamData(%u, %08X, %u): more than 64 bytes (a speaker report holds 20)", ch, c.r[4], n);
+    // More than a report can hold: the SDK refuses it (WPAD_ERR_INVALID) and sends nothing; it stopped
+    // the game. Said once.
+    if (n > 64) {
+        static bool said = false;
+        if (!said) rt::log("wpad: WPADSendStreamData(%u, %08X, %u): more than 64 bytes, refused", ch, c.r[4], n), said = true;
+        c.r[3] = kErrInvalid;
+        return;
+    }
     if (g_speaker[ch]) g_speakers[ch].send(rt::guest_ptr(c.r[4]), n);
     c.r[3] = kErrNone;
 }

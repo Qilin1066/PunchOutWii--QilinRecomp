@@ -18,6 +18,9 @@ inline std::atomic<bool> g_player2{false};
 inline std::atomic<uint32_t> g_controls2{0};
 inline std::atomic<bool> g_rumble2{false};
 inline std::atomic<int32_t> g_pointer2_x{0}, g_pointer2_y{0};
+// Each player's controller's battery in percent, for WPADGetInfo (wpad.cpp): -1 on a cable, or
+// where the controller doesn't say. Written by the main thread every few seconds.
+inline std::atomic<int> g_battery[2]{-1, -1};
 
 // Where the player points (the Wii Remote's pointer, from the mouse or the
 // right stick): -1 to 1 across the picture, y up, in thousandths; and

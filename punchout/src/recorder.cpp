@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -29,6 +30,7 @@
 
 #include "gx.hpp"
 #include "hud.hpp"
+#include "latency.hpp"
 #include "qilin/rt/system.hpp"
 #include "texture.hpp"
 
@@ -115,6 +117,17 @@ const uint8_t* array_data(const Registers& r, unsigned array, uint32_t index, ui
     const uint32_t a = (base + index * stride) & 0x1FFFFFFFu;
     if ((a < 0x01800000u && a + bytes <= 0x01800000u) || (a >= 0x10000000u && a + bytes <= 0x14000000u))
         return rt::guest_ptr(0x80000000u | a);
+    // Where no memory is (a stale array pointer, an index past the array): zeros, said once, as the
+    // GPU reads what the bus gives it, where it stopped the game. (No element is larger than a
+    // normal, tangent and binormal of floats, 36 bytes.)
+    static const uint8_t kZeros[64] = {};
+    if (bytes <= sizeof kZeros) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true, std::memory_order_relaxed))
+            rt::log("gx: vertex array %u: element %u (%u bytes at %08X) is outside MEM1 and MEM2 (said once; read as zeros)", array,
+                    index, bytes, base + index * stride);
+        return kZeros;
+    }
     rt::fatal(nullptr, "vertex array %u: element %u (%u bytes at %08X) is outside MEM1 and MEM2", array, index, bytes, base + index * stride);
 }
 
@@ -1488,7 +1501,9 @@ static void record_primitive_timed(const Registers& r, uint8_t opcode, const uin
     d.depth_test = z & 1;
     d.depth_func = uint8_t((z >> 1) & 7);  // GX's and Vulkan's compare ops number alike
     d.depth_write = (z >> 4) & 1;
-    if ((r.bp[0x43] & 7) >= 3) d.depth_test = 0, d.depth_write = 0;  // no Z in this pixel format
+    // No Z in the YUV formats (4-7). Z24 (3) keeps its depth buffer, tested and written as RGB8's:
+    // only an EFB copy in it reads depth rather than colour. (Draws in Z24 were drawn without depth.)
+    if ((r.bp[0x43] & 7) >= 4) d.depth_test = 0, d.depth_write = 0;
     // Z textures change the depth written only when Z is compared after texturing
     // (BP 0x43 bit 6 clear); then the shader writes depth.
     if (((r.bp[0xF5] >> 2) & 3) != 0 && d.depth_test && !((r.bp[0x43] >> 6) & 1)) d.pipeline.depth_out = 1;
@@ -1664,7 +1679,9 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         f.retrace = g_retraces_seen.load(std::memory_order_relaxed);
         hud::place(f);  // a wider picture: the frame's shape, its cameras and its flat parts (hud.hpp)
         g_stats.frames.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t serial = f.serial;
         submit(std::move(g_frame));
+        latency::frame_handed(serial);  // PUNCHOUT_LATENCY (latency.hpp)
         g_frame = spare_frame();
         g_dirty = true;
         g_join.valid = false;

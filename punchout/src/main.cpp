@@ -39,6 +39,7 @@
 #include "audio.hpp"
 #include "enhance.hpp"
 #include "interp.hpp"
+#include "latency.hpp"
 #include "hw.hpp"
 #include "gx.hpp"
 #include "gpu.hpp"
@@ -749,6 +750,7 @@ int main(int argc, char** argv) {
     punchout::enhance::set_aspect(punchout::aspect_ratio(settings, console_shape), console_shape, settings.hud);
     punchout::enhance::set_hud_insets(settings);
     std::unordered_map<uint32_t, float> xfb_widening;
+    std::unordered_map<uint32_t, uint64_t> xfb_serial;  // the frame last copied to each frame buffer (PUNCHOUT_LATENCY)
     const auto aspect_for = [&](uint32_t xfb) {
         const auto it = xfb_widening.find(xfb & 0x1FFFFFFFu);
         return console_shape * (it == xfb_widening.end() ? 1.0f : it->second);
@@ -1088,6 +1090,7 @@ int main(int argc, char** argv) {
             sx = sy = sx2 = sy2 = 0;
             controls = controls2 = 0;
         }
+        if (!block_controls) punchout::latency::sample(controls, now);  // PUNCHOUT_LATENCY: the probe's press (latency.hpp)
         punchout::g_controls.store(controls, std::memory_order_relaxed);
         punchout::g_controls2.store(controls2, std::memory_order_relaxed);
         punchout::g_player2.store(scripted_player2 || (place2 >= 0 && display && display->pad_connected(place2)), std::memory_order_relaxed);
@@ -1163,6 +1166,7 @@ int main(int argc, char** argv) {
         if (display && !display->poll()) {
             keep_window();
             rt::log("window closed");
+            punchout::finish_saves();  // (a save the game is writing finishes first: nand.cpp)
             if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
@@ -1201,6 +1205,13 @@ int main(int argc, char** argv) {
             static std::vector<SDL_JoystickID> warned;
             if (const auto now = std::chrono::steady_clock::now(); now >= next_battery) {
                 next_battery = now + std::chrono::seconds(30);
+                // Each player's battery for the game's own remote (WPADGetInfo: the HOME Button Menu's
+                // bars), from the controller at their place (one player with none chosen: the lowest).
+                const unsigned two = settings.second_player;
+                const bool chosen_here = !settings.controller1.empty() && display->pad_connected(0);
+                const int place1 = two == 0 ? (chosen_here ? 0 : -1) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;
+                punchout::g_battery[0].store(place1 >= -1 ? display->pad_battery(place1) : -1, std::memory_order_relaxed);
+                punchout::g_battery[1].store(place2 >= 0 ? display->pad_battery(place2) : -1, std::memory_order_relaxed);
                 int count = 0;
                 if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
                     for (int i = 0; i < count; ++i) {
@@ -1255,6 +1266,7 @@ int main(int argc, char** argv) {
             if (menu->quit_requested()) {
                 keep_window();
                 rt::log("quit from the settings menu");
+                punchout::finish_saves();
                 if (menu) menu->finish_pending_capture();
                 punchout::before_exit();
                 std::fflush(nullptr);
@@ -1317,7 +1329,17 @@ int main(int argc, char** argv) {
             int ww = 0, wh = 0;
             if (auto* w = static_cast<SDL_Window*>(display->sdl_window())) SDL_GetWindowSizeInPixels(w, &ww, &wh);
             punchout::enhance::set_aspect(punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape, console_shape), console_shape, settings.hud);
-            punchout::enhance::set_hud_insets(settings);
+            // The window's safe area (a phone's notch or rounded corners): the HUD kept inside it.
+            float safe_x = 0, safe_y = 0;
+            if (auto* sw = static_cast<SDL_Window*>(display->sdl_window())) {
+                int lw = 0, lh = 0;
+                SDL_Rect safe{};
+                if (SDL_GetWindowSize(sw, &lw, &lh) && SDL_GetWindowSafeArea(sw, &safe))
+                    punchout::enhance::safe_area_insets(lw, lh, safe.x, safe.y, safe.w, safe.h,
+                                                        punchout::aspect_ratio(settings, wh > 0 ? float(ww) / float(wh) : console_shape, console_shape),
+                                                        settings.scaling == qilin::host::Scaling::stretch, safe_x, safe_y);
+            }
+            punchout::enhance::set_hud_insets(settings, safe_x, safe_y);
         }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
         if (!punchout::replay()) map_input(player_mode);  // (without a display, --headless: the scripted presses and pointer alone)
@@ -1362,14 +1384,17 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
             if (auto f = waiting_frame ? std::move(waiting_frame) : punchout::gx::next_frame(between ? 0 : i == 0 ? 4 : 0, vi_ahead)) {
                 for (const auto& c : f->copies)
-                    if (c.to_xfb) xfb_widening[c.dest & 0x1FFFFFFFu] = f->widening;
+                    if (c.to_xfb) xfb_widening[c.dest & 0x1FFFFFFFu] = f->widening, xfb_serial[c.dest & 0x1FFFFFFFu] = f->serial;
+                const uint64_t drawn_serial = f->serial;
                 if (between) {  // drawn as ever, and kept: the pictures until the next one are blended towards it
                     if (f->captured) rt::log("PUNCHOUT_DFF: no picture of the captured frame while pictures between frames are on (frame_rate)");
                     renderer->render_held(std::move(f));
+                    punchout::latency::frame_drawn(drawn_serial);
                     arrived_ns = clock_ns(), frame_came = true;
                     continue;
                 }
                 renderer->render(*f);
+                punchout::latency::frame_drawn(drawn_serial);
                 if (hashes && display) {  // PUNCHOUT_PICTURE_HASHES: each frame's own picture (its last copy to an XFB)
                     const punchout::gx::Copy* last_copy = nullptr;
                     for (const auto& c : f->copies)
@@ -1468,6 +1493,7 @@ int main(int argc, char** argv) {
             }
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
             presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
+            if (presented) punchout::latency::presented(newest->serial);  // (blended or whole, the newest frame is in it)
             shown_image = x;
             if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
             if (presented && frame_came) steer_to_vblank();
@@ -1480,6 +1506,8 @@ int main(int argc, char** argv) {
             if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
                 renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
                 presented = display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
+                if (const auto it = xfb_serial.find(xfb & 0x1FFFFFFFu); presented && it != xfb_serial.end())
+                    punchout::latency::presented(it->second);
                 shown_image = x;
                 if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
                 if (presented) steer_to_vblank();
@@ -1495,7 +1523,9 @@ int main(int argc, char** argv) {
         }
         // The input again straight after the present: with vsync it waits up to a refresh for the
         // display, and a press made meanwhile reached the game only at the next pass's poll.
-        if (presented && display && !punchout::replay() && display->resample()) map_input(scripted_player2 ? 1 : settings.second_player);
+        // (PUNCHOUT_INPUT_REREAD=0 leaves it out, to measure what it saves: latency.hpp.)
+        if (presented && display && !punchout::replay() && punchout::latency::reread() && display->resample())
+            map_input(scripted_player2 ? 1 : settings.second_player);
         if (presented && !dump.empty() && ++shown % every == 0) {
             const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
                 const auto path = dump / name;

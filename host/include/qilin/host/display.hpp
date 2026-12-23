@@ -72,6 +72,9 @@ public:
     void reset_player_order();
     bool pad_connected(int place) const;
     std::string player_controller_name(int place) const;
+    // That controller's battery in percent, -1 if it isn't on its battery or doesn't say (on a
+    // cable, charging, or nobody at that place); place -1: the lowest of every controller's.
+    int pad_battery(int place) const;
     bool focused() const;
     // iPadOS and iOS: the app isn't in front (the system's "will enter the
     // background" until "did enter the foreground", as of the last poll).
