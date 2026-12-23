@@ -1000,9 +1000,8 @@ void build_bp(const Registers& r, State& s) {
     for (int i = 0; i < 256; ++i) s.bp[i / 4][i % 4] = r.bp[i];
     build_bp_derived(r, s);
 }
-// What the shaders take from BP registers worked out (and the fog's part of the viewport).
+// What the shaders take from BP registers worked out (with the fog's range centre and table).
 void build_bp_derived(const Registers& r, State& s) {
-    const uint32_t* xf = r.xf;
     for (unsigned m2 = 0; m2 < 8; ++m2) {
         const uint32_t image0 = r.bp[(m2 < 4 ? 0x88 : 0xA8) + m2 % 4];
         s.texdims[m2][0] = int32_t((image0 & 0x3FF) + 1);
@@ -1012,11 +1011,12 @@ void build_bp_derived(const Registers& r, State& s) {
     }
     std::memcpy(s.tev_regs, g_tev_regs, sizeof g_tev_regs);
     std::memcpy(s.konst, g_konst, sizeof g_konst);
-    // Indirect matrices: 11-bit signed S0.10 entries; the scale is 2^(scale - 17).
+    // Indirect matrices: 11-bit signed S0.10 entries; the scale is 2^(scale - 17), its 6 bits two
+    // in each of A, B and C (GXSetIndTexMtx's exponent, -17 to 46).
     for (int i = 0; i < 3; ++i) {
         const uint32_t A = r.bp[0x06 + 3 * i], B = r.bp[0x07 + 3 * i], C = r.bp[0x08 + 3 * i];
         const auto s11 = [](uint32_t v) { return int32_t(v << 21) >> 21; };
-        const int scale = int(((A >> 22) & 3) | (((B >> 22) & 3) << 2) | (((C >> 22) & 1) << 4));
+        const int scale = int(((A >> 22) & 3) | (((B >> 22) & 3) << 2) | (((C >> 22) & 3) << 4));
         s.indmtx[2 * i][0] = s11(A), s.indmtx[2 * i][1] = s11(B), s.indmtx[2 * i][2] = s11(C);
         s.indmtx[2 * i + 1][0] = s11(A >> 11), s.indmtx[2 * i + 1][1] = s11(B >> 11), s.indmtx[2 * i + 1][2] = s11(C >> 11);
         s.indmtx[2 * i][3] = 17 - scale;
@@ -1035,15 +1035,27 @@ void build_bp_derived(const Registers& r, State& s) {
     s.misc[0][0] = int32_t(b_mag);
     s.misc[0][1] = int32_t(b_shf);
     for (int k = 0; k < 3; ++k) s.misc[1][k] = int32_t((r.bp[0xF2] >> (16 - 8 * k)) & 255);
-    // Fog's range adjustment: the screen's centre in -1..1, and the K table (scaled by 4 / 256).
+    // Fog's range adjustment (GXSetFogRangeAdj): the centre column in EFB pixels (BP 0xE8 and the
+    // scissor's offset, BP 0x59, both carry GX's 342 of offset, which cancels; the viewport's width
+    // doesn't enter), and the ten factors of GXInitFogAdjTable (4.8 fixed point, 256 = 1): entry i is
+    // the factor on the eye's depth at 32 * (i + 1) pixels from the centre, entry 0 the nearest.
     const uint32_t range = r.bp[0xE8];
-    const float wd2 = 2.0f * as_float(xf[0x101A]);
-    s.fog[0][2] = ((float(int(range & 0x3FF)) - 342.0f) / wd2) * 2.0f - 1.0f;
-    s.fog[0][3] = wd2;
+    s.fog[0][2] = float(int(range & 0x3FF) - (int(r.bp[0x59] & 0x3FF) << 1));
+    s.fog[0][3] = 0.0f;
     for (int i = 0; i < 5; ++i) {
         const uint32_t k = r.bp[0xE9 + i];
-        s.fog_range[(2 * i) / 4][(2 * i) % 4] = float(k & 0xFFF) / 64.0f;
-        s.fog_range[(2 * i + 1) / 4][(2 * i + 1) % 4] = float((k >> 12) & 0xFFF) / 64.0f;
+        s.fog_range[(2 * i) / 4][(2 * i) % 4] = float(k & 0xFFF) / 256.0f;
+        s.fog_range[(2 * i + 1) / 4][(2 * i + 1) % 4] = float((k >> 12) & 0xFFF) / 256.0f;
+    }
+    if (range & (1u << 10)) {
+        static bool said = false;
+        if (!said) {
+            said = true;
+            rt::log("gx: range fog on: centre %d, factors %u %u %u %u %u %u %u %u %u %u (256 = 1)", int(s.fog[0][2]),
+                    r.bp[0xE9] & 0xFFF, (r.bp[0xE9] >> 12) & 0xFFF, r.bp[0xEA] & 0xFFF, (r.bp[0xEA] >> 12) & 0xFFF,
+                    r.bp[0xEB] & 0xFFF, (r.bp[0xEB] >> 12) & 0xFFF, r.bp[0xEC] & 0xFFF, (r.bp[0xEC] >> 12) & 0xFFF,
+                    r.bp[0xED] & 0xFFF, (r.bp[0xED] >> 12) & 0xFFF);
+        }
     }
     // Z texture bias.
     s.misc[2][0] = int32_t(r.bp[0xF4] & 0xFFFFFF);
