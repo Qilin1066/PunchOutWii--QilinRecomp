@@ -289,6 +289,7 @@ struct Read {
     uintmax_t have = 0;  // Result::incomplete: the host file's size
     std::filesystem::path host;
     double ms = 0;  // the drive's time on it
+    std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();  // (plan_read)
     // An asynchronous read's command block and the id it was given (g_pending_reads).
     uint32_t block = 0;
     uint64_t id = 0;
@@ -402,6 +403,11 @@ void perform(Read& r) {
     timed();
 }
 
+struct ReadStats {
+    std::atomic<uint64_t> count{0}, bytes{0}, total_ns{0}, worst_ns{0}, drive_ns{0}, waited{0};
+};
+ReadStats g_read_stats;
+
 // The guest's part, once the drive is done: the bytes into guest memory (through a copy, which
 // the texture cache's page watch sees as the guest's own stores), or the stop the read calls for.
 int32_t deliver(Cpu& c, const Read& r) {
@@ -416,6 +422,17 @@ int32_t deliver(Cpu& c, const Read& r) {
     case Read::Result::failed:
         rt::fatal(&c, "DVD read from %s: %s (the folder was removed, or the drive it is on stopped answering)",
                   qilin::utf8_path(r.host).c_str(), r.why);
+    }
+    // For the five-second report (disc_stats): from the ask to the bytes going in, the drive's queue
+    // and the wait for a safe point included, as the game sees it.
+    {
+        const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - r.asked).count());
+        g_read_stats.count.fetch_add(1, std::memory_order_relaxed);
+        g_read_stats.bytes.fetch_add(r.length, std::memory_order_relaxed);
+        g_read_stats.total_ns.fetch_add(ns, std::memory_order_relaxed);
+        g_read_stats.drive_ns.fetch_add(static_cast<uint64_t>(r.ms * 1e6), std::memory_order_relaxed);
+        if (!r.async) g_read_stats.waited.fetch_add(1, std::memory_order_relaxed);
+        if (ns > g_read_stats.worst_ns.load(std::memory_order_relaxed)) g_read_stats.worst_ns.store(ns, std::memory_order_relaxed);  // (one thread delivers)
     }
     // A slow read is said (the first 20): whether the game waited for it.
     static unsigned slow_said = 0;
@@ -661,6 +678,14 @@ const build::Native kNatives[] = {
 };
 
 }  // namespace
+
+DiskStats take_disc_stats() {
+    const auto take = [](std::atomic<uint64_t>& v) { return v.exchange(0, std::memory_order_relaxed); };
+    DiskStats d;
+    d.count = take(g_read_stats.count), d.bytes = take(g_read_stats.bytes), d.total_ns = take(g_read_stats.total_ns);
+    d.worst_ns = take(g_read_stats.worst_ns), d.drive_ns = take(g_read_stats.drive_ns), d.waited = take(g_read_stats.waited);
+    return d;
+}
 
 std::span<const rt::Provided> dvd_replacements() {
     static std::vector<rt::Provided> resolved;

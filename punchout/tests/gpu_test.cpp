@@ -42,6 +42,7 @@
 #include "profile.hpp"
 #include "recorder.hpp"
 #include "renderer.hpp"
+#include "save_history.hpp"
 #include "texture.hpp"
 #include "video.hpp"
 #include "qilin/host/display.hpp"
@@ -399,6 +400,18 @@ int writers(rt::Cpu& c, const std::filesystem::path& folder) {
                           *rt::guest_ptr(buffer) == 0x90 && *rt::guest_ptr(buffer + 63) == 0x90 + 63 && call("NANDClose", {info}) == 0;
         // (Their interrupts aren't delivered: there is no guest callback to run here.)
         check(read, "a safe close on the save thread: an open straight after reads the new save");
+        // A first write over a save kept in place (as the Mii database's): its history copy and the
+        // write are the save thread's, NANDWriteAsync answering at once; a seek and read of the same
+        // descriptor straight after wait for it, so they read the new bytes, and the save as it was
+        // before is in the history.
+        const size_t kept_before = punchout::save_backups(folder / "save").size();
+        for (uint32_t i = 0; i < 64; ++i) rt::poke8(buffer + i, uint8_t(0xC0 + i));
+        const bool in_place = call("NANDOpen", {path, info, 3}) == 0 && call("NANDWriteAsync", {info, buffer, 64, 0, block}) == 0;
+        for (uint32_t i = 0; i < 64; ++i) rt::poke8(buffer + i, 0);
+        const bool reread = in_place && call("NANDSeek", {info, 0, 0}) == 0 && call("NANDRead", {info, buffer, 64}) == 64 &&
+                            *rt::guest_ptr(buffer) == 0xC0 && *rt::guest_ptr(buffer + 63) == 0xC0 + 63 && call("NANDClose", {info}) == 0;
+        check(reread, "a first write in place on the save thread: the same descriptor's read straight after reads what it wrote");
+        check(punchout::save_backups(folder / "save").size() == kept_before + 1, "  (the save before that write is in the history)");
     }
     std::printf("watch: %llu writes to watched pages caught\n", static_cast<unsigned long long>(gx::texture_watch_faults()));
     return 0;

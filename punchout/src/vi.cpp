@@ -85,6 +85,21 @@ void report() {
             static_cast<unsigned long long>(a.voices - a_last.voices), static_cast<unsigned long long>(a.mails_in - a_last.mails_in),
             static_cast<unsigned long long>(a.mails_out - a_last.mails_out));
     a_last = a;
+    // The disc's reads and the saves' disk work: whether a slow disk kept the game waiting (a THP
+    // movie streaming, a scene's loading, a save), said only when there was any.
+    {
+        const DiskStats d = take_disc_stats(), sv = take_save_stats();
+        const auto ms = [](uint64_t ns) { return double(ns) / 1e6; };
+        if (d.count)
+            rt::log("  the disc: %llu read%s, %llu KB; from the ask to the bytes in, %.1f ms on average, worst %.1f ms (the drive's own "
+                    "%.1f ms on average); %llu a game thread waited for",
+                    static_cast<unsigned long long>(d.count), d.count == 1 ? "" : "s", static_cast<unsigned long long>(d.bytes / 1024),
+                    ms(d.total_ns) / double(d.count), ms(d.worst_ns), ms(d.drive_ns) / double(d.count),
+                    static_cast<unsigned long long>(d.waited));
+        if (sv.count)
+            rt::log("  saves: %llu disk job%s (closes, first writes, files let go), %.1f ms in all, worst %.1f ms",
+                    static_cast<unsigned long long>(sv.count), sv.count == 1 ? "" : "s", ms(sv.total_ns), ms(sv.worst_ns));
+    }
     for (int r = 0; r < 2; ++r) {
         uint64_t blocks, loud;
         g_speakers[r].take_counts(blocks, loud);

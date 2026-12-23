@@ -33,4 +33,15 @@ std::string take_save_warning();
 // False if it gave up waiting.
 bool finish_saves();
 
+// The disc's and the saves' disk work since the last call, for the five-second report (vi.cpp).
+// Reads (dvd.cpp): count, bytes, time from the ask to the bytes in memory (in all, and the worst),
+// the drive's own time, and how many a game thread waited for (DVDReadPrio, DVDRead). Saves
+// (nand.cpp): the disk jobs (closes, first writes in place, descriptors let go), their time in all
+// and the worst; bytes are those of first writes, the only ones a job carries.
+struct DiskStats {
+    uint64_t count = 0, bytes = 0, total_ns = 0, worst_ns = 0, drive_ns = 0, waited = 0;
+};
+DiskStats take_disc_stats();
+DiskStats take_save_stats();
+
 }  // namespace punchout
