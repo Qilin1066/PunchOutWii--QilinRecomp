@@ -14,8 +14,12 @@ namespace qilin::rt {
 
 struct Cpu;
 
-// Mirror the messages to `file` (open for writing; nullptr: stderr only).
+// Mirror the messages to `file` (open for writing; nullptr: stderr only). What was said before
+// is written to the old file first.
 void set_log_file(std::FILE* file);
+// Lines are queued and written by threads of their own (system.cpp): this waits (two seconds at
+// most) for what was said so far to be written and flushed. Before std::_Exit, which skips atexit.
+void flush_log();
 // The guest CPU this host thread runs (for a crash's call stack).
 void set_thread_cpu(Cpu* c);
 Cpu* thread_cpu();

@@ -21,6 +21,7 @@
 #include "build.hpp"
 #include "os.hpp"
 #include "threads.hpp"
+#include "qilin/rt/report.hpp"
 
 namespace rt = qilin::rt;
 using rt::Cpu;
@@ -882,6 +883,7 @@ int main(int argc, char** argv) {
     test_calendar(c);
     test_memory_map(c);
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+    qilin::rt::flush_log();
     std::fflush(nullptr);
     std::_Exit(g_failures ? 1 : 0);  // other guest threads are parked on host threads
 }

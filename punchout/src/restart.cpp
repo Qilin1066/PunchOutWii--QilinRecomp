@@ -22,6 +22,7 @@
 
 #include "os.hpp"
 #include "qilin/path.hpp"
+#include "qilin/rt/report.hpp"
 #include "qilin/rt/system.hpp"
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
@@ -57,6 +58,7 @@ void restart_program() {
     qilin::host::ios::tell("Punch-Out!!", restoring ? "The save you chose is restored when the game starts again. It closes now: open it "
                                                       "again from the Home Screen."
                                                     : "The game asked to start again. It closes now: open it again from the Home Screen.");
+    qilin::rt::flush_log();
     std::fflush(nullptr);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 #elif defined(QILIN_ANDROID)
@@ -72,6 +74,7 @@ void restart_program() {
         }
     }
     qilin::rt::log("reset: closing the game's Android process; the launcher opens it again");
+    qilin::rt::flush_log();
     std::fflush(nullptr);
     std::_Exit(0);
 #elif defined(_WIN32)
@@ -88,6 +91,7 @@ void restart_program() {
         qilin::rt::fatal(nullptr, "reset: cannot start the program again (error %lu)", GetLastError());
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    qilin::rt::flush_log();
     std::_Exit(0);
 #else
     if (g_args.empty()) qilin::rt::fatal(nullptr, "reset: the command line wasn't recorded");

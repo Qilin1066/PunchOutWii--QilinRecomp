@@ -48,6 +48,7 @@
 #include "qilin/host/display.hpp"
 #include "qilin/rt/cpu.hpp"
 #include "qilin/rt/native_memory.hpp"
+#include "qilin/rt/report.hpp"
 #include "qilin/rt/system.hpp"
 
 namespace rt = qilin::rt;
@@ -487,6 +488,7 @@ int main(int argc, char** argv) {
                              ? punchout::bench_recording(argv[2], argc >= 4 ? unsigned(std::max(1, std::atoi(argv[3]))) : 200)
                          : argc >= 4 ? render_dff(argv[2], argv[3], argc >= 5 ? unsigned(std::max(1, std::atoi(argv[4]))) : 1)
                                      : 2;
+        qilin::rt::flush_log();
         std::fflush(nullptr);
         std::_Exit(code);  // (the GPU thread is waiting, and exit's destructors would wait for it)
     }
@@ -497,6 +499,7 @@ int main(int argc, char** argv) {
         std::error_code ec;
         std::filesystem::remove_all(watch_folder, ec);
         if (code == 0) std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+        qilin::rt::flush_log();
         std::fflush(nullptr);
         std::_Exit(code ? code : g_failures ? 1 : 0);
     }

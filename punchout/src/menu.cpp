@@ -639,7 +639,7 @@ void Menu::finish_pending_capture() {
 
 void Menu::finish_capture(bool exiting) {
     frames_wanted_ = 0;
-    std::fflush(nullptr);  // the log, as far as it has got
+    qilin::rt::flush_log();  // the log, as far as it has got (its lines are written by a thread of their own)
     const std::filesystem::path dir = folder_ / "captures";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);

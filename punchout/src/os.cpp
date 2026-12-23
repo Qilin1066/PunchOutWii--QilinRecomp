@@ -246,6 +246,7 @@ void PPCSync(Cpu&) {}
 void PPCHalt(Cpu&) {  // where exit() ends
     rt::log("the game exited");
     before_exit();
+    qilin::rt::flush_log();
     std::fflush(nullptr);
     std::_Exit(0);  // other guest threads are parked on host threads: no static destructors
 }
@@ -417,6 +418,7 @@ void OSTicksToCalendarTime(Cpu& c) {
 [[noreturn]] void leave(const char* why) {
     rt::log("the game chose %s: closing", why);
     before_exit();
+    qilin::rt::flush_log();
     std::fflush(nullptr);
     std::_Exit(0);  // guest threads are parked on host threads: no static destructors
 }
