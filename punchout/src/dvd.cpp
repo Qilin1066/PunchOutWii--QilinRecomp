@@ -6,6 +6,7 @@
 // DVDFileInfo is a command block, then the file's start (in 4-byte units, as
 // the Wii's FST stores it) at +0x30, its length at +0x34 and the callback for
 // asynchronous reads at +0x38.
+#include <cstddef>
 #include <cstdlib>
 #include <set>
 #include <algorithm>
@@ -41,6 +42,7 @@
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/options.hpp"
 #include "os.hpp"
 #include "priority.hpp"
 #include "threads.hpp"
@@ -231,6 +233,58 @@ int32_t path_to_entry(std::string_view path) {
     return static_cast<int32_t>(dir);
 }
 
+// The disc's files the drive has open, the eight used last, while reads follow one another: each
+// read opened its file and closed it again, and an open on Windows (the virus scanner looks at
+// each) costs from a fraction of a millisecond to several, for a scene's hundreds of reads of a
+// few files, and a read reaching into the next file opened that one too. Only the drive uses it
+// (perform; each worker its own). All are closed once the drive has nothing more to read (so the disc's
+// folder can be moved or changed between loads, as before); a read that fails drops its file,
+// opened again to retry.
+class OpenFiles {
+public:
+    FILE* open(const std::filesystem::path& path) {
+        for (size_t i = 0; i < files_.size(); ++i)
+            if (files_[i].path == path) {
+                std::rotate(files_.begin(), files_.begin() + static_cast<std::ptrdiff_t>(i), files_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+                return files_.front().file;
+            }
+        FILE* f = rt::open_file(path, "rb");
+        if (!f) return nullptr;
+        if (files_.size() == kMost) {
+            std::fclose(files_.back().file);
+            files_.pop_back();
+        }
+        files_.insert(files_.begin(), {path, f});
+        return f;
+    }
+    void close_all() {
+        for (const Open& o : files_) std::fclose(o.file);
+        files_.clear();
+    }
+    void forget(const std::filesystem::path& path) {
+        for (auto it = files_.begin(); it != files_.end(); ++it)
+            if (it->path == path) {
+                std::fclose(it->file);
+                files_.erase(it);
+                return;
+            }
+    }
+
+private:
+    static constexpr size_t kMost = 8;
+    struct Open {
+        std::filesystem::path path;
+        FILE* file;
+    };
+    std::vector<Open> files_;  // the last used first
+};
+// Each reading thread's own (the drive's workers, or the guest's thread without them). Never
+// destroyed: a worker is detached and may be reading at exit.
+OpenFiles& open_files() {
+    thread_local OpenFiles* files = new OpenFiles;
+    return *files;
+}
+
 // Disc bytes [at, at + count) after a file's end, into out (guest memory): the next files' bytes
 // where they lie (the disc packs files 4 bytes apart, so a read rounded up to the drive's 32 bytes
 // reaches into the next one), zeros between them. A file that can't be read leaves its part zero.
@@ -244,10 +298,13 @@ void read_following(uint64_t at, uint8_t* out, uint32_t count) {
         const Entry& f = g_fst[it->second];
         const uint64_t lo = std::max(at, uint64_t{f.start} << 2), hi = std::min(at + count, (uint64_t{f.start} << 2) + f.size);
         if (lo >= hi) continue;
-        if (FILE* h = rt::open_file(disc_file(f.host), "rb")) {
-            if (rt::seek_file(h, static_cast<int64_t>(lo - (uint64_t{f.start} << 2)), SEEK_SET))
-                if (rt::read_file_to_guest(h, out + (lo - at), static_cast<size_t>(hi - lo)) != hi - lo) std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
-            std::fclose(h);
+        const std::filesystem::path host = disc_file(f.host);
+        if (FILE* h = open_files().open(host)) {
+            if (!rt::seek_file(h, static_cast<int64_t>(lo - (uint64_t{f.start} << 2)), SEEK_SET) ||
+                rt::read_file_to_guest(h, out + (lo - at), static_cast<size_t>(hi - lo)) != hi - lo) {
+                std::memset(out + (lo - at), 0, static_cast<size_t>(hi - lo));
+                open_files().forget(host);
+            }
         }
     }
 }
@@ -290,6 +347,9 @@ struct Read {
     std::filesystem::path host;
     double ms = 0;  // the drive's time on it
     std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();  // (plan_read)
+    // When the drive took it up and when it was done (perform): the ask's time split, for the report,
+    // into the wait for the reads before it, the drive's own, and the wait to be delivered.
+    std::chrono::steady_clock::time_point started{}, finished{};
     // An asynchronous read's command block and the id it was given (g_pending_reads).
     uint32_t block = 0;
     uint64_t id = 0;
@@ -328,10 +388,21 @@ std::shared_ptr<Read> plan_read(Cpu& c, uint32_t start, uint32_t addr, uint32_t 
     return r;
 }
 
-// The drive's part. Any thread; only one at a time (the drive's, or the guest's without it).
-void perform(Read& r) {
+// The drive's part. Any thread: the drive's workers (several reads at once), or the guest's
+// without them.
+// keep_open: another read follows at once (the drive's queue), so its files stay open for it.
+void perform_one(Read& r);
+void perform(Read& r, bool keep_open = false) {
+    perform_one(r);
+    if (!keep_open) open_files().close_all();
+}
+void perform_one(Read& r) {
     const auto t0 = std::chrono::steady_clock::now();
-    const auto timed = [&] { r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); };
+    r.started = r.finished = t0;
+    const auto timed = [&] {
+        r.finished = std::chrono::steady_clock::now();
+        r.ms = std::chrono::duration<double, std::milli>(r.finished - t0).count();
+    };
     if (r.length == 0) return;
     r.data.assign(r.length, 0);
     const Entry& e = *r.e;
@@ -347,7 +418,7 @@ void perform(Read& r) {
     // Read only the bytes owned by this file. Sector padding comes from the
     // following disc ranges and must not depend on bytes outside this file.
     const auto read = [&](const char*& why) {
-        FILE* f = rt::open_file(r.host, "rb");
+        FILE* f = open_files().open(r.host);
         if (!f) {
             why = "it can't be opened";
             return false;
@@ -355,9 +426,11 @@ void perform(Read& r) {
         const bool sought = rt::seek_file(f, r.offset, SEEK_SET);
         const size_t got = sought ? rt::read_file_to_guest(f, r.data.data(), data_size) : 0;
         const bool complete = got == data_size && std::ferror(f) == 0;
-        std::fclose(f);
         why = sought ? "a short read" : "it can't be seeked";
-        if (!complete) return false;
+        if (!complete) {
+            open_files().forget(r.host);  // (opened afresh for a retry: a network folder that dropped it)
+            return false;
+        }
         read_tail();
         return true;
     };
@@ -367,6 +440,8 @@ void perform(Read& r) {
         // Development, with part of a disc: PUNCHOUT_DEV_MISSING_FILES=<list> reads a missing file
         // as zeros and adds its name to the list (once), to find what a scene needs.
         if (const char* list = std::getenv("PUNCHOUT_DEV_MISSING_FILES")) {
+            static std::mutex said_lock;  // (the drive's workers read at once)
+            const std::lock_guard hold_said(said_lock);
             static std::set<std::string> said;
             if (!said.contains(e.path))
                 if (FILE* out = std::fopen(list, "a")) {
@@ -404,7 +479,7 @@ void perform(Read& r) {
 }
 
 struct ReadStats {
-    std::atomic<uint64_t> count{0}, bytes{0}, total_ns{0}, worst_ns{0}, drive_ns{0}, waited{0};
+    std::atomic<uint64_t> count{0}, bytes{0}, total_ns{0}, worst_ns{0}, drive_ns{0}, waited{0}, queue_ns{0}, deliver_ns{0};
 };
 ReadStats g_read_stats;
 
@@ -431,6 +506,13 @@ int32_t deliver(Cpu& c, const Read& r) {
         g_read_stats.bytes.fetch_add(r.length, std::memory_order_relaxed);
         g_read_stats.total_ns.fetch_add(ns, std::memory_order_relaxed);
         g_read_stats.drive_ns.fetch_add(static_cast<uint64_t>(r.ms * 1e6), std::memory_order_relaxed);
+        const auto span_ns = [](std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) {
+            return to > from ? static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count()) : uint64_t{0};
+        };
+        if (r.started != std::chrono::steady_clock::time_point{}) {
+            g_read_stats.queue_ns.fetch_add(span_ns(r.asked, r.started), std::memory_order_relaxed);
+            g_read_stats.deliver_ns.fetch_add(span_ns(r.finished, std::chrono::steady_clock::now()), std::memory_order_relaxed);
+        }
         if (!r.async) g_read_stats.waited.fetch_add(1, std::memory_order_relaxed);
         if (ns > g_read_stats.worst_ns.load(std::memory_order_relaxed)) g_read_stats.worst_ns.store(ns, std::memory_order_relaxed);  // (one thread delivers)
     }
@@ -482,13 +564,27 @@ void complete(Cpu& c, const Read& r) {
 // Threads in DVDReadPrio waiting for the drive's thread (a key of our own, as vi.cpp's).
 constexpr uint32_t kDriveQueue = 0x00000200u;
 
-// ---- the drive's thread: reads in the order they were asked, as the console's drive takes them.
-// Never destroyed: the thread is detached and may still be waiting on them at exit (gpu.cpp).
+// ---- the drive: reads answered in the order they were asked, as the console's drive takes them.
+// One thread read them one after another, so in a scene's load (the game asks for tens of reads at
+// once) each waited for every read before it: 227 reads averaged 33 ms from the ask to the bytes in
+// against 5 ms of the drive's own, and a run of this wave measured 30 of 35 ms spent behind earlier
+// reads. Now PUNCHOUT_DVD_WORKERS threads (3; 1 for the one thread) each take the next read not
+// yet taken; a read that is done waits for those asked before it, so the answers still come in
+// the order asked (the callbacks, a DVDReadPrio's wake), only sooner.
+// Never destroyed: the threads are detached and may still be waiting on them at exit (gpu.cpp).
 std::mutex& g_drive_lock = *new std::mutex;
 std::condition_variable& g_drive_cv = *new std::condition_variable;
-std::deque<std::shared_ptr<Read>>& g_drive_queue = *new std::deque<std::shared_ptr<Read>>;  // the first is being read
-std::vector<std::shared_ptr<Read>>& g_drive_done = *new std::vector<std::shared_ptr<Read>>;  // finished, not yet posted
+// Asked and not yet answered, in the order asked: each taken by a worker (taken) and then read (read).
+struct Queued {
+    std::shared_ptr<Read> read;
+    bool taken = false, done = false;
+};
+std::deque<Queued>& g_drive_queue = *new std::deque<Queued>;
+std::vector<std::shared_ptr<Read>>& g_drive_done = *new std::vector<std::shared_ptr<Read>>;  // answered, not yet posted
 std::atomic<bool> g_drive_has_done{false};
+const unsigned g_drive_workers = [] {
+    return std::clamp(rt::env_integer<unsigned>("PUNCHOUT_DVD_WORKERS").value_or(3u), 1u, 8u);
+}();
 
 void drive_loop() {
     set_this_thread_priority(Priority::high);  // it mostly waits for the disk; its answer is what a loading screen waits on
@@ -496,24 +592,40 @@ void drive_loop() {
         std::shared_ptr<Read> r;
         {
             std::unique_lock l(g_drive_lock);
-            g_drive_cv.wait(l, [] { return !g_drive_queue.empty(); });
-            r = g_drive_queue.front();
+            Queued* next = nullptr;
+            g_drive_cv.wait(l, [&] {
+                for (Queued& q : g_drive_queue)
+                    if (!q.taken) return (next = &q) != nullptr;
+                return false;
+            });
+            next->taken = true;
+            r = next->read;
         }
-        perform(*r);
+        perform(*r, true);
+        bool answered = false;
         {
             std::lock_guard l(g_drive_lock);
-            g_drive_queue.pop_front();
-            g_drive_done.push_back(r);
-            g_drive_has_done.store(true, std::memory_order_release);
+            for (Queued& q : g_drive_queue)
+                if (q.read == r) q.done = true;
+            // Nothing more for this worker: its files are closed before the queue says so (read_now
+            // without the thread model reads on its own thread once it is empty).
+            if (std::none_of(g_drive_queue.begin(), g_drive_queue.end(), [](const Queued& q) { return !q.taken; }))
+                open_files().close_all();
+            while (!g_drive_queue.empty() && g_drive_queue.front().done) {
+                g_drive_done.push_back(std::move(g_drive_queue.front().read));
+                g_drive_queue.pop_front();
+                answered = true;
+            }
+            if (answered) g_drive_has_done.store(true, std::memory_order_release);
         }
         g_drive_cv.notify_all();  // (read_now without the thread model waits for the queue to empty)
-        wake_idle();  // every guest thread may be waiting for it
+        if (answered) wake_idle();  // every guest thread may be waiting for it
     }
 }
 
 void queue_read(const std::shared_ptr<Read>& r) {
     static const bool started = [] {
-        std::thread(drive_loop).detach();
+        for (unsigned i = 0; i < g_drive_workers; ++i) std::thread(drive_loop).detach();
         // Each safe point: the reads the drive finished, as interrupts.
         add_timer_source(
             [] {
@@ -537,7 +649,9 @@ void queue_read(const std::shared_ptr<Read>& r) {
     (void)started;
     {
         std::lock_guard l(g_drive_lock);
-        g_drive_queue.push_back(r);
+        Queued q;
+        q.read = r;
+        g_drive_queue.push_back(std::move(q));
     }
     g_drive_cv.notify_all();
 }
@@ -684,6 +798,7 @@ DiskStats take_disc_stats() {
     DiskStats d;
     d.count = take(g_read_stats.count), d.bytes = take(g_read_stats.bytes), d.total_ns = take(g_read_stats.total_ns);
     d.worst_ns = take(g_read_stats.worst_ns), d.drive_ns = take(g_read_stats.drive_ns), d.waited = take(g_read_stats.waited);
+    d.queue_ns = take(g_read_stats.queue_ns), d.deliver_ns = take(g_read_stats.deliver_ns);
     return d;
 }
 

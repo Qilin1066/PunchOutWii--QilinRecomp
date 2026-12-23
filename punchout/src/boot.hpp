@@ -25,6 +25,10 @@ void set_console(unsigned language, bool widescreen, unsigned sound);
 std::span<const qilin::rt::Provided> sc_replacements();
 std::span<const qilin::rt::Provided> wpad_replacements();
 std::span<const qilin::rt::Provided> nand_replacements();
+// The save folder made ready (the copies cut short last time deleted, /tmp emptied, the Miis'
+// database put in the flash: mii_db.hpp) on a host thread of its own, from before the game starts;
+// the game's NANDInit waits for it (nand.cpp). Without it, NANDInit does it on the game's thread.
+void prepare_saves();
 // What to tell the player about the last save that couldn't be written (a full disk, a read-only
 // folder), once: empty if none since the last call (nand.cpp; the window's thread asks each frame).
 std::string take_save_warning();
@@ -38,8 +42,10 @@ bool finish_saves();
 // the drive's own time, and how many a game thread waited for (DVDReadPrio, DVDRead). Saves
 // (nand.cpp): the disk jobs (closes, first writes in place, descriptors let go), their time in all
 // and the worst; bytes are those of first writes, the only ones a job carries.
+// The disc's ask-to-in time is also split: waiting behind the reads asked before (queue_ns), the
+// drive's own (drive_ns), and from the drive's end to the bytes in guest memory (deliver_ns).
 struct DiskStats {
-    uint64_t count = 0, bytes = 0, total_ns = 0, worst_ns = 0, drive_ns = 0, waited = 0;
+    uint64_t count = 0, bytes = 0, total_ns = 0, worst_ns = 0, drive_ns = 0, waited = 0, queue_ns = 0, deliver_ns = 0;
 };
 DiskStats take_disc_stats();
 DiskStats take_save_stats();

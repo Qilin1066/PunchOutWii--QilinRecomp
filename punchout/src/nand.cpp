@@ -876,9 +876,21 @@ int32_t do_change_dir(const std::string& path) {
     return kOk;
 }
 
+// prepare_saves: whether init_root runs (or ran) on a thread of its own, and when it is done.
+// On a first start mii::prepare writes the starter database twice (the shared copy and the game's,
+// each flushed), 127 ms measured, inside NANDInit on the game's thread before the health and
+// safety screen: every guest thread and the retraces stood still meanwhile.
+std::mutex g_prepare_lock;
+std::condition_variable g_prepare_cv;
+enum class Prepare : uint8_t { none, running, done } g_prepare = Prepare::none;  // (under g_prepare_lock)
+
 // ---- the API
 void NANDInit(Cpu& c) {
-    init_root();
+    {
+        std::unique_lock l(g_prepare_lock);
+        g_prepare_cv.wait(l, [] { return g_prepare != Prepare::running; });
+    }
+    init_root();  // (nothing to do once prepare_saves has)
     reply(c, kOk);
 }
 void NANDCreate(Cpu& c) { reply(c, do_create(guest_string(c.r[3]))); }                       // (path, perm, attr)
@@ -1028,6 +1040,25 @@ DiskStats take_save_stats() {
     d.count = take(g_jobs), d.total_ns = take(g_job_ns), d.worst_ns = take(g_job_worst_ns), d.bytes = take(g_job_bytes);
     d.drive_ns = d.total_ns;
     return d;
+}
+
+void prepare_saves() {
+    {
+        std::lock_guard l(g_prepare_lock);
+        if (g_prepare != Prepare::none) return;
+        g_prepare = Prepare::running;
+    }
+    std::thread([] {
+        {
+            const std::lock_guard disk(g_disk);  // (a window closed meanwhile: finish_saves waits for the Miis' writes)
+            init_root();
+        }
+        {
+            std::lock_guard l(g_prepare_lock);
+            g_prepare = Prepare::done;
+        }
+        g_prepare_cv.notify_all();
+    }).detach();
 }
 
 std::string take_save_warning() {

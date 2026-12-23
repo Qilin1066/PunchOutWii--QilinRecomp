@@ -91,11 +91,11 @@ void report() {
         const DiskStats d = take_disc_stats(), sv = take_save_stats();
         const auto ms = [](uint64_t ns) { return double(ns) / 1e6; };
         if (d.count)
-            rt::log("  the disc: %llu read%s, %llu KB; from the ask to the bytes in, %.1f ms on average, worst %.1f ms (the drive's own "
-                    "%.1f ms on average); %llu a game thread waited for",
+            rt::log("  the disc: %llu read%s, %llu KB; from the ask to the bytes in, %.1f ms on average, worst %.1f ms (behind earlier "
+                    "reads %.1f, the drive's own %.1f, then to be delivered %.1f, on average); %llu a game thread waited for",
                     static_cast<unsigned long long>(d.count), d.count == 1 ? "" : "s", static_cast<unsigned long long>(d.bytes / 1024),
-                    ms(d.total_ns) / double(d.count), ms(d.worst_ns), ms(d.drive_ns) / double(d.count),
-                    static_cast<unsigned long long>(d.waited));
+                    ms(d.total_ns) / double(d.count), ms(d.worst_ns), ms(d.queue_ns) / double(d.count), ms(d.drive_ns) / double(d.count),
+                    ms(d.deliver_ns) / double(d.count), static_cast<unsigned long long>(d.waited));
         if (sv.count)
             rt::log("  saves: %llu disk job%s (closes, first writes, files let go), %.1f ms in all, worst %.1f ms",
                     static_cast<unsigned long long>(sv.count), sv.count == 1 ? "" : "s", ms(sv.total_ns), ms(sv.worst_ns));
