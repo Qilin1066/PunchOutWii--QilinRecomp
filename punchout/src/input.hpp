@@ -28,4 +28,12 @@ inline std::atomic<int> g_battery[2]{-1, -1};
 inline std::atomic<int32_t> g_pointer_x{0}, g_pointer_y{0};
 inline std::atomic<bool> g_pointer_on{true};
 
+// A Nunchuk in the first remote ([controls] nunchuk, settings.hpp): the game's "Wii Remote and
+// Nunchuk" controls. Set by the main thread from the settings; wpad.cpp attaches or takes it out
+// (the game's extension callback) when it changes.
+inline std::atomic<bool> g_nunchuk{false};
+// A Wii Balance Board on the fourth channel ([controls] balance_board): it connects and leaves as the
+// setting changes.
+inline std::atomic<bool> g_balance_board{false};
+
 }  // namespace punchout

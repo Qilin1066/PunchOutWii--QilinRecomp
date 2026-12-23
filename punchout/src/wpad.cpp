@@ -3,12 +3,15 @@
 // second on channel 1 while a second player's controller is there (input.hpp,
 // g_player2: Head-to-Head).
 //
-// The decision for this port: buttons, no motion controls, no Nunchuk, no
-// Balance Board (docs/roadmap-and-design-targets.md, "Audio/Input"). So a
-// remote reports itself as a bare core controller, resting flat; the first
-// points where the mouse or the right stick does, the second where its own
-// controller's right stick does, and the other channels are empty. KPAD and
-// WBC stay lifted and see exactly that.
+// The decision for this port: buttons, no Balance Board (docs/roadmap-and-design-targets.md,
+// "Audio/Input"). So a remote reports itself as a core controller, resting flat; the first
+// points where the mouse or the right stick does, the second where its own controller's right
+// stick does, and the other channels are empty. KPAD and WBC stay lifted and see exactly that.
+// With [controls] balance_board a Wii Balance Board is on the fourth channel, as the console
+// keeps it: the player leans with the cross pad (balance_board_report).
+// With [controls] nunchuk the first remote has a Nunchuk in it, the game's "Wii Remote and
+// Nunchuk" controls: the cross pad is its stick, and the two punch buttons are thrusts of the
+// Nunchuk (left) and the remote (right), made as a short jolt of the accelerometers (thrust_g).
 //
 // The mapping is the player's, from settings.ini (settings.hpp); by default
 //   pad D-pad or left stick -> cross pad (dodge, duck, block)
@@ -17,6 +20,8 @@
 // Held sideways, the remote's cross pad is turned a quarter: the player's up
 // is its RIGHT, left its UP, down its LEFT, right its DOWN.
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 
 #include <vector>
 
@@ -37,11 +42,17 @@ namespace {
 // WPAD's numbers (wpad.h).
 constexpr uint32_t kErrNone = 0, kErrNoController = 0xFFFFFFFFu;  // WPAD_ERR_NONE, WPAD_ERR_NO_CONTROLLER (-1)
 constexpr uint32_t kErrInvalid = 0xFFFFFFFCu;  // WPAD_ERR_INVALID (-4)
-constexpr uint32_t kDevCore = 0, kDevNotFound = 253;
+constexpr uint32_t kDevCore = 0, kDevFreestyle = 1, kDevBalance = 3, kDevNotFound = 253;  // WPAD_DEV_CORE, _FREESTYLE (the Nunchuk), _BALANCE_CHECKER, _NOT_FOUND
+constexpr uint32_t kFormatBalance = 0x0C;  // WPAD_FMT_BALANCE_CHECKER: WPADBLStatus, 0x34 bytes
+constexpr uint32_t kBoard = 3;             // the Balance Board's channel (WPAD_CHAN3), as the console's settings put it
+// The data formats whose reports hold a Nunchuk's part (WPADFSStatus, 0x32 bytes): WPAD_FMT_FS_BTN,
+// _FS_BTN_ACC, _FS_BTN_ACC_DPD. The others are the core's 0x2A bytes, and a report written longer ran
+// past the game's buffer.
+bool nunchuk_format(uint32_t format) { return format >= 3 && format <= 5; }
 constexpr uint32_t kStateSetup = 3;
 enum : uint16_t {
     kLeft = 0x0001, kRight = 0x0002, kDown = 0x0004, kUp = 0x0008, kPlus = 0x0010,
-    kTwo = 0x0100, kOne = 0x0200, kB = 0x0400, kA = 0x0800, kMinus = 0x1000, kHome = 0x8000,
+    kTwo = 0x0100, kOne = 0x0200, kB = 0x0400, kA = 0x0800, kMinus = 0x1000, kZ = 0x2000, kC = 0x4000, kHome = 0x8000,
 };
 constexpr int16_t kOneG = 104;  // the accelerometer's 1 g, as Dolphin's default calibration gives it
 constexpr uint64_t kSampleTicks = kTimerHz / 200;  // the remote reports at 200 Hz
@@ -49,7 +60,7 @@ constexpr uint64_t kQueuedSamples = 8;  // At most 40 ms of reports await guest 
 
 uint32_t g_connect_cb[4] = {}, g_extension_cb[4] = {}, g_sampling_cb[4] = {};
 uint32_t g_format[4] = {};
-constexpr uint32_t kRemotes = 2;
+constexpr uint32_t kRemotes = 4;  // channels: 0 and 1 the players' remotes, 3 the Balance Board
 bool g_connected[kRemotes] = {};  // once the channel's connect callback has run
 bool g_connecting[kRemotes] = {}, g_disconnecting[kRemotes] = {};
 uint64_t g_pending_samples[kRemotes] = {}, g_sample_epoch[kRemotes] = {};
@@ -59,21 +70,68 @@ uint64_t g_next_sample[kRemotes] = {};
 uint64_t g_next_look = 0;  // when to look again for the second player's controller coming or going
 
 bool here(uint32_t ch) { return ch < kRemotes && g_connected[ch]; }
+// Whether the game has been told of a Nunchuk in the remote (its extension callback, or the connect).
+bool g_attached[kRemotes] = {};
+bool attached(uint32_t ch) { return ch != kBoard && here(ch) && g_attached[ch]; }
+bool nunchuk_wanted(uint32_t ch) { return ch == 0 && g_nunchuk.load(std::memory_order_relaxed); }
+bool board(uint32_t ch) { return ch == kBoard && here(ch); }
+extern bool g_on_board;
 
 bool present(uint32_t ch) {
-    return ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed));
+    return ch == 0 || (ch == 1 && g_player2.load(std::memory_order_relaxed)) ||
+           (ch == kBoard && g_balance_board.load(std::memory_order_relaxed));
 }
 
 uint16_t wii_buttons(uint32_t ch) {
+    if (ch >= 2) return 0;  // (the Balance Board's one button is its power)
     static constexpr uint16_t kBits[kControlCount] = {
         kRight, kLeft, kUp, kDown,  // the player's up, down, left, right: the cross pad turned a quarter
         kOne, kTwo, kA, kPlus, kMinus, kHome,
     };
-    const uint32_t held = (ch == 0 ? g_controls : g_controls2).load(std::memory_order_relaxed);
+    uint32_t held = (ch == 0 ? g_controls : g_controls2).load(std::memory_order_relaxed);
+    // With the Nunchuk the cross pad is its stick and the punches are thrusts (nunchuk_stick, thrust_g):
+    // the remote's own cross pad and 1 and 2 aren't pressed by them.
+    if (attached(ch))
+        held &= ~((1u << kCtlUp) | (1u << kCtlDown) | (1u << kCtlLeft) | (1u << kCtlRight) | (1u << kCtlOne) | (1u << kCtlTwo));
     uint16_t b = 0;
     for (unsigned i = 0; i < kControlCount; ++i)
         if (held & (1u << i)) b |= kBits[i];
     return b;
+}
+
+// ---- motion: a thrust is the jolt a punch gives the controller it's thrown with, out and back:
+// 50 ms at +2.5 g, then 50 ms at -2.5 g, along each axis (the swing's direction differs with how
+// the controller is held; the game looks at how hard it moved). A press starts one; holding the
+// button doesn't throw another.
+struct Thrust {
+    uint64_t started = 0;  // time base at the press; 0: none
+    bool held = false;
+};
+Thrust g_thrust[kRemotes][2];  // [remote][0 the Nunchuk, 1 the remote]
+constexpr uint64_t kThrustHalf = kTimerHz / 20;  // 50 ms
+constexpr double kThrustG = 2.5;
+
+void follow_thrust(Thrust& t, bool pressed, uint64_t now) {
+    if (pressed && !t.held) t.started = now ? now : 1;
+    t.held = pressed;
+}
+// The thrust's extra acceleration now, in g (0 when there is none).
+double thrust_g(Thrust& t, uint64_t now) {
+    if (!t.started) return 0;
+    const uint64_t since = now - t.started;
+    if (since < kThrustHalf) return kThrustG;
+    if (since < 2 * kThrustHalf) return -kThrustG;
+    t.started = 0;
+    return 0;
+}
+int16_t acc(double g) { return static_cast<int16_t>(std::clamp(std::lround(g * kOneG), -511l, 511l)); }
+
+// The Nunchuk's stick from the cross pad, as the player holds it (up is up): full push each way.
+// Its raw range, as KPAD's default clamp reads it, is about 72 either way from the middle.
+void nunchuk_stick(uint32_t held, int8_t& x, int8_t& y) {
+    constexpr int8_t kFull = 80;
+    x = (held & (1u << kCtlRight)) ? kFull : (held & (1u << kCtlLeft)) ? int8_t(-kFull) : int8_t(0);
+    y = (held & (1u << kCtlUp)) ? kFull : (held & (1u << kCtlDown)) ? int8_t(-kFull) : int8_t(0);
 }
 
 // Run a guest callback (chan, result) as the Bluetooth stack's interrupt would.
@@ -89,11 +147,32 @@ void connect(uint32_t ch) {
     g_connecting[ch] = true;
     post_interrupt([ch](Cpu& c) {
         g_connecting[ch] = false;
-        if (!g_connect_cb[ch] || !present(ch)) return;
-        if (!g_connected[ch]) g_next_sample[ch] = 0;
+        // (The board is on whether or not the game has asked to hear of it: it looks with WPADProbe.)
+        if ((!g_connect_cb[ch] && ch != kBoard) || !present(ch)) return;
+        const bool was = g_connected[ch];
+        if (!was) g_next_sample[ch] = 0;
         g_connected[ch] = true;
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNone);
-        if (g_extension_cb[ch]) guest_callback(c, g_extension_cb[ch], ch, kDevCore);
+        g_attached[ch] = nunchuk_wanted(ch);
+        const uint32_t type = ch == kBoard ? kDevBalance : g_attached[ch] ? kDevFreestyle : kDevCore;
+        if (ch == kBoard) rt::log("wpad: a Wii Balance Board connected (nobody on it until the cross pad is pushed)");
+        if (ch == kBoard && !was) g_on_board = false;
+        if (g_extension_cb[ch]) guest_callback(c, g_extension_cb[ch], ch, type);
+    });
+}
+// The Nunchuk put in or taken out (the setting changed): the game's extension callback, as WPAD calls
+// it, with what the remote now has.
+bool g_attaching[kRemotes] = {};
+void follow_extension(uint32_t ch) {
+    if (!here(ch) || g_attaching[ch] || g_attached[ch] == nunchuk_wanted(ch)) return;
+    g_attaching[ch] = true;
+    post_interrupt([ch](Cpu& c) {
+        g_attaching[ch] = false;
+        if (!here(ch) || g_attached[ch] == nunchuk_wanted(ch)) return;
+        g_attached[ch] = !g_attached[ch];
+        g_thrust[ch][0] = g_thrust[ch][1] = Thrust{};
+        rt::log("wpad: a Nunchuk %s the Wii Remote %u", g_attached[ch] ? "put in" : "taken out of", ch + 1);
+        if (g_extension_cb[ch]) guest_callback(c, g_extension_cb[ch], ch, g_attached[ch] ? kDevFreestyle : kDevCore);
     });
 }
 void disconnect(uint32_t ch) {
@@ -103,11 +182,11 @@ void disconnect(uint32_t ch) {
         g_disconnecting[ch] = false;
         if (!g_connected[ch] || present(ch)) return;
         g_connected[ch] = false;
+        g_attached[ch] = false;
         ++g_sample_epoch[ch];
         g_pending_samples[ch] = 0;
         g_dpd[ch] = g_speaker[ch] = false;
-        g_speakers[ch].reset();
-        g_speakers[ch].set_muted(false);
+        if (ch < 2) g_speakers[ch].reset(), g_speakers[ch].set_muted(false);
         if (ch == 1) g_rumble2.store(false, std::memory_order_relaxed);
         if (g_connect_cb[ch]) guest_callback(c, g_connect_cb[ch], ch, kErrNoController);
     });
@@ -118,9 +197,12 @@ void poll_remotes() {
     // The second player's controller, coming or going (looked for 20 times a second).
     if (now >= g_next_look) {
         g_next_look = now + kTimerHz / 20;
-        const bool there = present(1);
-        if (there && !g_connected[1] && g_connect_cb[1]) connect(1);
-        if (!there && g_connected[1]) disconnect(1);
+        for (const uint32_t ch : {1u, kBoard}) {
+            const bool there = present(ch);
+            if (there && !g_connected[ch] && (g_connect_cb[ch] || ch == kBoard)) connect(ch);
+            if (!there && g_connected[ch]) disconnect(ch);
+        }
+        follow_extension(0);
     }
     for (uint32_t ch = 0; ch < kRemotes; ++ch) {
         if (!g_connected[ch] || !g_sampling_cb[ch]) continue;
@@ -185,13 +267,13 @@ void WPADSetSamplingCallback(Cpu& c) {
 }
 void WPADProbe(Cpu& c) {  // (chan, u32* type) -> error
     const bool on = here(c.r[3]);
-    if (c.r[4]) rt::poke32(c.r[4], on ? kDevCore : kDevNotFound);
+    if (c.r[4]) rt::poke32(c.r[4], !on ? kDevNotFound : board(c.r[3]) ? kDevBalance : attached(c.r[3]) ? kDevFreestyle : kDevCore);
     c.r[3] = on ? kErrNone : kErrNoController;
 }
 void WPADDisconnect(Cpu& c) {  // (the player's controller stays: so does the remote)
     // A disconnected remote's motor stops (the game does this before leaving for the Wii Menu):
     // a rumble on at that moment kept the player's controller buzzing.
-    if (here(c.r[3])) ((c.r[3] & 3) == 0 ? g_rumble : g_rumble2).store(false, std::memory_order_relaxed);
+    if (here(c.r[3]) && c.r[3] < 2) (c.r[3] == 0 ? g_rumble : g_rumble2).store(false, std::memory_order_relaxed);
     c.r[3] = here(c.r[3]) ? kErrNone : kErrNoController;
 }
 void WPADGetDataFormat(Cpu& c) { c.r[3] = g_format[c.r[3] & 3]; }
@@ -207,16 +289,16 @@ void WPADGetInfoAsync(Cpu& c) {  // (chan, WPADInfo*, cb) -> error
     }
     rt::poke32(info + 0, g_dpd[ch]);
     rt::poke32(info + 4, g_speaker[ch]);
-    rt::poke32(info + 8, 0);   // nothing attached
+    rt::poke32(info + 8, attached(ch) || board(ch));  // an extension in the remote (the board's is its own)
     // The battery, as the player's controller tells it (input.hpp, g_battery; the HOME Button Menu
     // shows it as the remote's bars): its five levels, low at 1 or below and nearly empty at 0. A
     // controller on a cable, or one that doesn't say, is full, as before.
-    const int percent = g_battery[ch & 1].load(std::memory_order_relaxed);
+    const int percent = ch < 2 ? g_battery[ch].load(std::memory_order_relaxed) : -1;
     const uint8_t level = percent < 0 ? 4 : percent > 75 ? 4 : percent > 50 ? 3 : percent > 25 ? 2 : percent > 10 ? 1 : 0;
     rt::poke32(info + 12, level <= 1);  // battery low
     rt::poke32(info + 16, percent >= 0 && percent <= 5);  // nearly empty
     rt::poke8(info + 20, level);
-    rt::poke8(info + 21, static_cast<uint8_t>(1u << ch));  // LED 1, or LED 2
+    rt::poke8(info + 21, static_cast<uint8_t>(1u << ch));  // LED 1, 2, or the board's 4
     later(cb, ch, kErrNone);
     c.r[3] = kErrNone;
 }
@@ -234,7 +316,7 @@ void WPADGetAccGravityUnit(Cpu& c) {  // (chan, type, WPADAcc*): 1 g on each axi
 // a 42 by 31.5 degree view, the bar's lights 20 cm apart, seen from 2 m; the
 // remote turns to point. Each object is x, y (camera pixels), a size and a trace id.
 void write_dots(uint32_t at, uint32_t ch) {
-    if (ch == 0 && !g_pointer_on.load(std::memory_order_relaxed)) return;  // pointing off the screen: no lights
+    if (ch >= 2 || (ch == 0 && !g_pointer_on.load(std::memory_order_relaxed))) return;  // pointing off the screen: no lights
     constexpr double kPi = 3.14159265358979323846, kDeg = kPi / 180.0;
     constexpr double kDistance = 2.0, kHalfSeparation = 0.1;
     const double px = (ch == 0 ? g_pointer_x : g_pointer2_x).load(std::memory_order_relaxed) / 1000.0,
@@ -258,15 +340,45 @@ void write_dots(uint32_t at, uint32_t ch) {
 
 // ---- reading: a WPADStatus is buttons (+0), acceleration x, y, z (+2), four
 // pointer objects of 8 bytes (+8), the device type (+0x28) and an error (+0x29).
+void balance_board_report(uint32_t s);  // (the board's own report, below)
+
+// With a Nunchuk and a Nunchuk format, WPADFSStatus goes on: its acceleration x, y, z (+0x2A) and
+// its stick x, y (+0x30).
 void WPADRead(Cpu& c) {
     const uint32_t ch = c.r[3], s = c.r[4];
-    std::memset(rt::guest_ptr(s), 0, 0x2A);
+    const bool fs = attached(ch) && nunchuk_format(g_format[ch & 3]);
+    const bool bl = board(ch) && g_format[ch & 3] == kFormatBalance;
+    std::memset(rt::guest_ptr(s), 0, bl ? 0x34 : fs ? 0x32 : 0x2A);
+    if (bl) {
+        balance_board_report(s);
+        return;
+    }
     if (here(ch)) {
         rt::poke16(s, wii_buttons(ch));
-        if (ch == 0) latency::pad_read(g_controls.load(std::memory_order_relaxed));  // PUNCHOUT_LATENCY (latency.hpp)
-        rt::poke16(s + 6, static_cast<uint16_t>(kOneG));  // resting flat: 1 g on z
+        const uint32_t held = ch == 0 ? g_controls.load(std::memory_order_relaxed) : ch == 1 ? g_controls2.load(std::memory_order_relaxed) : 0;
+        if (ch == 0) latency::pad_read(held);  // PUNCHOUT_LATENCY (latency.hpp)
+        double jolt = 0, jolt_fs = 0;
+        if (attached(ch)) {
+            const uint64_t now = time_base();
+            follow_thrust(g_thrust[ch][0], held & (1u << kCtlOne), now);
+            follow_thrust(g_thrust[ch][1], held & (1u << kCtlTwo), now);
+            jolt_fs = thrust_g(g_thrust[ch][0], now);
+            jolt = thrust_g(g_thrust[ch][1], now);
+        }
+        rt::poke16(s + 2, static_cast<uint16_t>(acc(jolt)));
+        rt::poke16(s + 4, static_cast<uint16_t>(acc(jolt)));
+        rt::poke16(s + 6, static_cast<uint16_t>(acc(1.0 + jolt)));  // resting flat: 1 g on z
         if (g_dpd[ch]) write_dots(s + 8, ch);
-        rt::poke8(s + 0x28, kDevCore);
+        rt::poke8(s + 0x28, board(ch) ? kDevBalance : attached(ch) ? kDevFreestyle : kDevCore);
+        if (fs) {
+            rt::poke16(s + 0x2A, static_cast<uint16_t>(acc(jolt_fs)));
+            rt::poke16(s + 0x2C, static_cast<uint16_t>(acc(jolt_fs)));
+            rt::poke16(s + 0x2E, static_cast<uint16_t>(acc(1.0 + jolt_fs)));
+            int8_t x = 0, y = 0;
+            nunchuk_stick(held, x, y);
+            rt::poke8(s + 0x30, static_cast<uint8_t>(x));
+            rt::poke8(s + 0x31, static_cast<uint8_t>(y));
+        }
     } else {
         rt::poke8(s + 0x28, kDevNotFound);
         rt::poke8(s + 0x29, 0xFF);  // WPAD_ERR_NO_CONTROLLER
@@ -275,8 +387,8 @@ void WPADRead(Cpu& c) {
 void WPADIsUsedCallbackByKPAD(Cpu& c) { c.r[3] = 0; }
 
 // ---- rumble
-void WPADControlMotor(Cpu& c) {  // (chan, cmd): 1 on, 0 off
-    if (here(c.r[3])) (c.r[3] == 0 ? g_rumble : g_rumble2).store(g_motor_enabled && c.r[4] == 1, std::memory_order_relaxed);
+void WPADControlMotor(Cpu& c) {  // (chan, cmd): 1 on, 0 off (the board has no motor)
+    if (here(c.r[3]) && c.r[3] < 2) (c.r[3] == 0 ? g_rumble : g_rumble2).store(g_motor_enabled && c.r[4] == 1, std::memory_order_relaxed);
 }
 void WPADEnableMotor(Cpu& c) {
     g_motor_enabled = c.r[3] != 0;
@@ -292,7 +404,7 @@ void WPADSaveConfig(Cpu& c) {  // (cb) -> BOOL
 void WPADIsSpeakerEnabled(Cpu& c) { c.r[3] = g_speaker[c.r[3] & 3]; }
 void WPADControlSpeaker(Cpu& c) {  // (chan, cmd, cb): 0 off, 1 on, others mute/play/...
     const uint32_t ch = c.r[3];
-    if (!here(ch)) {
+    if (!here(ch) || ch >= 2) {
         c.r[3] = kErrNoController;
         return;
     }
@@ -313,10 +425,10 @@ void WPADSetSpeakerVolume(Cpu& c) {
     g_speaker_volume = static_cast<uint8_t>(c.r[3]);
     for (Speaker& s : g_speakers) s.set_volume(g_speaker_volume);
 }
-void WPADCanSendStreamData(Cpu& c) { c.r[3] = here(c.r[3]); }
+void WPADCanSendStreamData(Cpu& c) { c.r[3] = here(c.r[3]) && c.r[3] < 2; }
 void WPADSendStreamData(Cpu& c) {  // (chan, data, length): 20 bytes of 4-bit ADPCM, 40 samples at 6 kHz
     const uint32_t ch = c.r[3], n = c.r[5] & 0xFFFF;  // (the length is a u16: the register's upper half isn't it)
-    if (!here(ch)) {
+    if (!here(ch) || ch >= 2) {
         c.r[3] = kErrNoController;
         return;
     }
@@ -346,8 +458,116 @@ void WPADControlDpd(Cpu& c) {  // (chan, cmd, cb)
     c.r[3] = kErrNone;
 }
 
-// ---- the Balance Board and extensions: none
-void no_controller(Cpu& c) { c.r[3] = kErrNoController; }
+// ---- the Balance Board: four pressure sensors (top right, bottom right, top left, bottom left, as
+// its reports and calibration order them), calibrated at 0, 17 and 34 kg. The player stands at 60 kg,
+// even on all four, and leans with the cross pad: left or right moves 70% of the weight to that
+// side (a dodge), down presses down to 85 kg for a moment, as pushing into the board does (a duck).
+// The board starts empty, as the game's calibration wants it ("step off the board and select OK"),
+// and the player steps on with the first push of the cross pad: a board that always weighed 60 kg
+// zeroed itself at 60 and then found no one on it ("could not recognise the weight").
+constexpr uint16_t kCal[3] = {0x0800, 0x0F00, 0x1600};  // each sensor's reading at 0, 17 and 34 kg
+constexpr uint8_t kBoardTemperature = 0x19;              // and the temperature it was calibrated at
+
+uint16_t board_raw(double kg) {  // a sensor's reading for that much weight on it (the calibration's lines)
+    const double per = double(kCal[1] - kCal[0]) / 17.0;
+    return static_cast<uint16_t>(std::clamp(std::lround(kCal[0] + kg * per), 0l, 65535l));
+}
+bool g_on_board = false;  // the player stands on the board (set by the cross pad; the connect clears it)
+void balance_board_report(uint32_t s) {
+    const uint32_t held = g_controls.load(std::memory_order_relaxed);
+    constexpr uint32_t kCross = (1u << kCtlUp) | (1u << kCtlDown) | (1u << kCtlLeft) | (1u << kCtlRight);
+    if (held & kCross) g_on_board = true;
+    const double total = !g_on_board ? 0.0 : (held & (1u << kCtlDown)) ? 85.0 : 60.0;
+    double left = 0.5;
+    if (held & (1u << kCtlLeft)) left = 0.7;
+    else if (held & (1u << kCtlRight)) left = 0.3;
+    const double side[2] = {total * (1 - left) / 2, total * left / 2};  // each sensor on the right, on the left
+    rt::poke16(s, 0);
+    rt::poke16(s + 6, static_cast<uint16_t>(kOneG));
+    rt::poke8(s + 0x28, kDevBalance);
+    rt::poke16(s + 0x2A, board_raw(side[0]));  // top right
+    rt::poke16(s + 0x2C, board_raw(side[0]));  // bottom right
+    rt::poke16(s + 0x2E, board_raw(side[1]));  // top left
+    rt::poke16(s + 0x30, board_raw(side[1]));  // bottom left
+    rt::poke8(s + 0x32, kBoardTemperature);
+    rt::poke8(s + 0x34 - 1, 0xC0);  // the battery: full (0x82 and up)
+}
+
+// The board's extension registers (WPAD_EXT_REG_EXTENSION, 0xA4): its calibration at 0x24-0x3B with
+// its CRC-32 at 0x3C (over 0x24-0x3B, 0x20-0x21 and 0x60-0x61), the reference temperature at 0x60,
+// and its identity at 0xFE (0x0402).
+void board_registers(uint8_t (&r)[256]) {
+    std::memset(r, 0, sizeof r);
+    r[0x20] = 0x01, r[0x21] = 0x69;
+    for (unsigned point = 0; point < 3; ++point)
+        for (unsigned sensor = 0; sensor < 4; ++sensor) {
+            r[0x24 + 8 * point + 2 * sensor] = static_cast<uint8_t>(kCal[point] >> 8);
+            r[0x25 + 8 * point + 2 * sensor] = static_cast<uint8_t>(kCal[point]);
+        }
+    r[0x60] = kBoardTemperature, r[0x61] = 0x01;
+    uint8_t in[28];
+    std::memcpy(in, r + 0x24, 24);
+    in[24] = r[0x20], in[25] = r[0x21], in[26] = r[0x60], in[27] = r[0x61];
+    uint32_t crc = 0xFFFFFFFFu;
+    for (const uint8_t b : in) {
+        crc ^= b;
+        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    crc = ~crc;
+    for (int k = 0; k < 4; ++k) r[0x3C + k] = static_cast<uint8_t>(crc >> (24 - 8 * k));
+    r[0xFE] = 0x04, r[0xFF] = 0x02;
+}
+
+// What the SDK fingerprints name WPADReadExtReg is, by how its one caller (WBC's calibration) uses
+// it, the board's calibration read: (chan, buf, address, size, cb), 16 bytes at 0x24, 8 at 0x34,
+// the CRC at 0x3C and 16 at 0x60. Other channels have nothing kept to read.
+void WPADReadExtReg(Cpu& c) {
+    const uint32_t ch = c.r[3], buf = c.r[4], at = c.r[5] & 0xFFFF, size = c.r[6] & 0xFFFF;
+    if (!board(ch)) {
+        c.r[3] = kErrNoController;
+        return;
+    }
+    uint32_t to = buf >= 0xC0000000u ? buf - 0x40000000u : buf;  // (the uncached mirrors: the same memory)
+    const uint64_t end = uint64_t{to} + size;
+    const bool in_memory = (to >= 0x80000000u && end <= 0x81800000u) || (to >= 0x90000000u && end <= 0x94000000u);
+    if (at > 0xFF || at + size > 0x100 || !in_memory) {
+        c.r[3] = kErrInvalid;
+        return;
+    }
+    uint8_t r[256];
+    board_registers(r);
+    std::memcpy(rt::guest_ptr(to), r + at, size);
+    later(c.r[7], ch, kErrNone);
+    c.r[3] = kErrNone;
+}
+// ... and WPADWriteExtReg there is the board's one-byte register read, (chan, u8* buf, address, cb):
+// WBC reads 0x21 and 0x20 with it, for the CRC (refused, the board's calibration never finished).
+void WPADWriteExtReg(Cpu& c) {
+    const uint32_t ch = c.r[3], buf = c.r[4], at = c.r[5] & 0xFF;
+    uint32_t to = buf >= 0xC0000000u ? buf - 0x40000000u : buf;
+    if (!board(ch)) {
+        c.r[3] = kErrNoController;
+        return;
+    }
+    if (!((to >= 0x80000000u && to < 0x81800000u) || (to >= 0x90000000u && to < 0x94000000u))) {
+        c.r[3] = kErrInvalid;
+        return;
+    }
+    uint8_t r[256];
+    board_registers(r);
+    rt::poke8(to, r[at]);
+    later(c.r[6], ch, kErrNone);
+    c.r[3] = kErrNone;
+}
+// WPADControlBLC(chan, command, cb): the board's power and its temperature update; done at once.
+void WPADControlBLC(Cpu& c) {
+    if (!board(c.r[3])) {
+        c.r[3] = kErrNoController;
+        return;
+    }
+    later(c.r[5], c.r[3], kErrNone);
+    c.r[3] = kErrNone;
+}
 
 const build::Native kNatives[] = {
     {"WPADInit", WPADInit},
@@ -383,9 +603,9 @@ const build::Native kNatives[] = {
     {"WPADIsDpdEnabled", WPADIsDpdEnabled},
     {"WPADGetDpdFormat", WPADGetDpdFormat},
     {"WPADControlDpd", WPADControlDpd},
-    {"WPADControlBLC", no_controller, "WPADControlBLC (Balance Board)"},
-    {"WPADWriteExtReg", no_controller},
-    {"WPADReadExtReg", no_controller},
+    {"WPADControlBLC", WPADControlBLC},
+    {"WPADWriteExtReg", WPADWriteExtReg},
+    {"WPADReadExtReg", WPADReadExtReg},
     {"WPADIsUsedCallbackByKPAD", WPADIsUsedCallbackByKPAD},
 };
 

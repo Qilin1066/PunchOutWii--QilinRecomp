@@ -242,7 +242,6 @@ void OSSetErrorHandler(Cpu& c) {  // (error, handler) -> the previous handler
 }
 
 // ---- CPU registers (base)
-uint32_t g_hid2 = 0xA0000000u;  // load/store quantised and paired singles on (__OSPSInit)
 void PPCSync(Cpu&) {}
 void PPCHalt(Cpu&) {  // where exit() ends
     rt::log("the game exited");
@@ -250,8 +249,11 @@ void PPCHalt(Cpu&) {  // where exit() ends
     std::fflush(nullptr);
     std::_Exit(0);  // other guest threads are parked on host threads: no static destructors
 }
-void PPCMfhid2(Cpu& c) { c.r[3] = g_hid2; }
-void PPCMthid2(Cpu& c) { g_hid2 = c.r[3]; }
+// HID2 is the processor's one register (cpu.hpp), which lifted mfspr/mtspr reach too: these
+// kept a second copy of their own, starting at a different value (LCE and WPE off), so a bit the
+// SDK set here wasn't what lifted code read, and the other way round.
+void PPCMfhid2(Cpu& c) { c.r[3] = c.hid2; }
+void PPCMthid2(Cpu& c) { c.hid2 = (c.hid2 & Cpu::kHid2QueueLength) | (c.r[3] & Cpu::kHid2Writable); }
 
 // ---- interrupts: one flag, as MSR[EE] is (os.hpp).
 bool g_enabled = false;

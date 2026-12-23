@@ -716,12 +716,22 @@ void restored_from_history() {
 void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& shared_dir, const Log& log) {
     std::lock_guard hold(g_lock);
     g_nand = nand, g_shared_dir = shared_dir;
-    const bool restored = std::exchange(g_restored, false);
+    // What the game will read when its copy is left as it is (a failed lock or backup, below): the
+    // hidden Miis it was given, for game_wrote to compare with. Left empty, its first save put the
+    // game's hidden Miis over the shared ones, losing any another game or an import added meanwhile.
+    const auto keep_own = [&] {
+        std::vector<uint8_t> own;
+        std::error_code e;
+        g_given_hidden.clear();
+        if (fs::is_regular_file(nand / kDatabasePath, e) && read_all(nand / kDatabasePath, own)) g_given_hidden = hidden_part(own);
+    };
     const SharedWriteLock lock(shared_dir);
     if (!lock) {
         log("Miis: the shared database could not be locked; this game's copy is unchanged");
-        return;
+        keep_own();
+        return;  // (a restore asked for stays asked for, for the next start: taken here, it was lost)
     }
+    const bool restored = std::exchange(g_restored, false);
     const fs::path file = shared_file(shared_dir), target = nand / kDatabasePath;
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
@@ -799,6 +809,7 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
         if (have && count_miis(own) > 0 && !std::equal(own.data(), own.data() + std::min<size_t>(own.size(), kHiddenAt), shared.data()) &&
             !backup_save(nand, target, error)) {
             log("Miis: the game's own copy couldn't be kept in the save history (" + error + ")");
+            keep_own();
             return;
         }
         if (!write_all(target, shared)) log("Miis: " + qilin::utf8_path(target) + " couldn't be written");

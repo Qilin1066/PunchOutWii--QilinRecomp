@@ -1138,6 +1138,8 @@ int main(int argc, char** argv) {
             display->set_rumble_strength(settings.rumble_strength);
             display->set_stick_as_cross(settings.stick_as_cross);
         }
+        punchout::g_nunchuk.store(settings.nunchuk, std::memory_order_relaxed);
+        punchout::g_balance_board.store(settings.balance_board, std::memory_order_relaxed);
         if (audio) audio->set_volume(settings.volume, settings.mute_unfocused && display && display->sdl_window() && !display->focused());
         // The window as it's left (its size, place and whether maximized), for the next start: looked at
         // once a second, written with the settings (the menu's, or at the end below).

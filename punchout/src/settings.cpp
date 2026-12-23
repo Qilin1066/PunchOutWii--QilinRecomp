@@ -616,6 +616,8 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
         if (name == "pause_on_disconnect") { if (!boolean(s.pause_on_disconnect)) return false; return true; }
         if (name == "stick_as_cross") { if (!boolean(s.stick_as_cross)) return false; return true; }
+        if (name == "nunchuk") { if (!boolean(s.nunchuk)) return false; return true; }
+        if (name == "balance_board") { if (!boolean(s.balance_board)) return false; return true; }
         if (name == "pointer_speed") { if (!number(s.pointer_speed, 25, 400)) return false; return true; }
         if (name == "sound_device") { s.sound_device = value; return true; }
         if (name == "sound_latency") {
@@ -642,7 +644,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (c == kControlCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home) or a [controls] setting "
                         "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume "
-                        "mute_unfocused pause_on_disconnect stick_as_cross pointer_speed sound_device sound_latency rumble speaker second_player)");
+                        "mute_unfocused pause_on_disconnect stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -832,6 +834,12 @@ std::string settings_text(const Settings& s) {
         "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
         "# The left stick as the cross pad (pad:Up ... past stick_threshold); false: only the D-pad.\n"
         "stick_as_cross = " + b(s.stick_as_cross) + "\n"
+        "# A Nunchuk in the Wii Remote (the game's \"Wii Remote and Nunchuk\" controls): the cross pad is its\n"
+        "# stick, and one and two throw the Nunchuk and the remote (motion punches).\n"
+        "nunchuk = " + b(s.nunchuk) + "\n"
+        "# A Wii Balance Board, experimental (the game's set-up doesn't finish yet): the cross pad leans left and right on\n"
+        "# it and presses down.\n"
+        "balance_board = " + b(s.balance_board) + "\n"
         "# How fast the right stick moves the pointer at a full push: percent of a screen's width a second, 25-400.\n"
         "pointer_speed = " + std::to_string(s.pointer_speed) + "\n"
         "# The sound device by its name, from the next start; empty: the system's default (and one that\n"

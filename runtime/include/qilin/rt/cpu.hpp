@@ -146,20 +146,31 @@ struct Cpu {
     uint32_t reserve = 0, reserved = 0;  // lwarx's reservation
     // The supervisor state lifted code may read or set (mfmsr/mtmsr, mfspr/mtspr of HID0, HID2,
     // L2CR, DEC, the performance monitor, the locked cache's DMA). Memory is coherent and mapped
-    // once on the host, so none of it changes how memory behaves; new_cpu gives the values a
-    // booted Wii runs with.
+    // once on the host, so none of it changes how memory behaves. MSR is a thread's own (the OS
+    // keeps it in each context; new_cpu gives a booted Wii's); the others are the one processor's,
+    // shared by every guest thread as on the console, and start as a booted Wii has them (a write
+    // on one thread was lost to the others, and each new thread started again from the boot values).
     static constexpr uint32_t kProblemState = 1u << 14;            // MSR[PR]: user mode
     static constexpr uint32_t kFloatingPointAvailable = 1u << 13;  // MSR[FP]
     static constexpr uint32_t kInstructionCacheInvalidate = 1u << 11;  // HID0[ICFI]: reads back 0
     static constexpr uint32_t kHid2Writable = 0xF0FF0000u;     // LSQE, WPE, PSE, LCE and the error enables
     static constexpr uint32_t kHid2QueueLength = 0x0F000000u;  // DMAQL: read only (the DMA is at once: 0)
     static constexpr uint32_t kPerformanceFreeze = 0x80000000u;  // MMCR0[DIS]: no events are counted
-    uint32_t msr = 0, hid0 = 0, hid2 = 0, l2cr = 0;
-    uint32_t dec_value = 0xFFFFFFFFu;  // DEC as last written, at dec_written_at
-    uint64_t dec_written_at = 0;
-    uint32_t mmcr0 = 0;
-    uint32_t pmc[4] = {};
-    uint32_t dmau = 0, dmal = 0;  // DMA_U (SPR 922) and DMA_L (923): lock_dma, below
+    uint32_t msr = 0;
+    // HID0: the caches and their fills on, as the boot leaves them; HID2: the locked cache, the
+    // write-gather pipe, paired singles and their quantised loads on (this runtime always has the
+    // locked cache mapped, and HID2's DMA queue is always empty).
+    static inline uint32_t hid0 = 0x0011C464u, hid2 = 0xF0000000u, l2cr = 0;
+    // HID4 (SPR 1011, Broadway's own): bit 0 always set and SBE (the four extra BAT pairs) on, as the
+    // Wii's boot leaves it (IBM's 750CL manual: HID4). WPAR (921): the write-gather pipe's address;
+    // its BNE bit (31: data waiting in the pipe) reads 0, the pipe being drained at once.
+    static constexpr uint32_t kWparReadOnly = 1u;
+    static inline uint32_t hid4 = 0x82000000u, wpar = 0x0C008000u;
+    static inline uint32_t dec_value = 0xFFFFFFFFu;  // DEC as last written, at dec_written_at
+    static inline uint64_t dec_written_at = 0;
+    static inline uint32_t mmcr0 = 0;
+    static inline uint32_t pmc[4] = {};
+    static inline uint32_t dmau = 0, dmal = 0;  // DMA_U (SPR 922) and DMA_L (923): lock_dma, below
     uint8_t* mem = nullptr;              // base of the 4 GB guest address space
     const CpuHooks* hooks = nullptr;
 

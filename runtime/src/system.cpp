@@ -259,13 +259,10 @@ Cpu new_cpu() {
     c.mem = g->memory.base();
     c.hooks = &kHooks;
     // As a booted Wii runs its game (the apploader and OSInit's settings): supervisor mode with
-    // the FPU, translation and machine checks on (MSR 0xB032; interrupts are the runtime's), the
-    // caches and their fills on (HID0), the locked cache, the write-gather pipe, paired singles
-    // and their quantised loads on (HID2: this runtime always has the locked cache mapped, and
-    // HID2's DMA queue is always empty), FPSCR[NI] as PPCSetFpNonIEEEMode leaves it.
+    // the FPU, translation and machine checks on (MSR 0xB032; interrupts are the runtime's),
+    // FPSCR[NI] as PPCSetFpNonIEEEMode leaves it. HID0, HID2 and the rest are the processor's,
+    // not a thread's (cpu.hpp): a new thread sees them as the game last set them.
     c.msr = 0x0000B032u;
-    c.hid0 = 0x0011C464u;
-    c.hid2 = 0xF0000000u;
     c.fpscr = fp::kFpscrNI;
     return c;
 }

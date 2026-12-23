@@ -1456,6 +1456,13 @@ void test_lift() {
     CHECK(pvr.ok && pvr.code.contains("r3 = 0x00087102u;"));
     const Lifted hid0 = one(0x7C70FBA6u);  // mtspr HID0,r3
     CHECK(hid0.ok && hid0.code.contains("c.hid0 = r3 & ~Cpu::kInstructionCacheInvalidate;"));
+    // Broadway's HID4 and the write-gather pipe's WPAR (the SDK's OS and GX set them): kept, not stubs.
+    const Lifted hid4 = one(0x7C73FBA6u);  // mtspr HID4,r3
+    CHECK(hid4.ok && hid4.code.contains("c.hid4 = r3;") && hid4.code.contains("Cpu::kProblemState"));
+    const Lifted hid4r = one(0x7C73FAA6u);  // mfspr r3,HID4
+    CHECK(hid4r.ok && hid4r.code.contains("r3 = c.hid4;"));
+    const Lifted wpar = one(0x7C79E3A6u);  // mtspr WPAR,r3
+    CHECK(wpar.ok && wpar.code.contains("c.wpar = r3 & ~Cpu::kWparReadOnly;"));
     const Lifted dec = one(0x7C7603A6u);  // mtspr DEC,r3
     CHECK(dec.ok && dec.code.contains("c.write_decrementer(r3);"));
     const Lifted dmal = one(0x7C7BE3A6u);  // mtspr DMA_L,r3
@@ -2243,6 +2250,16 @@ void test_cpu_helpers() {
     if (!mapped) return;
     rt::Cpu c{};
     c.mem = mem.base();
+    {
+        // HID0, HID2, HID4 and the DMA registers are the one processor's: a write on one thread's Cpu
+        // is what another reads (each kept its own, and a new thread started from the boot values).
+        rt::Cpu other{};
+        CHECK(other.hid2 == 0xF0000000u && other.hid4 == 0x82000000u && other.hid0 == 0x0011C464u);
+        const uint32_t was = c.hid2;
+        c.hid2 = 0xA0000000u;
+        CHECK(other.hid2 == 0xA0000000u);
+        c.hid2 = was;
+    }
     const rt::Mem m{c.mem, c};
     for (uint32_t k = 0; k < 8; ++k) c.mem[0x80100000u + k] = static_cast<uint8_t>(k + 1);
     CHECK(rt::string_word(m, 0x80100000u, 3) == 0x01020300u && rt::string_word(m, 0x80100004u, 4) == 0x05060708u);

@@ -133,6 +133,12 @@ struct Settings {
     bool mute_unfocused = false;
     bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
     bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
+    // A Nunchuk in the Wii Remote: the game's "Wii Remote and Nunchuk" controls (the cross pad its
+    // stick, the punch buttons thrusts of the Nunchuk and the remote: wpad.cpp).
+    bool nunchuk = false;
+    // A Wii Balance Board on the fourth channel: the cross pad leans (left, right) and presses down
+    // on it (wpad.cpp), for the game's Balance Board controls.
+    bool balance_board = false;
     unsigned pointer_speed = 100;     // the right stick's pointer: percent of a screen's width a second at full push, 25-400
     std::string sound_device;  // a playback device by name (Billy Hatcher's); empty: the system's default. From the next start.
     unsigned sound_latency_ms = qilin::host::AudioOut::kDefaultLatencyMs;  // queued ahead of the device, 10-200 (raised to what it can be kept fed with). From the next start.

@@ -40,7 +40,7 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.texture_preload != b.texture_preload || a.window_width != b.window_width || a.window_height != b.window_height ||
         a.window_x != b.window_x || a.window_y != b.window_y || a.window_maximized != b.window_maximized ||
         a.pause_unfocused != b.pause_unfocused || a.hide_cursor != b.hide_cursor || a.pause_on_disconnect != b.pause_on_disconnect ||
-        a.stick_as_cross != b.stick_as_cross || a.pointer_speed != b.pointer_speed)
+        a.stick_as_cross != b.stick_as_cross || a.pointer_speed != b.pointer_speed || a.nunchuk != b.nunchuk || a.balance_board != b.balance_board)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
         if (a.controls[c].size() != b.controls[c].size()) return false;
@@ -295,7 +295,7 @@ int main() {
         s.texture_dump = true, s.texture_load = false, s.lod_bias = -3, s.true_color = false;
         s.texture_dump_mips = true, s.texture_preload = true, s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40;
         s.window_maximized = true, s.pause_unfocused = true, s.hide_cursor = punchout::HideCursor::never;
-        s.pause_on_disconnect = false, s.stick_as_cross = false, s.pointer_speed = 150;
+        s.pause_on_disconnect = false, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
         for (unsigned c = 0; c < punchout::kControlCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
@@ -585,17 +585,17 @@ int main() {
         const bool ok = punchout::parse_settings(
             "[display]\nwindow_width = 1600\nwindow_height = 900\nwindow_x = -1200\nwindow_y = 40\nwindow_maximized = true\n"
             "pause_unfocused = true\nhide_cursor = always\ntexture_dump_mips = true\ntexture_preload = true\n"
-            "[controls]\npause_on_disconnect = false\nstick_as_cross = false\npointer_speed = 250\n",
+            "[controls]\npause_on_disconnect = false\nstick_as_cross = false\npointer_speed = 250\nnunchuk = true\nbalance_board = true\n",
             s, e);
         check(ok && s.window_width == 1600 && s.window_height == 900 && s.window_x == -1200 && s.window_y == 40 && s.window_maximized &&
                   s.pause_unfocused && s.hide_cursor == punchout::HideCursor::always && s.texture_dump_mips && s.texture_preload &&
-                  !s.pause_on_disconnect && !s.stick_as_cross && s.pointer_speed == 250,
+                  !s.pause_on_disconnect && !s.stick_as_cross && s.pointer_speed == 250 && s.nunchuk && s.balance_board,
               ("the new keys are read: " + e).c_str());
         punchout::Settings back;
         check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "and written back the same");
         const punchout::Settings fresh = punchout::default_settings();
         check(fresh.window_width == 0 && fresh.window_x == punchout::kWindowCentered && !fresh.pause_unfocused &&
-                  fresh.hide_cursor == punchout::HideCursor::idle && fresh.pause_on_disconnect && fresh.stick_as_cross && fresh.pointer_speed == 100,
+                  fresh.hide_cursor == punchout::HideCursor::idle && fresh.pause_on_disconnect && fresh.stick_as_cross && fresh.pointer_speed == 100 && !fresh.nunchuk && !fresh.balance_board,
               "their defaults: the old window, no pausing when away, the cursor hidden when idle, the stick as the cross");
         check(punchout::parse_settings("[display]\nwindow_x = center\nwindow_width = 0\n", back, e) &&
                   back.window_x == punchout::kWindowCentered && back.window_width == 0,

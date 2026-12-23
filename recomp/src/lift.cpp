@@ -18,6 +18,7 @@ namespace {
 
 constexpr unsigned kDec = 22, kTbl = 268, kTbu = 269, kPvr = 287;
 constexpr unsigned kXer = 1, kLr = 8, kCtr = 9, kGqr0 = 912, kHid2 = 920, kDmaU = 922, kDmaL = 923, kHid0 = 1008, kL2cr = 1017;
+constexpr unsigned kHid4 = 1011, kWpar = 921;
 constexpr unsigned kMmcr0 = 952, kPmc1 = 953, kPmc2 = 954, kMmcr1 = 956, kPmc3 = 957, kPmc4 = 958;
 
 // The supervisor registers lifted code may read and write (cpu.hpp's Cpu keeps them), as the
@@ -27,6 +28,8 @@ constexpr std::string_view supervisor_register(unsigned spr) {
     case kDec: return "c.read_decrementer()";
     case kHid0: return "c.hid0";
     case kHid2: return "c.hid2";
+    case kHid4: return "c.hid4";  // Broadway's (the 750CL's): the second BATs, the L2's modes
+    case kWpar: return "c.wpar";  // the write-gather pipe's address (GXInit; the pipe is the runtime's)
     case kL2cr: return "c.l2cr";
     case kMmcr0: return "c.mmcr0";
     case kMmcr1: return "0u";  // (no events are counted: written only as 0)
@@ -1724,6 +1727,7 @@ private:
                 std::string write;
                 if (n == kHid0) write = std::format("c.hid0 = {} & ~Cpu::kInstructionCacheInvalidate;", reg);
                 else if (n == kHid2) write = std::format("c.hid2 = (c.hid2 & Cpu::kHid2QueueLength) | ({} & Cpu::kHid2Writable);", reg);
+                else if (n == kWpar) write = std::format("c.wpar = {} & ~Cpu::kWparReadOnly;", reg);
                 else if (n == kL2cr) write = std::format("c.set_l2cr({});", reg);
                 else if (n == kDec) write = std::format("c.write_decrementer({});", reg);
                 else if (n == kDmaL) write = std::format("{} lock_dma(c, {}, {});", sync_out(), hex(pc), reg);  // (the registers out first: it may trap)

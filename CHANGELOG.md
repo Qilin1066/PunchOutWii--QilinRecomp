@@ -11,6 +11,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Controls: the game's "Wii Remote and Nunchuk" controls (`[controls] nunchuk`, or the Controls page): a Nunchuk is put in the remote (the game shows it as the current controls), its stick follows the cross pad, and one and two throw the Nunchuk and the remote as motion punches. Switching it in the menu puts the Nunchuk in or takes it out while the game runs.
+- Controls (experimental, off by default): a Wii Balance Board (`[controls] balance_board`) connects on the fourth channel with its calibration; the game's set-up gets as far as "step on the board" (the player steps on with the first push of the cross pad, leaning and pressing down with it), but the game then reports the board lost, so it isn't usable in a fight yet.
+- Runtime: HID0, HID2 and the processor's other registers are shared by every guest thread, as on the console's one processor (a write on one thread was lost to the others, and new threads started from the boot values); the SDK's HID2 functions and lifted code read and write the same HID2; Broadway's HID4 and the write-gather pipe's WPAR no longer make a function a stub.
+- Miis: a shared Mii database that couldn't be locked or backed up at start no longer gets this game's hidden Miis written over it at its first save, and a restore of the Miis asked for then is kept for the next start.
+
 - Widescreen: a fight's top HUD line goes to the screen's edges at its sides, the timer staying in the middle; 3D models and heads in HUD panels keep their proportions; models drawn for textures (portraits) are no longer squeezed; a full-screen snapshot no longer leaves the HUD stretched; cameras none of whose draws were widened keep their pictures between frames.
 - HUD placement: the vertical inset also moves the top and bottom middle (timer, round); "middle" insets are a share of the console's box; the HUD stays clear of a phone's notch and rounded corners (the window's safe area).
 - Pictures between frames: close-ups with their own near and far planes move with the camera; cameras squashed in Y or Z aren't blended as rigid; still objects keep their lighting; FSR 3 frame generation no longer jumps back to the newest frame below a quarter of the way at 144 and 165 Hz.

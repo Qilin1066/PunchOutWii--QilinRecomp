@@ -867,6 +867,12 @@ void Menu::controls_page() {
     ImGui::Checkbox("The left stick as the cross pad", &s_.stick_as_cross);
     ImGui::SameLine();
     ImGui::TextDisabled("(off: only the D-pad dodges, ducks and blocks)");
+    ImGui::Checkbox("A Nunchuk in the Wii Remote", &s_.nunchuk);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(the game's Remote and Nunchuk controls: the cross pad is the stick, one and two thrust)");
+    ImGui::Checkbox("A Wii Balance Board (experimental)", &s_.balance_board);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(the cross pad leans left and right on it and presses down)");
     percent("Rumble strength", s_.rumble_strength, 0, 100);
     percent("Playback volume", s_.volume, 0, 100);
     ImGui::Checkbox("Mute when unfocused", &s_.mute_unfocused);
