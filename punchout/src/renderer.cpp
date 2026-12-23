@@ -50,6 +50,7 @@
 #include "qilin/host/paths.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/options.hpp"
 #include "qilin/rt/system.hpp"
 #include "shaders.inc"
 #include "fsr3_shaders.inc"  // kFsr3MotionVert (punchout/shaders/fsr3)
@@ -484,6 +485,7 @@ struct Renderer::Impl {
     uint64_t draws_specialized = 0, draws_total = 0;
     VkDeviceSize small_at = 0, zeros_at = 0;  // this frame's compact vertices and zeros, in the vertex buffer
     double spec_ms = 0;      // time the worker spent compiling (under spec_lock)
+    unsigned warm_workers = 2;  // the workers that take remembered pipelines (compile_specialized)
     uint64_t spec_count = 0;
     std::map<unsigned, VkPipeline> clear_pipelines;  // colour mask | depth write << 4 | samples << 8
     std::map<uint32_t, VkPipeline> copy_pipelines;   // by samples (more than one: drawing into efb_ms)
@@ -1155,16 +1157,23 @@ struct Renderer::Impl {
         return p;
     }
 
-    // A worker: compiles queued pipelines, in order.
-    void compile_specialized() {
+    // A worker: compiles queued pipelines, in order. Only the first `warm_workers` take the
+    // remembered ones queued at start (spec_queue); every worker takes the shapes a draw is waiting
+    // for (spec_urgent). With all eight on the 600 remembered at a first start (no pipelines.bin:
+    // a new install, a new driver), each pipeline took 12 ms instead of 5 (the driver's compiles
+    // contending) and the first seconds' frames hitched: the worst 112-149 ms, the 1% low 11-13 fps,
+    // against 41-45 ms and 24-30 fps with two (two offscreen boots each, the same build).
+    // PUNCHOUT_PIPELINE_WARM_WORKERS=n changes the two.
+    void compile_specialized(unsigned index) {
         set_this_thread_priority(Priority::background);  // the ubershaders cover it meanwhile
+        const bool warms = index < warm_workers;
         for (;;) {
             Job job;
             {
                 std::unique_lock lock(spec_lock);
                 bool found = false;
                 while (!found) {
-                    spec_wake.wait(lock, [&] { return spec_quit || !spec_queue.empty() || !spec_urgent.empty(); });
+                    spec_wake.wait(lock, [&] { return spec_quit || (warms && !spec_queue.empty()) || !spec_urgent.empty(); });
                     if (spec_quit) return;
                     if (!spec_urgent.empty()) {
                         job = {false, spec_urgent.front()};
@@ -1311,8 +1320,12 @@ struct Renderer::Impl {
         if (specialize == Specialize::kAsync) {
             // Leave a core each for the game and the drawing thread; at most 8.
             const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
-            const unsigned n = std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
-            for (unsigned i = 0; i < n; ++i) spec_workers.emplace_back([this] { compile_specialized(); });
+            unsigned n = std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
+            // PUNCHOUT_PIPELINE_WORKERS=n: that many instead (1-16), to compare.
+            if (const auto w = rt::env_integer<int>("PUNCHOUT_PIPELINE_WORKERS")) n = static_cast<unsigned>(std::clamp(*w, 1, 16));
+            warm_workers = std::min(n, 2u);
+            if (const auto w = rt::env_integer<int>("PUNCHOUT_PIPELINE_WARM_WORKERS")) warm_workers = static_cast<unsigned>(std::clamp(*w, 1, int(n)));
+            for (unsigned i = 0; i < n; ++i) spec_workers.emplace_back([this, i] { compile_specialized(i); });
         }
         if (specialize != Specialize::kOff) saver = std::thread([this] { save_loop(); });
     }
