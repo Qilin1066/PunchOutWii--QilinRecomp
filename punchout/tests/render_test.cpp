@@ -961,6 +961,20 @@ int pack_test() {
               !gx::parse_pack_name("c4b1ffd06c9b3d39_I8_32x4294967297.png", parsed) &&
               !gx::parse_pack_name("c4b1ffd06c9b3d39_I8_+32x16.png", parsed) && !gx::parse_pack_name("c4b1ffd06c9b3d39_I8_32x16x.png", parsed) && !gx::parse_pack_name("notes.txt", parsed),
           "packs: other names aren't a texture's");
+    {  // Any palette ($), and mip levels' files (_mip<n>).
+        gx::PackId any;
+        unsigned level = 99;
+        check(gx::parse_pack_name("0123456789abcdef_C8_64x64_$.png", any, &level) && any.any_palette && any.palette == 0 &&
+                  any.texture == 0x0123456789abcdefull && level == 0 && !gx::parse_pack_name("0123456789abcdef_I8_64x64_$.png", any),
+              "packs: $ in the palette's place names any palette (palette formats only)");
+        const std::string mip = gx::pack_mip_name(a, 8, 32, 32, 2);
+        check(mip == name_a.substr(0, name_a.size() - 4) + "_mip2.png" && gx::parse_pack_name(mip, parsed, &level) && parsed == a && level == 2,
+              "packs: a mip level's name reads back with its level (" + mip + ")");
+        check(!gx::parse_pack_name(mip, parsed) && !gx::parse_pack_name(name_a.substr(0, name_a.size() - 4) + "_mip0.png", parsed, &level) &&
+                  !gx::parse_pack_name(name_a.substr(0, name_a.size() - 4) + "_mip02.png", parsed, &level) &&
+                  gx::parse_pack_name(fixed, parsed, &level) && level == 0,
+              "packs: a level's file isn't a texture's own; level 0 and leading zeros aren't levels");
+    }
 
     // PNG files.
     const fs::path root = fs::current_path() / "pack_test";
@@ -1165,6 +1179,69 @@ int pack_test() {
         for (const auto& e : fs::directory_iterator(root / "dump3", ec)) dump3 += e.is_regular_file();
         check(dump3 == kBigCount, "packs: textures whose dumps were dropped (" + std::to_string(dropped) + ") are dumped once the writer catches up (" +
                                        std::to_string(dump3) + " files of " + std::to_string(kBigCount) + ")");
+    }
+
+    // texture_dump_mips: the I8 texture's five levels, each a file.
+    {
+        gx::set_texture_pack_options(true, false);
+        gx::set_texture_packs({}, root / "dump4");
+        end_frame();
+        map_i8();
+        gx::texture_for(bp, 0, frame, w, h);
+        end_frame();
+        size_t files = 0, mips = 0;
+        for (const auto& e : fs::directory_iterator(root / "dump4", ec)) files += e.is_regular_file(), mips += e.path().filename().string().find("_mip") != std::string::npos;
+        const fs::path level4 = root / "dump4" / gx::pack_mip_name(id_i8_pack, 1, 16, 16, 4);
+        check(files == 5 && mips == 4 && host::load_png(level4, w, h, back, error) && w == 1 && h == 1,
+              "packs: with its mip levels, a five-level texture dumped as five files, the last 1x1 (" + std::to_string(files) + ")");
+    }
+    // A pack's own mip level: drawn in place of the made one; a level of the wrong size is made.
+    {
+        gx::set_texture_pack_options(false, false);
+        const fs::path dir = root / "load_mips";
+        fs::create_directories(dir, ec);
+        std::vector<uint8_t> white(16 * 16 * 4, 255), red(8 * 8 * 4), odd(5 * 5 * 4, 9);
+        for (size_t i = 0; i < red.size(); i += 4) red[i] = 220, red[i + 1] = 0, red[i + 2] = 0, red[i + 3] = 255;
+        check(host::save_png(dir / gx::pack_name(id_i8_pack, 1, 16, 16), 16, 16, white.data(), error) &&
+                  host::save_png(dir / gx::pack_mip_name(id_i8_pack, 1, 16, 16, 1), 8, 8, red.data(), error) &&
+                  host::save_png(dir / gx::pack_mip_name(id_i8_pack, 1, 16, 16, 2), 5, 5, odd.data(), error),
+              "packs: a replacement with two levels of its own written");
+        gx::set_texture_packs(dir, {});
+        end_frame();
+        map_i8();
+        gx::texture_for(bp, 0, frame, w, h);
+        end_frame();
+        map_i8();
+        t = texture(gx::texture_for(bp, 0, frame, w, h));
+        const size_t one = 16 * 16 * 4, two = one + 8 * 8 * 4;
+        check(t && t->width == 16 && t->levels == 5 && t->rgba.size() > two + 4 && t->rgba[0] == 255 && t->rgba[one] == 220 && t->rgba[one + 1] == 0 &&
+                  t->rgba[two] == 220 && t->rgba[two + 1] == 0,
+              "packs: level 1 is the pack's own, level 2 (5x5, not 4x4) made from that one");
+    }
+    // A file for any palette ($), read ahead (texture_preload): drawn under either palette from the
+    // first decode, without waiting a frame.
+    {
+        gx::set_texture_pack_options(false, true);
+        const fs::path dir = root / "load_any";
+        fs::create_directories(dir, ec);
+        const gx::PackId c4_now = gx::pack_id(8, 8, 8, 1, rt::guest_ptr(0x80000000u | kC4), 32, rt::guest_ptr(0x80000000u | kPalB), 32, 2);
+        char name[80];
+        std::snprintf(name, sizeof name, "%016llx_C4_8x8_$.png", static_cast<unsigned long long>(c4_now.texture));
+        std::vector<uint8_t> teal(16 * 16 * 4);
+        for (size_t i = 0; i < teal.size(); i += 4) teal[i] = 0, teal[i + 1] = 128, teal[i + 2] = 128, teal[i + 3] = 255;
+        check(host::save_png(dir / name, 16, 16, teal.data(), error), "packs: a replacement for any palette written");
+        gx::set_texture_packs(dir, {});
+        end_frame();
+        map_c4(0x40200);
+        const gx::Texture* under_b = texture(gx::texture_for(bp, 0, frame, w, h));
+        const bool b_ok = under_b && under_b->width == 16 && under_b->rgba[1] == 128;
+        map_c4(0x40000);
+        const gx::Texture* under_a = texture(gx::texture_for(bp, 0, frame, w, h));
+        check(b_ok && under_a && under_a->width == 16 && under_a->rgba[1] == 128,
+              "packs: a file for any palette drawn under both palettes, read ahead: at the first decode");
+        gx::set_texture_pack_options(false, false);
+        gx::set_texture_packs({}, {});
+        end_frame();
     }
 
     // A replacement that isn't a PNG: said in the log, and the game's own texture drawn, not a stop.

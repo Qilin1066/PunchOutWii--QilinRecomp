@@ -121,21 +121,36 @@ void decode_texture(unsigned format, const uint8_t* src, uint32_t width, uint32_
 struct PackId {
     uint64_t texture = 0;  // the bytes, format, size and levels
     uint64_t palette = 0;  // the palette's colours and format (the palette formats only)
+    // A file named with $ in the palette hash's place (<hash>_C8_64x64_$.png, as Dolphin's packs
+    // write it): the picture under any palette it's drawn with, unless one has a file of its own.
+    bool any_palette = false;
     bool operator==(const PackId&) const = default;
 };
 // `palette`: the palette's entries, 2 bytes each (null for the other formats).
 PackId pack_id(unsigned format, uint32_t width, uint32_t height, uint32_t levels, const uint8_t* data, size_t bytes,
                const uint8_t* palette, size_t palette_bytes, unsigned palette_format);
 std::string pack_name(const PackId& id, unsigned format, uint32_t width, uint32_t height);
-// A file name made by pack_name (any case): its identity. False for any other name.
-bool parse_pack_name(std::string_view file_name, PackId& id);
+// A file name made by pack_name (any case): its identity. False for any other name. A mip level's
+// file, <name>_mip<n>.png (n from 1), gives its level in `level` (0 for the texture's own file); a
+// caller without `level` takes only the texture's own.
+bool parse_pack_name(std::string_view file_name, PackId& id, unsigned* level = nullptr);
+// The file name of mip level `level` (from 1) of a texture: pack_name's with _mip<level> before .png.
+std::string pack_mip_name(const PackId& id, unsigned format, uint32_t width, uint32_t height, unsigned level);
 // GX's name for a texture format (I4 ... CMPR); "F<n>" for one that isn't.
 std::string texture_format_name(unsigned format);
 // The folders, empty for off (any thread; the game's thread takes them at its next frame's end, after
 // the load folder has been read: every texture is then decoded again). The same ones again read the
 // load folder again, and only the textures whose file is new, edited (its time or size) or gone are
 // decoded again: a pack is changed while the game runs (the menu's Reload).
+//
+// Options (any thread, read at the next set_texture_packs): `dump_mips`, each mip level after the
+// first dumped as well (pack_mip_name), and a pack's own levels so named are drawn in place of made
+// ones in either case; `preload`, every replacement read into memory when the load folder is read
+// (up to kPreloadBytes), and then put in its texture's place at the decode that first wants it,
+// rather than a frame or two after.
 void set_texture_packs(const std::filesystem::path& load, const std::filesystem::path& dump);
+void set_texture_pack_options(bool dump_mips, bool preload);
+inline constexpr size_t kPreloadBytes = size_t(1) << 30;
 // The largest texture the GPU takes, each way (the renderer's, from its limits; 0: no limit). A
 // replacement larger (16384 pixels where the GPU takes 4096) is halved until it fits, as its levels
 // would be, where making it would have failed.

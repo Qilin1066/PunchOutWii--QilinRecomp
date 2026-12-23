@@ -722,13 +722,21 @@ constexpr const char* kFormatNames[16] = {"I4", "I8", "IA4", "IA8", "RGB565", "R
 constexpr bool has_palette(unsigned format) { return format >= 8 && format <= 10; }
 
 struct PackIdHash {
-    size_t operator()(const PackId& id) const { return size_t(id.texture ^ std::rotl(id.palette, 21)); }
+    size_t operator()(const PackId& id) const { return size_t(id.texture ^ std::rotl(id.palette, 21) ^ (id.any_palette ? 0x5BD1E995u : 0u)); }
 };
 // A file in the load folder, with what tells an edit of it (reading the folder again: packs_end_frame).
+struct PackLevel {
+    std::filesystem::path path;
+    std::filesystem::file_time_type time{};
+    uintmax_t size = 0;
+    bool operator==(const PackLevel&) const = default;
+};
 struct PackFile {
     std::filesystem::path path;
     std::filesystem::file_time_type time{};
     uintmax_t size = 0;
+    // The pack's own mip levels (<name>_mip1.png ...), from level 1, as far as they run unbroken.
+    std::vector<PackLevel> mips;
     bool operator==(const PackFile&) const = default;
 };
 using PackFiles = std::unordered_map<PackId, PackFile, PackIdHash>;
@@ -739,6 +747,24 @@ struct Replacement {
     int8_t lod_shift = 0;
     std::vector<uint8_t> rgba;
 };
+// A replacement's files as read, not yet sized for its texture: the picture, and the pack's own mip
+// levels (an empty one: that file couldn't be read).
+struct PackPicture {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> rgba;
+};
+struct PackPictures {
+    PackPicture base;
+    std::vector<PackPicture> mips;
+    size_t bytes() const {
+        size_t n = base.rgba.size();
+        for (const PackPicture& m : mips) n += m.rgba.size();
+        return n;
+    }
+};
+using Preloaded = std::unordered_map<PackId, PackPictures, PackIdHash>;
+
+std::atomic<bool> g_dump_mips{false}, g_preload{false};  // (set_texture_pack_options)
 
 std::atomic<uint32_t> g_largest_texture{0};  // (set_largest_texture)
 
@@ -768,6 +794,25 @@ void downsample_odd_level(const uint8_t* src, uint8_t* dst, uint32_t w, uint32_t
     }
 }
 
+// The level after one of w x h (its halves, at least 1), into dst.
+void downsample_level(const uint8_t* src, uint8_t* dst, uint32_t w, uint32_t h) {
+    const uint32_t nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
+    if ((w > 1 && w % 2) || (h > 1 && h % 2)) {
+        downsample_odd_level(src, dst, w, h, nw, nh);
+        return;
+    }
+    for (uint32_t y = 0; y < nh; ++y)
+        for (uint32_t x = 0; x < nw; ++x) {
+            const uint32_t x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1);
+            const uint32_t y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
+            for (unsigned k = 0; k < 4; ++k) {
+                const unsigned sum = src[(size_t(y0) * w + x0) * 4 + k] + src[(size_t(y0) * w + x1) * 4 + k] +
+                                     src[(size_t(y1) * w + x0) * 4 + k] + src[(size_t(y1) * w + x1) * 4 + k];
+                dst[(size_t(y) * nw + x) * 4 + k] = uint8_t((sum + 2) / 4);
+            }
+        }
+}
+
 // Each level is sized as the GPU expects, halving each extent down to one.
 bool make_levels(Replacement& r) {
     size_t total = 0;
@@ -780,22 +825,7 @@ bool make_levels(Replacement& r) {
     size_t from = 0;
     for (uint32_t l = 1, w = r.width, h = r.height; l < r.levels; ++l) {
         const uint32_t nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
-        const uint8_t* src = r.rgba.data() + from;
-        uint8_t* dst = r.rgba.data() + from + size_t(w) * h * 4;
-        if ((w > 1 && w % 2) || (h > 1 && h % 2)) {
-            downsample_odd_level(src, dst, w, h, nw, nh);
-        } else {
-            for (uint32_t y = 0; y < nh; ++y)
-                for (uint32_t x = 0; x < nw; ++x) {
-                    const uint32_t x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1);
-                    const uint32_t y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
-                    for (unsigned k = 0; k < 4; ++k) {
-                        const unsigned sum = src[(size_t(y0) * w + x0) * 4 + k] + src[(size_t(y0) * w + x1) * 4 + k] +
-                                             src[(size_t(y1) * w + x0) * 4 + k] + src[(size_t(y1) * w + x1) * 4 + k];
-                        dst[(size_t(y) * nw + x) * 4 + k] = uint8_t((sum + 2) / 4);
-                    }
-                }
-        }
+        downsample_level(r.rgba.data() + from, r.rgba.data() + from + size_t(w) * h * 4, w, h);
         from += size_t(w) * h * 4;
         w = nw, h = nh;
     }
@@ -815,6 +845,8 @@ public:
         std::shared_ptr<const PackFiles> files;  // null: loading off
         std::filesystem::path load;              // the folder they were read from
         std::filesystem::path dump;              // empty: dumping off
+        bool dump_mips = false;                  // every mip level dumped
+        std::shared_ptr<const Preloaded> preloaded;  // preload: the replacements read with the folder
         std::vector<PackId> failed_dumps;
     };
     struct Loaded {
@@ -834,6 +866,7 @@ public:
             dumps_.clear();
         }
         wanted_load_ = load, wanted_dump_ = dump, ++wanted_;
+        wanted_dump_mips_ = g_dump_mips.load(std::memory_order_relaxed), wanted_preload_ = g_preload.load(std::memory_order_relaxed);
         loads_.clear();
         loaded_.clear();
         cv_.notify_all();
@@ -847,10 +880,12 @@ public:
         return true;
     }
     // A replacement wanted: the original's size and levels. False if it must be retried later.
-    bool request(uint64_t generation, const PackId& id, const std::filesystem::path& file, uint32_t width, uint32_t height, uint32_t levels) {
+    bool request(uint64_t generation, const PackId& id, const PackFile& file, uint32_t width, uint32_t height, uint32_t levels) {
         std::lock_guard l(lock_);
         if (!can_request_locked(generation)) return false;
-        loads_.push_back({generation, id, file, width, height, levels});
+        std::vector<std::filesystem::path> mips;
+        for (const PackLevel& m : file.mips) mips.push_back(m.path);
+        loads_.push_back({generation, id, file.path, std::move(mips), width, height, levels});
         cv_.notify_all();
         return true;
     }
@@ -898,6 +933,7 @@ private:
         uint64_t generation;
         PackId id;
         std::filesystem::path file;
+        std::vector<std::filesystem::path> mips;
         uint32_t width, height, levels;
     };
     struct Dump {
@@ -918,8 +954,10 @@ private:
             if (wanted_ != config_.generation) {  // first: what the rest is for
                 const uint64_t generation = wanted_, dump_generation = dump_generation_;
                 const std::filesystem::path load = wanted_load_, dump = wanted_dump_;
+                const bool dump_mips = wanted_dump_mips_, preload = wanted_preload_;
                 l.unlock();
-                Config c = scan(load, dump);
+                Config c = scan(load, dump, preload);
+                c.dump_mips = dump_mips;
                 c.generation = generation, c.dump_generation = dump_generation;
                 l.lock();
                 if (generation == wanted_) {
@@ -951,7 +989,7 @@ private:
         }
     }
 
-    static Config scan(const std::filesystem::path& load, const std::filesystem::path& dump) {
+    static Config scan(const std::filesystem::path& load, const std::filesystem::path& dump, bool preload) {
         Config c;
         std::error_code ec;
         if (!dump.empty()) {
@@ -967,6 +1005,7 @@ private:
         auto files = std::make_shared<PackFiles>();
         std::filesystem::create_directories(load, ec);  // (there to be found; nothing in it costs nothing)
         unsigned others = 0;
+        std::unordered_map<PackId, std::map<unsigned, PackLevel>, PackIdHash> levels;
         const auto options = std::filesystem::directory_options::follow_directory_symlink |
                              std::filesystem::directory_options::skip_permission_denied;
         for (auto it = std::filesystem::recursive_directory_iterator(load, options, ec);
@@ -986,7 +1025,8 @@ private:
             }
             if (!it->is_regular_file(entry_error)) continue;
             PackId id;
-            if (!parse_pack_name(utf8(it->path().filename()), id)) {
+            unsigned level = 0;
+            if (!parse_pack_name(utf8(it->path().filename()), id, &level)) {
                 ++others;
                 continue;
             }
@@ -994,7 +1034,13 @@ private:
             if (entry_error) continue;
             const auto size = it->file_size(entry_error);
             if (entry_error) continue;
-            PackFile candidate{it->path(), stamp, size};
+            if (level) {  // a mip level's file: put with its texture's once every file is known
+                const auto [at, added] = levels[id].emplace(level, PackLevel{it->path(), stamp, size});
+                if (!added && utf8(it->path().lexically_relative(load)) < utf8(at->second.path.lexically_relative(load)))
+                    at->second = PackLevel{it->path(), stamp, size};
+                continue;
+            }
+            PackFile candidate{it->path(), stamp, size, {}};
             const auto [at, added] = files->emplace(id, candidate);
             if (!added) {
                 if (utf8(candidate.path.lexically_relative(load)) < utf8(at->second.path.lexically_relative(load)))
@@ -1003,6 +1049,44 @@ private:
             }
         }
         if (ec) rt::log("texture packs: cannot read all of the folder %s: %s", utf8(load).c_str(), ec.message().c_str());
+        // Each texture's own mip levels, from level 1 on as far as none is missing.
+        size_t lone = 0, with_levels = 0;
+        for (auto& [id, found] : levels) {
+            const auto file = files->find(id);
+            if (file == files->end()) {
+                lone += found.size();
+                continue;
+            }
+            for (unsigned l = 1; found.contains(l); ++l) file->second.mips.push_back(std::move(found[l]));
+            if (!file->second.mips.empty()) ++with_levels;
+            if (file->second.mips.size() != found.size())
+                rt::log("texture packs: %s: mip levels after %zu are left out (level %zu has no file)", utf8(file->second.path).c_str(),
+                        file->second.mips.size(), file->second.mips.size() + 1);
+        }
+        if (lone) rt::log("texture packs: %zu mip level files have no texture file of their own: ignored", lone);
+        if (with_levels) rt::log("texture packs: %zu replacements have mip levels of their own", with_levels);
+        if (preload && !files->empty()) {
+            // Read now, in the folder's order, until kPreloadBytes: the decode that wants one then
+            // has it at once (pack_texture).
+            const uint64_t t0 = now_ns();
+            auto all = std::make_shared<Preloaded>();
+            size_t bytes = 0, skipped = 0;
+            for (const auto& [id, file] : *files) {
+                if (bytes >= kPreloadBytes) {
+                    ++skipped;
+                    continue;
+                }
+                std::vector<std::filesystem::path> mips;
+                for (const PackLevel& m : file.mips) mips.push_back(m.path);
+                PackPictures p = read_pictures(file.path, mips);
+                if (p.base.rgba.empty()) continue;
+                bytes += p.bytes();
+                all->emplace(id, std::move(p));
+            }
+            rt::log("texture packs: %zu replacements read ahead (%zu MB) in %.0f ms%s", all->size(), bytes >> 20, double(now_ns() - t0) / 1e6,
+                    skipped ? (", " + std::to_string(skipped) + " more past the 1 GB limit read when wanted").c_str() : "");
+            c.preloaded = std::move(all);
+        }
         if (!files->empty() || others)
             rt::log("texture packs: %zu replacements in %s%s", files->size(), utf8(load).c_str(),
                     others ? (", " + std::to_string(others) + " other files there ignored (not named as a texture's)").c_str() : "");
@@ -1010,16 +1094,39 @@ private:
         return c;
     }
 
-    static Replacement prepare(const Load& job) {
-        Replacement r;
+    static Replacement prepare(const Load& job) { return finish(read_pictures(job.file, job.mips), job.file, job.width, job.height, job.levels); }
+
+public:
+    // A replacement's files read (no pixels in `base`: it couldn't be read, which is said).
+    static PackPictures read_pictures(const std::filesystem::path& file, const std::vector<std::filesystem::path>& mips) {
+        PackPictures p;
         std::string error;
-        if (!qilin::host::load_png(job.file, r.width, r.height, r.rgba, error) || r.rgba.empty()) {
+        if (!qilin::host::load_png(file, p.base.width, p.base.height, p.base.rgba, error) || p.base.rgba.empty()) {
             // (No pixels: the game's own texture is drawn; see replace.)
-            rt::log("texture packs: cannot read %s: %s; the game's own texture is drawn", utf8(job.file).c_str(), error.c_str());
-            return {};
+            rt::log("texture packs: cannot read %s: %s; the game's own texture is drawn", utf8(file).c_str(), error.c_str());
+            p.base = {};
+            return p;
         }
+        for (const std::filesystem::path& m : mips) {
+            PackPicture level;
+            if (!qilin::host::load_png(m, level.width, level.height, level.rgba, error)) {
+                rt::log("texture packs: cannot read %s: %s; its levels are made from the texture's", utf8(m).c_str(), error.c_str());
+                level = {};
+            }
+            p.mips.push_back(std::move(level));
+        }
+        return p;
+    }
+
+    // The files made into the replacement of a texture of `width` x `height` with `levels` levels.
+    static Replacement finish(PackPictures p, const std::filesystem::path& file, uint32_t width, uint32_t height, uint32_t levels) {
+        Replacement r;
+        if (p.base.rgba.empty()) return r;
+        r.width = p.base.width, r.height = p.base.height, r.rgba = std::move(p.base.rgba);
+        const Load job{0, {}, file, {}, width, height, levels};
+        unsigned halved = 0;  // (the pack's level n is then the replacement's n - halved)
         // Larger than the GPU's textures may be: halved (as its next level would be) until it fits.
-        for (const uint32_t most = g_largest_texture.load(std::memory_order_relaxed); most && (r.width > most || r.height > most);) {
+        for (const uint32_t most = g_largest_texture.load(std::memory_order_relaxed); most && (r.width > most || r.height > most); ++halved) {
             r.levels = 2;
             if (!make_levels(r)) {
                 rt::log("texture packs: cannot shrink %s in memory; the game's own texture is drawn", utf8(job.file).c_str());
@@ -1038,10 +1145,34 @@ private:
             if (!make_levels(r)) {
                 r.levels = 1;
                 r.lod_shift = 0;
+            } else {
+                // The pack's own levels in place of the made ones, each one that is the size its level
+                // has (a level of another size is said and made); a level after one of the pack's is
+                // made from that one, not from the texture's first.
+                size_t at = size_t(r.width) * r.height * 4, before = 0;
+                bool own = false;
+                for (uint32_t l = 1, pw = r.width, ph = r.height, w = std::max(1u, r.width / 2), h = std::max(1u, r.height / 2); l < r.levels;
+                     ++l, before = at, at += size_t(w) * h * 4, pw = w, ph = h, w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+                    const size_t from = l + halved - 1;
+                    const PackPicture* m = from < p.mips.size() && !p.mips[from].rgba.empty() ? &p.mips[from] : nullptr;
+                    if (m && (m->width != w || m->height != h)) {
+                        rt::log("texture packs: %s: mip level %zu is %ux%u, where that level is %ux%u: made instead",
+                                utf8(file).c_str(), from + 1, m->width, m->height, w, h);
+                        m = nullptr;
+                    }
+                    if (m) {
+                        std::memcpy(r.rgba.data() + at, m->rgba.data(), m->rgba.size());
+                        own = true;
+                    } else if (own) {
+                        downsample_level(r.rgba.data() + before, r.rgba.data() + at, pw, ph);
+                    }
+                }
             }
         }
         return r;
     }
+
+private:
 
     static bool write(const Dump& job) {
         std::string error;
@@ -1068,6 +1199,7 @@ private:
     uint64_t wanted_ = 0;  // configure's count; config_.generation: the one read
     uint64_t dump_generation_ = 0;
     std::filesystem::path wanted_load_, wanted_dump_;
+    bool wanted_dump_mips_ = false, wanted_preload_ = false;
     Config config_;
     std::deque<Load> loads_;
     std::deque<Dump> dumps_;
@@ -1085,7 +1217,9 @@ std::mutex& g_worker_lock = *new std::mutex;  // (never destroyed, as the worker
 struct Packs {
     uint64_t generation = 0, dump_generation = 0;
     std::shared_ptr<const PackFiles> files;
+    std::shared_ptr<const Preloaded> preloaded;  // texture_preload's (null: off)
     std::filesystem::path load, dump;
+    bool dump_mips = false;
     bool active = false;  // files to replace, or dumping: textures are hashed for their identity
     std::unordered_set<PackId, PackIdHash> dumped, requested;
     // Dumps dropped while 64 MB waited to be written: "the next decode tries again", but a texture
@@ -1126,13 +1260,50 @@ void dump_texture(const Texture& t, const PackId& id, unsigned format, uint32_t 
             return;
         }
     }
+    PackWorker* worker = g_worker.load(std::memory_order_acquire);
     std::vector<uint8_t> base(t.rgba.begin(), t.rgba.begin() + ptrdiff_t(size_t(t.width) * t.height * 4));
-    if (!g_worker.load(std::memory_order_acquire)->dump(g_packs.dump_generation, id, g_packs.dump / pack_name(id, format, t.width, t.height), t.width, t.height, std::move(base))) {
+    if (!worker->dump(g_packs.dump_generation, id, g_packs.dump / pack_name(id, format, t.width, t.height), t.width, t.height, std::move(base))) {
         g_pack_dropped.fetch_add(1, std::memory_order_relaxed);  // (not marked dumped: the next decode tries again)
         g_packs.dropped.insert(id);
         return;
     }
+    // texture_dump_mips: its other levels as the game has them, each a file of its own beside it.
+    if (g_packs.dump_mips) {
+        size_t at = size_t(t.width) * t.height * 4;
+        for (uint32_t l = 1, w = std::max(1u, t.width / 2), h = std::max(1u, t.height / 2); l < t.levels && at < t.rgba.size();
+             ++l, w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+            const size_t n = size_t(w) * h * 4;
+            if (at + n > t.rgba.size()) break;
+            std::vector<uint8_t> level(t.rgba.begin() + ptrdiff_t(at), t.rgba.begin() + ptrdiff_t(at + n));
+            if (!worker->dump(g_packs.dump_generation, id, g_packs.dump / pack_mip_name(id, format, t.width, t.height, l), w, h, std::move(level)))
+                g_pack_dropped.fetch_add(1, std::memory_order_relaxed);  // (the texture's own file is written: not tried again)
+            at += n;
+        }
+    }
     g_packs.dumped.insert(id);
+}
+
+// The replacements read kept to Packs::kReady bytes, the oldest let go first (never the newest).
+void trim_ready() {
+    while (g_packs.ready_bytes > Packs::kReady && g_packs.order.size() > 1) {
+        const PackId oldest = g_packs.order.front();
+        g_packs.order.pop_front();
+        if (const auto it = g_packs.ready.find(oldest); it != g_packs.ready.end()) {
+            g_packs.ready_bytes -= it->second.rgba.size();
+            g_packs.ready.erase(it);
+        }
+        g_packs.requested.erase(oldest);  // (read again if a texture wants it again)
+    }
+}
+
+// A texture's file in the load folder: its own, or for a palette format the one for any palette
+// ($ in the palette hash's place). Null: none.
+const PackFile* pack_file(const PackId& id) {
+    if (!g_packs.files) return nullptr;
+    if (const auto f = g_packs.files->find(id); f != g_packs.files->end()) return &f->second;
+    if (id.palette && !id.any_palette)
+        if (const auto f = g_packs.files->find(PackId{id.texture, 0, true}); f != g_packs.files->end()) return &f->second;
+    return nullptr;
 }
 
 // A texture just decoded (t, from `data`): dumped if dumping, its replacement put in its place if
@@ -1145,8 +1316,20 @@ bool pack_texture(Texture& t, PackId& id, unsigned format, uint32_t address, con
     g_pack_hash_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
     if (!g_packs.dump.empty() && kFormatNames[format]) dump_texture(t, id, format, address);
     if (!g_packs.files) return false;
-    const auto file = g_packs.files->find(id);
-    if (file == g_packs.files->end()) return false;
+    const PackFile* file = pack_file(id);
+    if (!file) return false;
+    // Read ahead (texture_preload): made ready now, so the first frame that draws it has it.
+    if (g_packs.preloaded && !g_packs.ready.contains(id)) {
+        const PackId file_id = g_packs.files->contains(id) ? id : PackId{id.texture, 0, true};
+        if (const auto pre = g_packs.preloaded->find(file_id); pre != g_packs.preloaded->end()) {
+            Replacement r = PackWorker::finish(pre->second, file->path, t.width, t.height, t.levels);
+            g_packs.ready_bytes += r.rgba.size();
+            g_packs.order.push_back(id);
+            g_packs.ready[id] = std::move(r);
+            g_packs.requested.insert(id);
+            trim_ready();
+        }
+    }
     if (const auto r = g_packs.ready.find(id); r != g_packs.ready.end()) {
         if (r->second.rgba.empty()) return false;  // (its file couldn't be read: the game's own)
         t.width = r->second.width, t.height = r->second.height, t.levels = r->second.levels, t.lod_shift = r->second.lod_shift;
@@ -1156,7 +1339,7 @@ bool pack_texture(Texture& t, PackId& id, unsigned format, uint32_t address, con
     }
     if (!g_packs.requested.contains(id)) {
         auto* worker = g_worker.load(std::memory_order_acquire);
-        if (worker->request(g_packs.generation, id, file->second.path, t.width, t.height, t.levels))
+        if (worker->request(g_packs.generation, id, *file, t.width, t.height, t.levels))
             g_packs.requested.insert(id);
         else
             g_packs.deferred_loads = true;
@@ -1190,11 +1373,21 @@ std::string pack_name(const PackId& id, unsigned format, uint32_t width, uint32_
     return name;
 }
 
-bool parse_pack_name(std::string_view name, PackId& id) {
+bool parse_pack_name(std::string_view name, PackId& id, unsigned* level) {
     std::string s(name);
     for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
     if (!s.ends_with(".png")) return false;
     s.resize(s.size() - 4);
+    // A mip level's file: _mip<n> at the end, n from 1 (no leading zero).
+    unsigned mip = 0;
+    if (const size_t at = s.rfind("_mip"); at != std::string::npos && at + 4 < s.size()) {
+        const char* first = s.data() + at + 4;
+        const char* end = s.data() + s.size();
+        const auto parsed = std::from_chars(first, end, mip);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && *first != '0' && mip >= 1 && mip <= 15) s.resize(at);
+        else mip = 0;
+    }
+    if (mip && !level) return false;
     std::vector<std::string_view> parts;
     for (size_t at = 0;;) {
         const size_t end = s.find('_', at);
@@ -1229,9 +1422,20 @@ bool parse_pack_name(std::string_view name, PackId& id) {
     const auto x = size.find('x');
     if (x == size.npos || !dimension(size.substr(0, x)) || !dimension(size.substr(x + 1))) return false;
     PackId parsed;
-    if (!hex(parts[0], parsed.texture) || (parts.size() == 4 && !hex(parts[3], parsed.palette))) return false;
+    if (!hex(parts[0], parsed.texture)) return false;
+    if (parts.size() == 4) {
+        if (parts[3] == "$") parsed.any_palette = true;  // any palette (Dolphin's packs name it so)
+        else if (!hex(parts[3], parsed.palette)) return false;
+    }
     id = parsed;
+    if (level) *level = mip;
     return true;
+}
+
+std::string pack_mip_name(const PackId& id, unsigned format, uint32_t width, uint32_t height, unsigned level) {
+    std::string name = pack_name(id, format, width, height);
+    name.insert(name.size() - 4, "_mip" + std::to_string(level));
+    return name;
 }
 
 void set_texture_packs(const std::filesystem::path& load, const std::filesystem::path& dump) {
@@ -1243,6 +1447,11 @@ void set_texture_packs(const std::filesystem::path& load, const std::filesystem:
         g_worker.store(w, std::memory_order_release);
     }
     w->configure(load, dump);
+}
+
+void set_texture_pack_options(bool dump_mips, bool preload) {
+    g_dump_mips.store(dump_mips, std::memory_order_relaxed);
+    g_preload.store(preload, std::memory_order_relaxed);
 }
 
 void set_largest_texture(uint32_t pixels) { g_largest_texture.store(pixels, std::memory_order_relaxed); }
@@ -1270,10 +1479,10 @@ void packs_retry_deferred(PackWorker* w) {
     // The original remains cached while the worker is full. Reuse its recorded dimensions and pack ID.
     for (const auto& [key, entry] : g_cache) {
         if (!entry.waiting || g_packs.requested.contains(entry.pack)) continue;
-        const auto file = g_packs.files->find(entry.pack);
-        if (file == g_packs.files->end()) continue;
+        const PackFile* file = pack_file(entry.pack);
+        if (!file) continue;
         const auto& [address, format, width, height, levels, palette] = key;
-        if (!w->request(g_packs.generation, entry.pack, file->second.path, width, height, levels)) {
+        if (!w->request(g_packs.generation, entry.pack, *file, width, height, levels)) {
             g_packs.deferred_loads = true;
             return;
         }
@@ -1292,6 +1501,17 @@ void packs_reread(const PackFiles& now, const std::vector<PackId>& failed_dumps,
     for (const auto& [id, file] : *g_packs.files)
         if (!now.contains(id)) changed.insert(id), ++gone;
     rt::log("texture packs: the folder read again: %zu replacements new or edited, %zu gone", changed.size() - gone, gone);
+    // A file for any palette ($) new, edited or gone: every palette's texture of that picture with it
+    // (they were drawn from it, or now may be).
+    std::unordered_set<uint64_t> any_palette;
+    for (const PackId& id : changed)
+        if (id.any_palette) any_palette.insert(id.texture);
+    if (!any_palette.empty()) {
+        for (const PackId& id : g_packs.requested)
+            if (any_palette.contains(id.texture)) changed.insert(id);
+        for (const auto& [key, e] : g_cache)
+            if (e.pack.palette && any_palette.contains(e.pack.texture)) changed.insert(e.pack);
+    }
     for (const PackId& id : g_packs.requested)
         if (!g_packs.ready.contains(id)) changed.insert(id);
     for (const PackId& id : changed) {
@@ -1328,7 +1548,8 @@ void packs_end_frame(Frame& frame) {
         if (was && g_packs.files && c.files && c.load == g_packs.load &&
             c.dump_generation == g_packs.dump_generation && c.dump == g_packs.dump) {
             packs_reread(*c.files, c.failed_dumps, frame);
-            g_packs.generation = c.generation, g_packs.files = std::move(c.files);
+            g_packs.generation = c.generation, g_packs.files = std::move(c.files), g_packs.preloaded = std::move(c.preloaded);
+            g_packs.dump_mips = c.dump_mips;
             g_packs.active = !g_packs.files->empty() || !g_packs.dump.empty();
             if (!g_packs.active) {  // (nothing left to replace: textures are no longer hashed)
                 for (const auto& [key, e] : g_cache) frame.released.push_back(e.id);
@@ -1340,6 +1561,7 @@ void packs_end_frame(Frame& frame) {
         }
         g_packs.generation = c.generation, g_packs.dump_generation = c.dump_generation;
         g_packs.files = std::move(c.files), g_packs.load = std::move(c.load), g_packs.dump = std::move(c.dump);
+        g_packs.preloaded = std::move(c.preloaded), g_packs.dump_mips = c.dump_mips;
         g_packs.active = (g_packs.files && !g_packs.files->empty()) || !g_packs.dump.empty();
         g_packs.dumped.clear(), g_packs.requested.clear(), g_packs.ready.clear(), g_packs.order.clear(), g_packs.places.clear();
         g_packs.dropped.clear();
@@ -1386,15 +1608,7 @@ void packs_take_loaded(PackWorker* w, Frame& frame) {
                 ++it;
             }
     }
-    while (g_packs.ready_bytes > Packs::kReady && g_packs.order.size() > 1) {
-        const PackId oldest = g_packs.order.front();
-        g_packs.order.pop_front();
-        if (const auto it = g_packs.ready.find(oldest); it != g_packs.ready.end()) {
-            g_packs.ready_bytes -= it->second.rgba.size();
-            g_packs.ready.erase(it);
-        }
-        g_packs.requested.erase(oldest);  // (read again if a texture wants it again)
-    }
+    trim_ready();
 }
 }  // namespace
 
