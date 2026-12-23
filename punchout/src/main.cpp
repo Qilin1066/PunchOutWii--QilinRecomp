@@ -20,8 +20,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <optional>
 #include <cstring>
 #include <filesystem>
@@ -261,6 +263,81 @@ void match_retrace_to_display(qilin::host::Display& display) {
         rt::log("retraces at 59.94 Hz, the console's%s", display_hz > 0 ? " (the display's refresh isn't near a multiple of 60 Hz)" : "");
     else
         rt::log("retraces at %.3f Hz, matching the display's %.3f Hz refresh", double(num) / double(den), display_hz);
+}
+
+// PUNCHOUT_DUMP's files, written by a thread of their own. Each picture is 2.7 MB, written whole
+// and flushed to the disk (write_ppm), which took 100-250 ms on a busy disk; on the main thread
+// that held the drawing, the GPU thread waiting for it and the game for the GPU thread, so a fight
+// run with dumps had a 120-250 ms stall (and the sound skipping ahead) after many of its dumps,
+// and every measurement taken with dumps on was off. The main thread now only reads the picture
+// back; at most kMaxQueued wait (PUNCHOUT_DUMP_EVERY=1 keeps every frame: the main thread waits
+// for room then), and the program waits for them all before it ends.
+class DumpWriter {
+public:
+    void start(std::filesystem::path folder, std::ofstream* index) {
+        folder_ = std::move(folder), index_ = index;
+        started_ = true;
+        std::thread([this] { loop(); }).detach();  // (never joined: the program ends with _Exit)
+    }
+    void put(std::string name, std::vector<uint8_t> pixels, uint64_t sequence, double game_time, double phase) {
+        std::unique_lock l(lock_);
+        room_.wait(l, [&] { return queue_.size() < kMaxQueued; });
+        queue_.push_back({std::move(name), std::move(pixels), sequence, game_time, phase});
+        wake_.notify_one();
+    }
+    // Every picture asked for is on the disk (before the program ends).
+    void finish() {
+        if (!started_) return;
+        std::unique_lock l(lock_);
+        room_.wait(l, [&] { return queue_.empty() && !busy_; });
+    }
+
+private:
+    static constexpr size_t kMaxQueued = 8;
+    struct Picture {
+        std::string name;
+        std::vector<uint8_t> pixels;
+        uint64_t sequence;
+        double game_time, phase;
+    };
+    void loop() {
+        namespace rt = qilin::rt;
+        rt::set_thread_role("the frame dump's writer");
+        for (;;) {
+            Picture p;
+            {
+                std::unique_lock l(lock_);
+                wake_.wait(l, [&] { return !queue_.empty(); });
+                p = std::move(queue_.front());
+                queue_.pop_front();
+                busy_ = true;
+            }
+            room_.notify_all();
+            const auto path = folder_ / p.name;
+            if (!rt::write_ppm(path, p.pixels, 1280, 720, 1280, 720))
+                rt::fatal(nullptr, "cannot write capture frame %s", qilin::utf8_path(path).c_str());
+            *index_ << p.name << ',' << p.sequence << '\n';
+            index_->flush();
+            if (!*index_) rt::fatal(nullptr, "cannot write capture frame index %s (a full disk?)", qilin::utf8_path(folder_ / "frames.csv").c_str());
+            rt::log("dumped %s at %.1f s of game time (phase %.3f)", p.name.c_str(), p.game_time, p.phase);
+            {
+                std::lock_guard l(lock_);
+                busy_ = false;
+            }
+            room_.notify_all();
+        }
+    }
+    std::filesystem::path folder_;
+    std::ofstream* index_ = nullptr;
+    std::mutex lock_;
+    std::condition_variable wake_, room_;
+    std::deque<Picture> queue_;
+    bool busy_ = false, started_ = false;
+};
+// The one the main loop writes with, for the exits to finish.
+DumpWriter* g_dump_writer = nullptr;
+void finish_dumps() {
+    if (g_dump_writer) g_dump_writer->finish();
 }
 }  // namespace
 
@@ -822,6 +899,7 @@ int main(int argc, char** argv) {
                 SDL_free(ids);
             }
             saving->save_now();
+            finish_dumps();  // (the pictures asked for, on the disk)
         };
         punchout::gx::set_rendering(true);
         rt::log("drawing with %s, the EFB at %ux%s%s", display->device_name().c_str(), scale,
@@ -894,6 +972,8 @@ int main(int argc, char** argv) {
         dump_index.open(index, std::ios::app);
         if (!dump_index) rt::fatal(nullptr, "cannot open capture frame index %s", qilin::utf8_path(index).c_str());
         rt::log("writing frame dumps to %s", qilin::utf8_path(dump).c_str());
+        g_dump_writer = new DumpWriter;  // (never destroyed: its thread may be writing at exit)
+        g_dump_writer->start(dump, &dump_index);
     }
     const uint64_t every = std::max<uint64_t>(1, rt::env_integer<uint64_t>("PUNCHOUT_DUMP_EVERY").value_or(60));
     const std::vector<Press> presses = scripted_input(std::getenv("PUNCHOUT_INPUT"));
@@ -1169,6 +1249,7 @@ int main(int argc, char** argv) {
             keep_window();
             rt::log("window closed");
             punchout::finish_saves();  // (a save the game is writing finishes first: nand.cpp)
+            finish_dumps();
             if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
@@ -1269,6 +1350,7 @@ int main(int argc, char** argv) {
                 keep_window();
                 rt::log("quit from the settings menu");
                 punchout::finish_saves();
+                finish_dumps();
                 if (menu) menu->finish_pending_capture();
                 punchout::before_exit();
                 std::fflush(nullptr);
@@ -1427,6 +1509,7 @@ int main(int argc, char** argv) {
         if (replay_ended.load(std::memory_order_acquire)) {  // the frames drawn before the end, then out
             if ((waiting_frame = punchout::gx::next_frame(500))) continue;
             rt::log("PUNCHOUT_REPLAY_RETRACES: every frame shown");
+            finish_dumps();
             if (menu) menu->finish_pending_capture();
             punchout::before_exit();
             std::fflush(nullptr);
@@ -1529,14 +1612,9 @@ int main(int argc, char** argv) {
         if (presented && display && !punchout::replay() && punchout::latency::reread() && display->resample())
             map_input(scripted_player2 ? 1 : settings.second_player);
         if (presented && !dump.empty() && ++shown % every == 0) {
-            const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
-                const auto path = dump / name;
-                if (!rt::write_ppm(path, px, 1280, 720, 1280, 720))
-                    rt::fatal(nullptr, "cannot write capture frame %s", qilin::utf8_path(path).c_str());
-                dump_index << name << ',' << sequence << '\n';
-                dump_index.flush();
-                if (!dump_index) rt::fatal(nullptr, "cannot write capture frame index %s (a full disk?)", qilin::utf8_path(dump / "frames.csv").c_str());
-                rt::log("dumped %s at %.1f s of game time (phase %.3f)", name, punchout::frame_count() / 60.0, phase);
+            // (Read back here; written on the dump's own thread: DumpWriter.)
+            const auto write = [&](const char* name, std::vector<uint8_t> px, double phase) {
+                g_dump_writer->put(name, std::move(px), sequence, punchout::frame_count() / 60.0, phase);
             };
             char name[80];
             std::snprintf(name, sizeof name, "frame%05llu.ppm", static_cast<unsigned long long>(shown / every));
