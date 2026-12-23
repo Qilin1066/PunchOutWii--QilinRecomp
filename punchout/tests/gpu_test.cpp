@@ -379,6 +379,27 @@ int writers(rt::Cpu& c, const std::filesystem::path& folder) {
         check(nand("NANDRead", info, 0x8040A000u, 8192) == 8192, "  (the NAND read gave the whole save)");
     });
     nand("NANDClose", info);
+    // A safe save closed asynchronously: its disk work (the flushes, the history copy, the rename) is
+    // the save thread's, and an open of the same file straight after waits for it, so it reads the
+    // new save, never the old one.
+    {
+        const auto natives = punchout::nand_replacements();
+        const auto call = [&](const char* name, std::initializer_list<uint32_t> args) {
+            unsigned r = 3;
+            for (uint32_t a : args) c.r[r++] = a;
+            native(natives, name)(c);
+            return int32_t(c.r[3]);
+        };
+        const uint32_t block = 0x8040FA00u;
+        for (uint32_t i = 0; i < 64; ++i) rt::poke8(buffer + i, uint8_t(0x90 + i));
+        const bool opened = call("NANDPrivateSafeOpenAsync", {path, info, 3, buffer, 32, 0, block}) == 0;
+        const bool written = opened && call("NANDWrite", {info, buffer, 64}) == 64 && call("NANDSafeCloseAsync", {info, 0, block}) == 0;
+        for (uint32_t i = 0; i < 64; ++i) rt::poke8(buffer + i, 0);
+        const bool read = written && call("NANDOpen", {path, info, 1}) == 0 && call("NANDRead", {info, buffer, 64}) == 64 &&
+                          *rt::guest_ptr(buffer) == 0x90 && *rt::guest_ptr(buffer + 63) == 0x90 + 63 && call("NANDClose", {info}) == 0;
+        // (Their interrupts aren't delivered: there is no guest callback to run here.)
+        check(read, "a safe close on the save thread: an open straight after reads the new save");
+    }
     std::printf("watch: %llu writes to watched pages caught\n", static_cast<unsigned long long>(gx::texture_watch_faults()));
     return 0;
 }

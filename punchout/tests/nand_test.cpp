@@ -2,6 +2,8 @@
 #include "boot.hpp"
 #include "build.hpp"
 #include "os.hpp"
+#include "priority.hpp"
+#include "threads.hpp"
 #include "save_history.hpp"
 #include "mii_db.hpp"
 #include <cstdlib>
@@ -33,6 +35,16 @@ fs::path user_folder() { return folder; }
 namespace punchout {
 void post_interrupt(std::function<void(rt::Cpu&)> fn) { pending.push_back(std::move(fn)); }
 void guest_callback(rt::Cpu&, uint32_t, uint32_t result, uint32_t) { ++callbacks; last_callback_result = result; }
+// Without the OS and thread model (os.cpp, threads.cpp): closes are done on the caller's thread, as
+// in a deterministic replay, so each is on the disk when its call returns (the save thread's own
+// path is gpu_test's, with the whole runtime).
+bool replay() { return true; }
+void add_timer_source(std::function<void()>, std::function<uint64_t()>, bool) {}
+void wake_idle() {}
+void wait_on(rt::Cpu&, uint32_t) {}
+void wake_all(rt::Cpu&, uint32_t) {}
+bool guest_threads_running() { return false; }
+bool set_this_thread_priority(Priority) { return true; }
 }
 int main() {
     // A data folder named outside the system's code page (Japanese, accents),
