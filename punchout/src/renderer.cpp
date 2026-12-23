@@ -486,6 +486,8 @@ struct Renderer::Impl {
     VkDeviceSize small_at = 0, zeros_at = 0;  // this frame's compact vertices and zeros, in the vertex buffer
     double spec_ms = 0;      // time the worker spent compiling (under spec_lock)
     unsigned warm_workers = 2;  // the workers that take remembered pipelines (compile_specialized)
+    // From then on every worker takes them (compile_specialized); never with PUNCHOUT_PIPELINE_WARM_WORKERS.
+    std::chrono::steady_clock::time_point all_warm_at = std::chrono::steady_clock::time_point::max();
     uint64_t spec_count = 0;
     std::map<unsigned, VkPipeline> clear_pipelines;  // colour mask | depth write << 4 | samples << 8
     std::map<uint32_t, VkPipeline> copy_pipelines;   // by samples (more than one: drawing into efb_ms)
@@ -1163,17 +1165,26 @@ struct Renderer::Impl {
     // a new install, a new driver), each pipeline took 12 ms instead of 5 (the driver's compiles
     // contending) and the first seconds' frames hitched: the worst 112-149 ms, the 1% low 11-13 fps,
     // against 41-45 ms and 24-30 fps with two (two offscreen boots each, the same build).
-    // PUNCHOUT_PIPELINE_WARM_WORKERS=n changes the two.
+    // PUNCHOUT_PIPELINE_WARM_WORKERS=n changes the two. Ten seconds after the start the others join
+    // in: with the driver's own cache empty too (a new driver; measured with it moved to an empty
+    // folder) each pipeline took 630-860 ms, two workers had 62 of the 600 after 20 s (three
+    // minutes for all), eight 218, and the first seconds hitched alike either way (worst 98-99 ms).
     void compile_specialized(unsigned index) {
         set_this_thread_priority(Priority::background);  // the ubershaders cover it meanwhile
-        const bool warms = index < warm_workers;
+        bool warms = index < warm_workers;
         for (;;) {
             Job job;
             {
                 std::unique_lock lock(spec_lock);
                 bool found = false;
                 while (!found) {
-                    spec_wake.wait(lock, [&] { return spec_quit || (warms && !spec_queue.empty()) || !spec_urgent.empty(); });
+                    const auto ready = [&] { return spec_quit || (warms && !spec_queue.empty()) || !spec_urgent.empty(); };
+                    if (warms || all_warm_at == std::chrono::steady_clock::time_point::max()) {
+                        spec_wake.wait(lock, ready);
+                    } else if (!spec_wake.wait_until(lock, all_warm_at, ready)) {  // (its ten seconds are up)
+                        warms = true;
+                        continue;
+                    }
                     if (spec_quit) return;
                     if (!spec_urgent.empty()) {
                         job = {false, spec_urgent.front()};
@@ -1324,7 +1335,11 @@ struct Renderer::Impl {
             // PUNCHOUT_PIPELINE_WORKERS=n: that many instead (1-16), to compare.
             if (const auto w = rt::env_integer<int>("PUNCHOUT_PIPELINE_WORKERS")) n = static_cast<unsigned>(std::clamp(*w, 1, 16));
             warm_workers = std::min(n, 2u);
-            if (const auto w = rt::env_integer<int>("PUNCHOUT_PIPELINE_WARM_WORKERS")) warm_workers = static_cast<unsigned>(std::clamp(*w, 1, int(n)));
+            all_warm_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            if (const auto w = rt::env_integer<int>("PUNCHOUT_PIPELINE_WARM_WORKERS")) {
+                warm_workers = static_cast<unsigned>(std::clamp(*w, 1, int(n)));
+                all_warm_at = std::chrono::steady_clock::time_point::max();
+            }
             for (unsigned i = 0; i < n; ++i) spec_workers.emplace_back([this, i] { compile_specialized(i); });
         }
         if (specialize != Specialize::kOff) saver = std::thread([this] { save_loop(); });
