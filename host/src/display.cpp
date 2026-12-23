@@ -206,6 +206,7 @@ struct Display::Impl {
     SDL_MouseButtonFlags menu_mouse_buttons = 0;
     uint32_t menu_pad_buttons = 0;
     std::array<bool, SDL_SCANCODE_COUNT> game_keys{};
+    SDL_MouseButtonFlags polled_clicks = 0;  // left-button presses the last poll saw (kept for a resample)
 
     Options options;
     Picture picture;
@@ -284,6 +285,8 @@ struct Display::Impl {
     // scan, a second apart, but said once, not every second.
     std::vector<SDL_JoystickID> unopenable;
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
+    bool stick_as_cross = true;  // the left stick presses Up/Down/Left/Right too
+    bool cursor_hidden = false;
     std::array<std::string, 2> selected;
     std::vector<std::string> joined;   // in the order each first had a button pressed
     ControllerPaths last_paths;
@@ -996,8 +999,17 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, options.title);
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, options.width);
         SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, options.height);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(on));
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(on));
+        // Where it was last left, if a display still shows that corner and the window's middle, and
+        // the monitor setting doesn't name another display; else centred on the display.
+        bool placed = false;
+        if (options.x != Options::kCentered && options.y != Options::kCentered) {
+            const SDL_Point corner{options.x, options.y};
+            const SDL_Point middle{options.x + int(options.width / 2), options.y + int(options.height / 2)};
+            const SDL_DisplayID at = SDL_GetDisplayForPoint(&corner);
+            placed = at != 0 && at == SDL_GetDisplayForPoint(&middle) && (options.monitor.empty() || at == on);
+        }
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, placed ? options.x : int(SDL_WINDOWPOS_CENTERED_DISPLAY(on)));
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, placed ? options.y : int(SDL_WINDOWPOS_CENTERED_DISPLAY(on)));
 #if defined(QILIN_IOS)
         // The whole screen, always (the status bar hidden with it), its
         // surface from a Metal layer (make_metal_surface).
@@ -1009,10 +1021,16 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, options.fullscreen);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, options.maximized && !options.fullscreen);
 #endif
         d.window = SDL_CreateWindowWithProperties(props);
         SDL_DestroyProperties(props);
         if (!d.window) die("can't open a window: %s", SDL_GetError());
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+        // No smaller than half the console's picture: a window dragged down to a few pixels left the
+        // settings menu unusable in it and the picture nothing to see.
+        SDL_SetWindowMinimumSize(d.window, 320, 240);
+#endif
 #if defined(QILIN_IOS)
         static const char* const ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_METAL_SURFACE_EXTENSION_NAME};
         d.gpu = Gpu::create(ext, true, make_metal_surface, d.window, &d.surface);
@@ -1293,10 +1311,6 @@ bool Display::poll() {
             d.moved = true;
         }
     }
-    int key_count = 0;
-    const bool* held_keys = SDL_GetKeyboardState(&key_count);
-    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
-        d.game_keys[i] = d.tapped_keys[i] || (held_keys && i < key_count && held_keys[i] && !d.consumed_keys[i]);
     // (A leave as a click on another window took the focus would otherwise be lost: the pointer
     // stayed where it was until the mouse moved again.)
     if (d.pointer_reproject && focused()) {
@@ -1313,6 +1327,21 @@ bool Display::poll() {
         clear_focus_input();
         return true;
     }
+    d.polled_clicks = mouse_pressed;
+    sample_held(false);
+    return true;
+}
+
+// The held state (keys, every pad's buttons, sticks and triggers, the mouse's button) as the
+// devices have it now. After a poll, and again from resample(): SDL's state is current once its
+// events are pumped, though they wait in the queue for the next poll.
+void Display::sample_held(bool resampling) {
+    Impl& d = *impl_;
+    int key_count = 0;
+    const bool* held_keys = SDL_GetKeyboardState(&key_count);
+    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+        d.game_keys[i] = d.tapped_keys[i] || (held_keys && i < key_count && held_keys[i] && !d.consumed_keys[i]);
+    const SDL_MouseButtonFlags mouse_pressed = d.polled_clicks;
     uint32_t b = 0;
     d.stick_x = d.stick_y = 0;
     for (Impl::Pad& pad : d.pads) {
@@ -1323,6 +1352,10 @@ bool Display::poll() {
             if (SDL_GetGamepadButton(p, m.sdl)) physical_buttons |= Impl::bit_for(pad, m.sdl, m.bit);
         pad.consumed_buttons &= physical_buttons;
         d.menu_pad_buttons |= pad.menu_tapped | pad.consumed_buttons;
+        // (Resampling, Start, Back and Guide count only once a poll has seen them: the poll gives
+        // the menu's shortcut, Back and Start together, its chance to take them first.)
+        constexpr uint32_t kShortcutButtons = kPadStart | kPadBack | kPadGuide;
+        if (resampling) physical_buttons &= pad.buttons | ~kShortcutButtons;
         held |= physical_buttons & ~pad.consumed_buttons;
         uint32_t analog = 0;
         const auto axis_button = [&](int value, unsigned threshold, uint32_t bit) {
@@ -1331,7 +1364,7 @@ bool Display::poll() {
         axis_button(sampled_trigger(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, pad.trigger_tap_l), d.trigger_threshold, kPadLT);
         axis_button(sampled_trigger(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, pad.trigger_tap_r), d.trigger_threshold, kPadRT);
         const int x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
-        analog |= stick_directions(x, y, d.stick_threshold, pad.analog_held, StickBits{kPadLeft, kPadRight, kPadUp, kPadDown});
+        if (d.stick_as_cross) analog |= stick_directions(x, y, d.stick_threshold, pad.analog_held, StickBits{kPadLeft, kPadRight, kPadUp, kPadDown});
         pad.analog_held = analog;
         held |= analog;
         pointer_stick(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY), d.pointer_deadzone,
@@ -1358,6 +1391,31 @@ bool Display::poll() {
     else
         d.menu_mouse_buttons = 0;
     d.buttons = b;
+}
+
+bool Display::resample() {
+    Impl& d = *impl_;
+    if (!d.window || !focused()) return false;
+    SDL_PumpEvents();  // (the events stay queued for the next poll; the devices' state is brought up to date)
+    // Something the next poll must see first (the window closing, focus going): nothing read now.
+    if (SDL_HasEvents(SDL_EVENT_WINDOW_FIRST, SDL_EVENT_WINDOW_LAST) || SDL_HasEvent(SDL_EVENT_QUIT) ||
+        SDL_HasEvents(SDL_EVENT_GAMEPAD_ADDED, SDL_EVENT_GAMEPAD_REMAPPED) || !focused())
+        return false;
+    sample_held(true);
+    return true;
+}
+
+bool Display::window_geometry(int& x, int& y, uint32_t& width, uint32_t& height, bool& maximized) const {
+    SDL_Window* w = impl_->window;
+    if (!w) return false;
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(w);
+    if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED)) return false;
+    maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+    int px = 0, py = 0, pw = 0, ph = 0;
+    if (!SDL_GetWindowPosition(w, &px, &py) || !SDL_GetWindowSize(w, &pw, &ph) || pw <= 0 || ph <= 0) return false;
+    // Maximized: its place and size aren't the ones to come back to when it's restored, so only
+    // the flag changes (the kept size is the restored window's, from before).
+    if (!maximized) x = px, y = py, width = uint32_t(pw), height = uint32_t(ph);
     return true;
 }
 
@@ -1433,6 +1491,12 @@ void Display::set_input_thresholds(unsigned stick, unsigned trigger, unsigned po
     impl_->stick_threshold = std::clamp(stick, 5u, 95u);
     impl_->trigger_threshold = std::clamp(trigger, 5u, 95u);
     impl_->pointer_deadzone = std::min(pointer, 95u);
+}
+void Display::set_stick_as_cross(bool on) { impl_->stick_as_cross = on; }
+void Display::set_cursor_hidden(bool hidden) {
+    Impl& d = *impl_;
+    if (!d.window || hidden == d.cursor_hidden) return;
+    if (hidden ? SDL_HideCursor() : SDL_ShowCursor()) d.cursor_hidden = hidden;
 }
 void Display::set_rumble_strength(unsigned percent) {
     percent = std::min(percent, 100u);

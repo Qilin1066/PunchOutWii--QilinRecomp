@@ -30,6 +30,11 @@ public:
     struct Options {
         const char* title = "Punch-Out!!";
         uint32_t width = 1280, height = 720;  // the window's, or the headless target's, size
+        // The window's place on the desktop (its top left corner), as last left; kCentered: centred
+        // on its display. A place no display shows any more (a monitor unplugged) is centred too.
+        static constexpr int kCentered = -32768;
+        int x = kCentered, y = kCentered;
+        bool maximized = false;
         bool headless = false;
         bool fullscreen = false;              // borderless, at the desktop's mode
         std::string monitor;                  // the display's name; empty or missing: the main one
@@ -43,6 +48,12 @@ public:
 
     // Handle the window's events. False once the player has closed it.
     bool poll();
+    // The held keys, buttons, sticks and mouse button read again from the devices, without
+    // handling events (they wait for the next poll): straight after a present, which with vsync
+    // waits up to a refresh, so a press made meanwhile reaches the game a pass sooner. Start, Back
+    // and Guide newly pressed wait for the poll (the menu's shortcut). False, nothing read, when
+    // the window isn't focused or an event the poll must handle first is waiting.
+    bool resample();
     // Every controller SDL lists is opened (the first listed can be a virtual
     // pad or a wheel's base, with the player's real one after it).
     // The buttons held on all of them together and the mouse's left button
@@ -69,6 +80,10 @@ public:
     bool in_background() const;
     void set_input_thresholds(unsigned stick, unsigned trigger, unsigned pointer);
     void set_rumble_strength(unsigned percent);
+    // Whether the left stick presses the cross pad's directions (pad:Up ...) as well as the D-pad.
+    void set_stick_as_cross(bool on);
+    // The system's mouse cursor hidden over the window (or shown again).
+    void set_cursor_hidden(bool hidden);
     uint32_t pad_buttons(int place) const;
     // That controller's right stick (as right_stick, which is whichever controller's is pushed furthest).
     void pad_right_stick(int place, float& x, float& y) const;
@@ -129,6 +144,9 @@ public:
     void set_picture(const Picture& p);
     const Picture& picture() const;
     bool fullscreen() const;
+    // The window as it is now, for the next start: false (nothing set) without a window, in full
+    // screen or minimized (then its size isn't the one to keep).
+    bool window_geometry(int& x, int& y, uint32_t& width, uint32_t& height, bool& maximized) const;
     void set_fullscreen(bool on);
     // True once after the window entered or left full screen, however it did
     // (F11, Alt+Enter, the menu, the window manager): for saving the setting.
@@ -150,6 +168,7 @@ public:
     void set_overlay(std::function<void(VkCommandBuffer)> overlay);
 
 private:
+    void sample_held(bool resampling);  // (poll's last part, and resample's)
     void fullscreen_on(bool on, uint32_t display);  // (set_fullscreen and move_to: the mode chosen on that display)
     struct Impl;
     std::unique_ptr<Impl> impl_;
