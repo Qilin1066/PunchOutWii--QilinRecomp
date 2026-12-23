@@ -5,5 +5,33 @@
     "retraces": 7200,
     "input": "Y@11,Y@15,Y@19,Y@27,Y@31,Y@40,Y@68,Y@78,Y@88,Y@92,Y@96,Y@100,Y@104,Y@108",
     "pointer": "0,-0.55;-0.38,0.28@24;0,-0.2@29;0.9,-0.9@33;0.28,0.05@38;-0.12,0.35@64;0.62,-0.68@74"
+  },
+  "last_stand": {
+    "_comment": "Mac's Last Stand from a generated career save (progress 26, three chances): the profile shows its belts and Last Played date, the hub its mystery opponent, and the bout's card its chances; Title Bout starts the fight (Von Kaiser's Title Defence form in the run that checked it).",
+    "game": "punchout",
+    "retraces": 7800,
+    "career": [
+      "1:26:LastStand"
+    ],
+    "input": "Y@11,Y@15,Y@19,Y@27,Y@31,Y@40,Y@62,Y@84,Y@88,Y@94,Y@100",
+    "pointer": "0,0;0,0.28@24;0,-0.18@36;0.3,0.24@50;0,0.2@70;0.6,-0.66@86"
+  },
+  "board_tutorial": {
+    "_comment": "The Balance Board's set-up and its tutorial with the cross pad standing in: step off, the zero, step on, ready, then Dodge Left, Dodge Right and Duck three times each.",
+    "game": "punchout",
+    "retraces": 10200,
+    "settings": "[controls]\nbalance_board = true\n",
+    "input": "Y@11,Y@15,Y@19,Y@27,Y@31,Y@40,Y@52,Y@60,Y@68,Y@79,Right@86,Y@96,Y@102,Y@107,Y@112,Y@115,Left@118.0,Right@119.5,Down@121.0,Down@121.2,Down@121.4,Down@121.6,Y@122.6,Left@123.5,Right@125.0,Down@126.5,Down@126.7,Down@126.9,Down@127.1,Y@128.1,Left@129.0,Right@130.5,Down@132.0,Down@132.2,Down@132.4,Down@132.6,Y@133.6,Left@134.5,Right@136.0,Down@137.5,Down@137.7,Down@137.9,Down@138.1,Y@139.1,Left@140.0,Right@141.5,Down@143.0,Down@143.2,Down@143.4,Down@143.6,Y@144.6,Left@145.5,Right@147.0,Down@148.5,Down@148.7,Down@148.9,Down@149.1,Y@150.1,Left@151.0,Right@152.5,Down@154.0,Down@154.2,Down@154.4,Down@154.6,Y@155.6,Left@156.5,Right@158.0,Down@159.5,Down@159.7,Down@159.9,Down@160.1,Y@161.1",
+    "pointer": "0,0;-0.39,0.28@24;0,-0.18@29;0.3,-0.39@35;0,0.29@46;0,-0.36@56;-0.3,0.38@64;0,-0.49@73;0,-0.8@81;0,-0.49@90;0,-0.12@99;0.2,-0.53@104;0.6,0.9@109"
+  },
+  "career_glass_joe": {
+    "_comment": "Career's first bout from a generated save (progress 0): the gym, Glass Joe's card and intro, and round one, played blind: dodge left, three face punches, dodge right, a face punch and the star punch, every 2.6 s. Replayed here (2026-12-23) it ends as round one does, Glass Joe down once and a star punch thrown; the same script in a run at the host's pace won by TKO in round one and the save moved on to Von Kaiser.",
+    "game": "punchout",
+    "retraces": 12000,
+    "career": [
+      "1:0:Rookie"
+    ],
+    "input": "Y@11,Y@15,Y@19,Y@27,Y@31,Y@40,Y@62,Y@68,Y@72,Y@76,Y@82,Y@86,Left@96.0,Up@96.5,B@96.5,Up@96.8,A@96.8,Up@97.1,B@97.1,Right@97.6,Up@98.0,A@98.0,Y@98.3,Left@98.6,Up@99.1,B@99.1,Up@99.4,A@99.4,Up@99.7,B@99.7,Right@100.2,Up@100.6,A@100.6,Y@100.9,Left@101.2,Up@101.7,B@101.7,Up@102.0,A@102.0,Up@102.3,B@102.3,Right@102.8,Up@103.2,A@103.2,Y@103.5,Left@103.8,Up@104.3,B@104.3,Up@104.6,A@104.6,Up@104.9,B@104.9,Right@105.4,Up@105.8,A@105.8,Y@106.1,Left@106.4,Up@106.9,B@106.9,Up@107.2,A@107.2,Up@107.5,B@107.5,Right@108.0,Up@108.4,A@108.4,Y@108.7,Left@109.0,Up@109.5,B@109.5,Up@109.8,A@109.8,Up@110.1,B@110.1,Right@110.6,Up@111.0,A@111.0,Y@111.3,Left@111.6,Up@112.1,B@112.1,Up@112.4,A@112.4,Up@112.7,B@112.7,Right@113.2,Up@113.6,A@113.6,Y@113.9,Left@114.2,Up@114.7,B@114.7,Up@115.0,A@115.0,Up@115.3,B@115.3,Right@115.8,Up@116.2,A@116.2,Y@116.5,Left@116.8,Up@117.3,B@117.3,Up@117.6,A@117.6,Up@117.9,B@117.9,Right@118.4,Up@118.8,A@118.8,Y@119.1,Left@119.4,Up@119.9,B@119.9,Up@120.2,A@120.2,Up@120.5,B@120.5,Right@121.0,Up@121.4,A@121.4,Y@121.7,Left@122.0,Up@122.5,B@122.5,Up@122.8,A@122.8,Up@123.1,B@123.1,Right@123.6,Up@124.0,A@124.0,Y@124.3,Left@124.6,Up@125.1,B@125.1,Up@125.4,A@125.4,Up@125.7,B@125.7,Right@126.2,Up@126.6,A@126.6,Y@126.9,Left@127.2,Up@127.7,B@127.7,Up@128.0,A@128.0,Up@128.3,B@128.3,Right@128.8,Up@129.2,A@129.2,Y@129.5,Left@129.8,Up@130.3,B@130.3,Up@130.6,A@130.6,Up@130.9,B@130.9,Right@131.4,Up@131.8,A@131.8,Y@132.1,Left@132.4,Up@132.9,B@132.9,Up@133.2,A@133.2,Up@133.5,B@133.5,Right@134.0,Up@134.4,A@134.4,Y@134.7,Left@135.0,Up@135.5,B@135.5,Up@135.8,A@135.8,Up@136.1,B@136.1,Right@136.6,Up@137.0,A@137.0,Y@137.3,Left@137.6,Up@138.1,B@138.1,Up@138.4,A@138.4,Up@138.7,B@138.7,Right@139.2,Up@139.6,A@139.6,Y@139.9,Left@140.2,Up@140.7,B@140.7,Up@141.0,A@141.0,Up@141.3,B@141.3,Right@141.8,Up@142.2,A@142.2,Y@142.5,Left@142.8,Up@143.3,B@143.3,Up@143.6,A@143.6,Up@143.9,B@143.9,Right@144.4,Up@144.8,A@144.8,Y@145.1,Left@145.4,Up@145.9,B@145.9,Up@146.2,A@146.2,Up@146.5,B@146.5,Right@147.0,Up@147.4,A@147.4,Y@147.7,Left@148.0,Up@148.5,B@148.5,Up@148.8,A@148.8,Up@149.1,B@149.1,Right@149.6,Up@150.0,A@150.0,Y@150.3,Left@150.6,Up@151.1,B@151.1,Up@151.4,A@151.4,Up@151.7,B@151.7,Right@152.2,Up@152.6,A@152.6,Y@152.9,Left@153.2,Up@153.7,B@153.7,Up@154.0,A@154.0,Up@154.3,B@154.3,Right@154.8,Up@155.2,A@155.2,Y@155.5,Left@155.8,Up@156.3,B@156.3,Up@156.6,A@156.6,Up@156.9,B@156.9,Right@157.4,Up@157.8,A@157.8,Y@158.1,Left@158.4,Up@158.9,B@158.9,Up@159.2,A@159.2,Up@159.5,B@159.5,Right@160.0,Up@160.4,A@160.4,Y@160.7,Left@161.0,Up@161.5,B@161.5,Up@161.8,A@161.8,Up@162.1,B@162.1,Right@162.6,Up@163.0,A@163.0,Y@163.3,Left@163.6,Up@164.1,B@164.1,Up@164.4,A@164.4,Up@164.7,B@164.7,Right@165.2,Up@165.6,A@165.6,Y@165.9,Left@166.2,Up@166.7,B@166.7,Up@167.0,A@167.0,Up@167.3,B@167.3,Right@167.8,Up@168.2,A@168.2,Y@168.5,Left@168.8,Up@169.3,B@169.3,Up@169.6,A@169.6,Up@169.9,B@169.9,Right@170.4,Up@170.8,A@170.8,Y@171.1,Left@171.4,Up@171.9,B@171.9,Up@172.2,A@172.2,Up@172.5,B@172.5,Right@173.0,Up@173.4,A@173.4,Y@173.7,Left@174.0,Up@174.5,B@174.5,Up@174.8,A@174.8,Up@175.1,B@175.1,Right@175.6,Up@176.0,A@176.0,Y@176.3,Left@176.6,Up@177.1,B@177.1,Up@177.4,A@177.4,Up@177.7,B@177.7,Right@178.2,Up@178.6,A@178.6,Y@178.9,Left@179.2,Up@179.7,B@179.7,Up@180.0,A@180.0,Up@180.3,B@180.3,Right@180.8,Up@181.2,A@181.2,Y@181.5,Left@181.8,Up@182.3,B@182.3,Up@182.6,A@182.6,Up@182.9,B@182.9,Right@183.4,Up@183.8,A@183.8,Y@184.1,Left@184.4,Up@184.9,B@184.9,Up@185.2,A@185.2,Up@185.5,B@185.5,Right@186.0,Up@186.4,A@186.4,Y@186.7,Left@187.0,Up@187.5,B@187.5,Up@187.8,A@187.8,Up@188.1,B@188.1,Right@188.6,Up@189.0,A@189.0,Y@189.3,Left@189.6,Up@190.1,B@190.1,Up@190.4,A@190.4,Up@190.7,B@190.7,Right@191.2,Up@191.6,A@191.6,Y@191.9",
+    "pointer": "0,0;0,0.28@24;0,-0.18@36;0.3,0.24@50;0,0.2@64;0.6,-0.66@80"
   }
 }

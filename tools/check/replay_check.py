@@ -11,7 +11,11 @@ scripted input sampled by retrace), from a fresh copy of --save (a user folder
 whose save has the players the scenes expect; it is only read), --offscreen,
 with PUNCHOUT_PICTURE_HASHES: every frame's picture and every retrace's sound,
 hashed. A scene with "after" starts instead from the save the scene it names
-left (run earlier in the same `run`). Each scene ends at its retrace count. The hashes go to
+left (run earlier in the same `run`). A scene with "career" has its save_games replaced by one
+written by save_fixture.py (a list of "slot:progress:name[:chances]" profiles, last played on its
+"played" date, 2026-01-01 by default, so the pictures stay the same from run to run): Title Defence
+and Mac's Last Stand without a player's save. "settings" is written as the copy's punchout.ini (the
+Balance Board's scenes turn it on there). Each scene ends at its retrace count. The hashes go to
 <out>/<scene>.txt, sorted; with --times 2 the scene runs twice and the two
 must match (the mode's own check). It prints each run's time and CPU time.
 
@@ -34,6 +38,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+SAVE_GAMES = Path("nand") / "title" / "00010000" / "52375050" / "data" / "save_games"
 
 
 def load_scenes(only: str | None) -> dict:
@@ -78,6 +83,33 @@ def cpu_seconds(proc: subprocess.Popen) -> float:
     return -1.0  # (POSIX: run() reads it from os.wait4 instead)
 
 
+def load_fixture():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("save_fixture", HERE / "save_fixture.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def prepare_save(name: str, scene: dict, save: Path) -> None:
+    """The scene's own career save and settings, over the copy of --save in `save`."""
+    if "career" in scene:
+        fixture = load_fixture()
+        profiles = []
+        for text in scene["career"]:
+            slot, progress, profile, *rest = text.split(":", 3)
+            profiles.append((int(slot), int(progress), profile, int(rest[0]) if rest else 3))
+            if not (0 <= profiles[-1][0] < 6 and 0 <= profiles[-1][1] <= 26 and 0 <= profiles[-1][3] <= 3):
+                sys.exit(f"{name}: career profile {text}: slot 0-5, progress 0-26, chances 0-3")
+        played = fixture.datetime.datetime.fromisoformat(scene.get("played", "2026-01-01"))
+        target = save / SAVE_GAMES
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(fixture.build(profiles, played))
+    if "settings" in scene:
+        (save / "punchout.ini").write_text(scene["settings"], encoding="utf-8")
+
+
 def run_scene(args, name: str, scene: dict, out: Path, keep_save: bool) -> tuple[Path, float, float]:
     with tempfile.TemporaryDirectory(prefix="replay-") as tmp:
         save = Path(tmp) / "save"
@@ -87,6 +119,8 @@ def run_scene(args, name: str, scene: dict, out: Path, keep_save: bool) -> tuple
             if not source.is_dir():
                 sys.exit(f"{name}: starts after {scene['after']}, whose save isn't in {out} (run that scene first, in the same run)")
         shutil.copytree(source, save, ignore=shutil.ignore_patterns("*.log", "*.lock"))
+        if "after" not in scene:
+            prepare_save(name, scene, save)
         raw = Path(tmp) / "hashes.raw"
         env = dict(os.environ)
         env.update({
