@@ -36,7 +36,11 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
         a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.sound_device != b.sound_device || a.sound_latency_ms != b.sound_latency_ms || a.hud_placement != b.hud_placement || a.hud_inset_x != b.hud_inset_x || a.hud_inset_y != b.hud_inset_y || a.frame_rate != b.frame_rate ||
-        a.texture_dump != b.texture_dump || a.texture_load != b.texture_load)
+        a.texture_dump != b.texture_dump || a.texture_load != b.texture_load || a.texture_dump_mips != b.texture_dump_mips ||
+        a.texture_preload != b.texture_preload || a.window_width != b.window_width || a.window_height != b.window_height ||
+        a.window_x != b.window_x || a.window_y != b.window_y || a.window_maximized != b.window_maximized ||
+        a.pause_unfocused != b.pause_unfocused || a.hide_cursor != b.hide_cursor || a.pause_on_disconnect != b.pause_on_disconnect ||
+        a.stick_as_cross != b.stick_as_cross || a.pointer_speed != b.pointer_speed)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
         if (a.controls[c].size() != b.controls[c].size()) return false;
@@ -289,6 +293,9 @@ int main() {
         s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
         s.low_latency = false, s.match_refresh = false, s.variable_refresh = true, s.performance_overlay = true;
         s.texture_dump = true, s.texture_load = false, s.lod_bias = -3, s.true_color = false;
+        s.texture_dump_mips = true, s.texture_preload = true, s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40;
+        s.window_maximized = true, s.pause_unfocused = true, s.hide_cursor = punchout::HideCursor::never;
+        s.pause_on_disconnect = false, s.stick_as_cross = false, s.pointer_speed = 150;
         for (unsigned c = 0; c < punchout::kControlCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
@@ -571,6 +578,67 @@ int main() {
         check(same(unwritable, d) && !problems.empty(), "a folder that can't be written: the defaults, without stopping, and said");
         check(!punchout::save_settings(dir / "not-a-folder", kept), "and saving there says it failed");
         std::filesystem::remove_all(dir);
+    }
+    {  // The window, pausing, the cursor, the stick and the pointer's speed, the packs' options.
+        punchout::Settings s;
+        std::string e;
+        const bool ok = punchout::parse_settings(
+            "[display]\nwindow_width = 1600\nwindow_height = 900\nwindow_x = -1200\nwindow_y = 40\nwindow_maximized = true\n"
+            "pause_unfocused = true\nhide_cursor = always\ntexture_dump_mips = true\ntexture_preload = true\n"
+            "[controls]\npause_on_disconnect = false\nstick_as_cross = false\npointer_speed = 250\n",
+            s, e);
+        check(ok && s.window_width == 1600 && s.window_height == 900 && s.window_x == -1200 && s.window_y == 40 && s.window_maximized &&
+                  s.pause_unfocused && s.hide_cursor == punchout::HideCursor::always && s.texture_dump_mips && s.texture_preload &&
+                  !s.pause_on_disconnect && !s.stick_as_cross && s.pointer_speed == 250,
+              ("the new keys are read: " + e).c_str());
+        punchout::Settings back;
+        check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "and written back the same");
+        const punchout::Settings fresh = punchout::default_settings();
+        check(fresh.window_width == 0 && fresh.window_x == punchout::kWindowCentered && !fresh.pause_unfocused &&
+                  fresh.hide_cursor == punchout::HideCursor::idle && fresh.pause_on_disconnect && fresh.stick_as_cross && fresh.pointer_speed == 100,
+              "their defaults: the old window, no pausing when away, the cursor hidden when idle, the stick as the cross");
+        check(punchout::parse_settings("[display]\nwindow_x = center\nwindow_width = 0\n", back, e) &&
+                  back.window_x == punchout::kWindowCentered && back.window_width == 0,
+              "center and 0 read as the defaults");
+        check(error_of("[display]\nwindow_x = 40000\n").find("window_x is center or a whole number") != std::string::npos &&
+                  error_of("[display]\nwindow_width = 100\n").find("window_width is a whole number from 320") != std::string::npos &&
+                  error_of("[display]\nhide_cursor = sometimes\n").find("hide_cursor is idle, always or never") != std::string::npos &&
+                  error_of("[controls]\npointer_speed = 500\n").find("pointer_speed is a whole number from 25 to 400") != std::string::npos,
+              "their mistakes are said");
+    }
+    {  // The presets and the pad's layouts.
+        punchout::Settings s = punchout::default_settings();
+        check(punchout::apply_preset(s, "desktop") && s.scale == 0 && s.anisotropy == 16 && s.msaa == 4, "the desktop preset");
+        check(punchout::apply_preset(s, "low-end") && s.scale == 1 && s.anisotropy == 1 && s.msaa == 1 && s.true_color, "the low-end preset");
+        check(!punchout::apply_preset(s, "ultra"), "no other preset");
+        const auto pads = [&](punchout::Control c) {
+            std::vector<uint32_t> out;
+            for (const punchout::Binding& b : s.controls[c])
+                if (b.kind == punchout::Binding::kPad) out.push_back(b.pad);
+            return out;
+        };
+        const auto keys = [&](punchout::Control c) {
+            size_t n = 0;
+            for (const punchout::Binding& b : s.controls[c]) n += b.kind != punchout::Binding::kPad;
+            return n;
+        };
+        s.controls[punchout::kCtlHome].push_back({punchout::Binding::kPad, qilin::host::kPadLB, {}});  // (LB on HOME: the layout takes it)
+        check(punchout::apply_pad_layout(s, punchout::PadLayout::shoulders) &&
+                  pads(punchout::kCtlOne) == std::vector<uint32_t>{qilin::host::kPadLB, qilin::host::kPadLT} &&
+                  pads(punchout::kCtlTwo) == std::vector<uint32_t>{qilin::host::kPadRB, qilin::host::kPadRT} &&
+                  pads(punchout::kCtlA).size() == 4 && pads(punchout::kCtlHome) == std::vector<uint32_t>{qilin::host::kPadGuide},
+              "the shoulders layout: punches on the shoulders and triggers, LB taken from HOME");
+        check(keys(punchout::kCtlOne) == 1 && keys(punchout::kCtlA) == 3, "the keys and the mouse stay");
+        check(punchout::apply_pad_layout(s, punchout::PadLayout::sides) && pads(punchout::kCtlOne) == std::vector<uint32_t>{qilin::host::kPadX} &&
+                  pads(punchout::kCtlTwo) == std::vector<uint32_t>{qilin::host::kPadB},
+              "the sides layout: X left, B right");
+        check(punchout::apply_pad_layout(s, punchout::PadLayout::standard) && pads(punchout::kCtlOne) == std::vector<uint32_t>{qilin::host::kPadB} &&
+                  pads(punchout::kCtlTwo) == std::vector<uint32_t>{qilin::host::kPadA} &&
+                  pads(punchout::kCtlA) == std::vector<uint32_t>{qilin::host::kPadX, qilin::host::kPadY},
+              "the standard layout: the defaults' punches");
+        std::string e;
+        punchout::Settings back;
+        check(punchout::parse_settings(punchout::settings_text(s), back, e) && same(back, s), "a layout's settings read back");
     }
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;

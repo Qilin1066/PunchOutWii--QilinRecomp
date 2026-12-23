@@ -73,6 +73,13 @@ inline unsigned fsr3_least_scale(Fsr3 f) {
 }
 inline bool fsr3_allowed(Fsr3 f, unsigned scale) { return f != Fsr3::off && scale >= fsr3_least_scale(f); }
 
+// The system's mouse cursor over the window while the game plays (the game draws its own pointer):
+// hidden after two seconds without moving (idle), always hidden, or never.
+enum class HideCursor : uint8_t { idle, always, never };
+
+// Settings::window_x and window_y for a window centred on its display.
+inline constexpr int kWindowCentered = -32768;
+
 struct Settings {
     // [display]
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
@@ -110,11 +117,23 @@ struct Settings {
     bool variable_refresh = false;    // a G-Sync/FreeSync/VRR display: no mode switch, no locking to the refresh
     bool texture_dump = false;        // texture packs: every texture the game draws saved to textures/dump in the data folder
     bool texture_load = true;         // ... the replacements in textures/load drawn in their place
+    bool texture_dump_mips = false;   // ... every mip level dumped (<name>_mip<n>.png), not only the first
+    bool texture_preload = false;     // ... every replacement read at the start, so none comes late
+    // The window as last left (not in full screen): size (0: 1280x720), place (kWindowCentered:
+    // centred on its display) and whether it's maximized.
+    unsigned window_width = 0, window_height = 0;
+    int window_x = kWindowCentered, window_y = kWindowCentered;
+    bool window_maximized = false;
+    bool pause_unfocused = false;     // the game paused while another window has the focus
+    HideCursor hide_cursor = HideCursor::idle;  // the system's cursor over the window while the game plays
     // [controls]
     std::string controller1, controller2;  // device identity; empty: automatic assignment
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
     unsigned volume = 100;
     bool mute_unfocused = false;
+    bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
+    bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
+    unsigned pointer_speed = 100;     // the right stick's pointer: percent of a screen's width a second at full push, 25-400
     std::string sound_device;  // a playback device by name (Billy Hatcher's); empty: the system's default. From the next start.
     unsigned sound_latency_ms = qilin::host::AudioOut::kDefaultLatencyMs;  // queued ahead of the device, 10-200 (raised to what it can be kept fed with). From the next start.
     bool rumble = true;  // the Wii Remote's rumble on the controller
@@ -135,6 +154,16 @@ struct Settings {
 };
 
 Settings default_settings();
+// The pad's punches set together (the menu's Controls page), the keys and the mouse left as they are:
+// standard (B left punch, A right, X or Y the Star Punch: the defaults), shoulders (LB or LT left,
+// RB or RT right, any face button the Star Punch) or sides (the left face button, X, left; the right
+// one, B, right; A or Y the Star Punch). A pad button the layout uses leaves any other control.
+enum class PadLayout : uint8_t { standard, shoulders, sides };
+bool apply_pad_layout(Settings& s, PadLayout layout);
+// The enhancements' presets (the menu's buttons, and the file's old preset key): original (the
+// console's picture, 1x), low-end (the same with 24-bit colour) or desktop (auto resolution, 16x
+// anisotropic filtering, 4x MSAA). Only those settings change. False for another name.
+bool apply_preset(Settings& s, const std::string& name);
 void set_original_display(Settings& s, bool original);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);

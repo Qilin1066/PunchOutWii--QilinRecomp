@@ -181,6 +181,37 @@ Settings default_settings() {
     return s;
 }
 
+bool apply_pad_layout(Settings& s, PadLayout layout) {
+    std::vector<uint32_t> one, two, star;
+    switch (layout) {
+        case PadLayout::standard: one = {host::kPadB}, two = {host::kPadA}, star = {host::kPadX, host::kPadY}; break;
+        case PadLayout::shoulders:
+            one = {host::kPadLB, host::kPadLT}, two = {host::kPadRB, host::kPadRT}, star = {host::kPadA, host::kPadB, host::kPadX, host::kPadY};
+            break;
+        case PadLayout::sides: one = {host::kPadX}, two = {host::kPadB}, star = {host::kPadA, host::kPadY}; break;
+        default: return false;
+    }
+    // The pad buttons the layout gives out leave whatever control had them (one input, one control),
+    // and the three controls' own pad buttons go; their keys and the mouse stay as they were.
+    std::vector<uint32_t> all = one;
+    all.insert(all.end(), two.begin(), two.end());
+    all.insert(all.end(), star.begin(), star.end());
+    for (unsigned c = 0; c < kControlCount; ++c)
+        std::erase_if(s.controls[c], [&](const Binding& b) {
+            if (b.kind != Binding::kPad) return false;
+            if (c == kCtlOne || c == kCtlTwo || c == kCtlA) return true;
+            return std::find(all.begin(), all.end(), b.pad) != all.end();
+        });
+    const auto give = [&](Control c, const std::vector<uint32_t>& pads) {
+        std::vector<Binding> list;
+        for (uint32_t p : pads) list.push_back(pad(p));
+        list.insert(list.end(), s.controls[c].begin(), s.controls[c].end());
+        s.controls[c] = std::move(list);
+    };
+    give(kCtlOne, one), give(kCtlTwo, two), give(kCtlA, star);
+    return true;
+}
+
 void set_original_display(Settings& s, bool original) {
     if (original == bool(s.enhanced_display)) return;
     if (original) {
@@ -226,7 +257,7 @@ void set_original_display(Settings& s, bool original) {
     s.hud_placement = enhanced->hud_placement;
 }
 
-// Expand preset keys from older settings files.
+// Expand preset keys from older settings files (and the menu's preset buttons: apply_preset).
 static bool read_legacy_preset(Settings& s, const std::string& name) {
     if (name == "original" || name == "low-end") {  // the console's picture: 1x, its filtering (a Pi 4 does exactly this)
         // No SMAA (a full-screen pass of three, each reading the picture again) and no FSR (two more).
@@ -240,6 +271,8 @@ static bool read_legacy_preset(Settings& s, const std::string& name) {
     }
     return true;
 }
+
+bool apply_preset(Settings& s, const std::string& name) { return read_legacy_preset(s, name); }
 
 host::Picture picture_of(const Settings& s) {
     host::Picture p;
@@ -515,10 +548,43 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 if (!boolean(s.texture_dump)) return false;
             } else if (name == "texture_load") {
                 if (!boolean(s.texture_load)) return false;
+            } else if (name == "texture_dump_mips") {
+                if (!boolean(s.texture_dump_mips)) return false;
+            } else if (name == "texture_preload") {
+                if (!boolean(s.texture_preload)) return false;
+            } else if (name == "window_width" || name == "window_height") {
+                unsigned& to = name == "window_width" ? s.window_width : s.window_height;
+                unsigned x = 0;
+                if (v != "0" && !number(x, 320, 9999)) return false;
+                to = x;
+            } else if (name == "window_x" || name == "window_y") {
+                int& to = name == "window_x" ? s.window_x : s.window_y;
+                if (v == "center") {
+                    to = kWindowCentered;
+                } else {
+                    // A whole number, maybe negative (a display left of or above the main one).
+                    const bool negative = !v.empty() && v.front() == '-';
+                    const std::string digits = negative ? v.substr(1) : v;
+                    bool good = !digits.empty() && digits.size() <= 5;
+                    int x = 0;
+                    for (char ch : digits) good = good && std::isdigit(static_cast<unsigned char>(ch)), x = x * 10 + (ch - '0');
+                    if (!good || x > 32767) return fail(name + " is center or a whole number from -32767 to 32767");
+                    to = negative ? -x : x;
+                }
+            } else if (name == "window_maximized") {
+                if (!boolean(s.window_maximized)) return false;
+            } else if (name == "pause_unfocused") {
+                if (!boolean(s.pause_unfocused)) return false;
+            } else if (name == "hide_cursor") {
+                if (v == "idle") s.hide_cursor = HideCursor::idle;
+                else if (v == "always") s.hide_cursor = HideCursor::always;
+                else if (v == "never") s.hide_cursor = HideCursor::never;
+                else return fail("hide_cursor is idle, always or never");
             } else {
                 return fail("[display] has no '" + name +
                             "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency frame_rate gpu "
-                            "performance_overlay match_refresh variable_refresh texture_dump texture_load)");
+                            "performance_overlay match_refresh variable_refresh texture_dump texture_load texture_dump_mips texture_preload window_width "
+                            "window_height window_x window_y window_maximized pause_unfocused hide_cursor)");
             }
             return true;
         }
@@ -548,6 +614,9 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (name == "rumble_strength") { if (!number(s.rumble_strength, 0, 100)) return false; return true; }
         if (name == "volume") { if (!number(s.volume, 0, 100)) return false; return true; }
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
+        if (name == "pause_on_disconnect") { if (!boolean(s.pause_on_disconnect)) return false; return true; }
+        if (name == "stick_as_cross") { if (!boolean(s.stick_as_cross)) return false; return true; }
+        if (name == "pointer_speed") { if (!number(s.pointer_speed, 25, 400)) return false; return true; }
         if (name == "sound_device") { s.sound_device = value; return true; }
         if (name == "sound_latency") {
             if (!number(s.sound_latency_ms, qilin::host::AudioOut::kLeastLatencyMs, qilin::host::AudioOut::kMostLatencyMs)) return false;
@@ -573,7 +642,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (c == kControlCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home) or a [controls] setting "
                         "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume "
-                        "mute_unfocused sound_device sound_latency rumble speaker second_player)");
+                        "mute_unfocused pause_on_disconnect stick_as_cross pointer_speed sound_device sound_latency rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -726,6 +795,24 @@ std::string settings_text(const Settings& s) {
         "# textures/load costs nothing.\n"
         "texture_dump = " + b(s.texture_dump) + "\n"
         "texture_load = " + b(s.texture_load) + "\n"
+        "# texture_dump_mips: with texture_dump, each mip level the game has after the first as well\n"
+        "# (<name>_mip1.png ...); a pack's own levels so named are drawn in place of made ones.\n"
+        "texture_dump_mips = " + b(s.texture_dump_mips) + "\n"
+        "# texture_preload: read every replacement at the start (and at a Reload), so none comes a frame or\n"
+        "# two after its texture; for a large pack this takes memory and start-up time.\n"
+        "texture_preload = " + b(s.texture_preload) + "\n"
+        "# The window, as last left (not in full screen): its size in pixels (0: 1280x720), where it is\n"
+        "# (center, or the top left corner's place on the desktop) and whether it's maximized.\n"
+        "window_width = " + std::to_string(s.window_width) + "\n"
+        "window_height = " + std::to_string(s.window_height) + "\n"
+        "window_x = " + (s.window_x == kWindowCentered ? std::string("center") : std::to_string(s.window_x)) + "\n"
+        "window_y = " + (s.window_y == kWindowCentered ? std::string("center") : std::to_string(s.window_y)) + "\n"
+        "window_maximized = " + b(s.window_maximized) + "\n"
+        "# Pause the game while another window has the focus (it goes on when this one has it again).\n"
+        "pause_unfocused = " + b(s.pause_unfocused) + "\n"
+        "# The system's mouse cursor over the window while the game plays (the game draws its own pointer):\n"
+        "# idle (hidden after two seconds without moving), always (hidden) or never (shown).\n"
+        "hide_cursor = " + (s.hide_cursor == HideCursor::always ? "always" : s.hide_cursor == HideCursor::never ? "never" : "idle") + "\n"
         "\n"
         "[controls]\n"
         "# Preferred device identities selected in the menu; empty: automatic.\n"
@@ -741,6 +828,12 @@ std::string settings_text(const Settings& s) {
         "# Playback volume and optional muting while another window has focus.\n"
         "volume = " + std::to_string(s.volume) + "\n"
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
+        "# Open the settings menu (pausing the game) when a controller that was playing is disconnected.\n"
+        "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
+        "# The left stick as the cross pad (pad:Up ... past stick_threshold); false: only the D-pad.\n"
+        "stick_as_cross = " + b(s.stick_as_cross) + "\n"
+        "# How fast the right stick moves the pointer at a full push: percent of a screen's width a second, 25-400.\n"
+        "pointer_speed = " + std::to_string(s.pointer_speed) + "\n"
         "# The sound device by its name, from the next start; empty: the system's default (and one that\n"
         "# isn't connected, or won't open, plays on the default).\n"
         "sound_device = " + q(s.sound_device) + "\n"

@@ -759,9 +759,11 @@ int main(int argc, char** argv) {
     // Texture packs (texture.hpp): textures/load and textures/dump in the data folder, as the settings
     // say; told again only when they change or `again` (the menu's Reload): telling reads the load folder again.
     auto apply_texture_packs = [&, told = -1](bool again = false) mutable {
-        const int now = (settings.texture_load ? 1 : 0) | (settings.texture_dump ? 2 : 0);
+        const int now = (settings.texture_load ? 1 : 0) | (settings.texture_dump ? 2 : 0) | (settings.texture_dump_mips ? 4 : 0) |
+                        (settings.texture_preload ? 8 : 0);
         if (!renderer || (now == told && !again)) return;
         told = now;
+        punchout::gx::set_texture_pack_options(settings.texture_dump_mips, settings.texture_preload);
         punchout::gx::set_texture_packs(settings.texture_load ? data / "textures" / "load" : std::filesystem::path{},
                                         settings.texture_dump ? data / "textures" / "dump" : std::filesystem::path{});
     };
@@ -774,6 +776,10 @@ int main(int argc, char** argv) {
         if (!offscreen) o.controller_history = data / "controller-paths";
         o.fullscreen = settings.fullscreen;
         o.monitor = settings.monitor;
+        if (settings.window_width && settings.window_height) o.width = settings.window_width, o.height = settings.window_height;
+        o.x = settings.window_x == punchout::kWindowCentered ? o.kCentered : settings.window_x;
+        o.y = settings.window_y == punchout::kWindowCentered ? o.kCentered : settings.window_y;
+        o.maximized = settings.window_maximized;
         o.picture = punchout::picture_of(settings);
         display = std::make_unique<qilin::host::Display>(o);
         if (!display->mode_note().empty()) rt::log("%s", display->mode_note().c_str());
@@ -977,6 +983,9 @@ int main(int argc, char** argv) {
     punchout::run_on_host_thread([](void*) { punchout::start_game(); }, nullptr);
     auto last = t0;
     bool wait_control_release = false;
+    auto mouse_moved_at = std::chrono::steady_clock::now();  // (hide_cursor idle: the cursor goes two seconds after)
+    [[maybe_unused]] bool focus_paused = false;  // pause_unfocused: the game parked while the window hasn't the focus
+    int joined_pads = 0;        // the controllers that have played (Display::joined_pads), as of the last pass
     uint64_t sequence = 0, shown = 0;
     // The wait for a frame to draw ends at VI's next retrace too, which is then shown at once: a
     // retrace while the main thread waited showed its picture only when a frame came or the
@@ -1022,6 +1031,100 @@ int main(int argc, char** argv) {
 #if defined(QILIN_IOS) || defined(QILIN_ANDROID)
     bool parked_for_background = false;  // the app in the background: the game parked, its sound paused
 #endif
+    // The player's input, from the display's last poll (or its resample just after a present) to the
+    // guest's controls, pointers and rumble.
+    const auto map_input = [&](unsigned player_mode) {
+        // Whose controller is whose (settings.hpp, second_player): with one player every
+        // controller is theirs; with two, controllers go by the order each first had a
+        // button pressed, and the keyboard and mouse are always player one's.
+        const unsigned two = player_mode;
+        // (One player with a chosen controller that is unplugged: every controller plays, as with
+        // none chosen, rather than none at all until that one comes back.)
+        const bool chosen_here = !settings.controller1.empty() && display && display->pad_connected(0);
+        const int place1 = two == 0 ? (chosen_here ? 0 : -1) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;  // -1 all, -2 none
+        const uint32_t all = display ? display->buttons() : 0;
+        uint32_t held = (place1 == -1 ? all : place1 >= 0 && display ? display->pad_buttons(place1) : 0) | (all & qilin::host::kPadClick);
+        uint32_t held2 = place2 >= 0 && display ? display->pad_buttons(place2) : 0;
+#if defined(QILIN_ANDROID)
+        // A touch on the picture is the mouse (SDL's): the pointer, and its click (A's binding)
+        // unless the overlay's Tap says point only.
+        if (!punchout::android_touch::tap_clicks()) held &= ~qilin::host::kPadClick;
+#endif
+        const double now = punchout::frame_count() / 60.0;  // game time: see the top
+        for (const Press& p : presses)
+            if (now >= p.at && now < p.at + 0.2) held |= p.button;
+        for (const Press& p : presses2)
+            if (now >= p.at && now < p.at + 0.2) held2 |= p.button;
+        uint32_t controls = 0, controls2 = 0;
+        int key_count = 0;  // (the keyboard looked at once, not once a key: each asks SDL for the focus)
+        const bool* keys = display ? display->keys_down(key_count) : nullptr;
+        for (unsigned c = 0; c < punchout::kControlCount; ++c)
+            for (const Input& in : bindings[c]) {
+                const bool on = in.kind == punchout::Binding::kPad     ? (held & in.pad) != 0
+                                : in.kind == punchout::Binding::kMouse ? (held & qilin::host::kPadClick) != 0
+                                                                       : keys && in.key >= 0 && in.key < key_count && keys[in.key];
+                if (on) controls |= 1u << c;
+                if (in.kind == punchout::Binding::kPad && (held2 & in.pad)) controls2 |= 1u << c;  // the same pad buttons
+            }
+#if defined(QILIN_ANDROID)
+        controls |= punchout::android_touch::held();  // the touch controls (android_touch.hpp): player one's, as the keyboard's keys
+#endif
+        float sx = 0, sy = 0, sx2 = 0, sy2 = 0;
+        if (display) {
+            if (place1 == -1) display->right_stick(sx, sy);
+            else display->pad_right_stick(place1, sx, sy);
+            display->pad_right_stick(place2, sx2, sy2);
+        }
+        // (--offscreen has a display but no window, so nothing to lose focus: its scripted presses count.)
+        const bool input_focused = !display || !display->sdl_window() || display->focused();
+        if (!input_focused) wait_control_release = true;
+        const bool block_controls = wait_control_release;
+        // Released when no button is held: a right stick resting past 10% (a worn stick, with the
+        // pointer dead zone at 0%) kept every input of both players blocked after the menu closed
+        // or the window came back, with nothing to say why. (The pointer isn't a press.)
+        if (block_controls) {
+            if (input_focused && !(controls | controls2))
+                wait_control_release = false;
+            sx = sy = sx2 = sy2 = 0;
+            controls = controls2 = 0;
+        }
+        punchout::g_controls.store(controls, std::memory_order_relaxed);
+        punchout::g_controls2.store(controls2, std::memory_order_relaxed);
+        punchout::g_player2.store(scripted_player2 || (place2 >= 0 && display && display->pad_connected(place2)), std::memory_order_relaxed);
+        // The pointer: the mouse where it moves, the right stick at a screen's width a second.
+        const auto tick = std::chrono::steady_clock::now();
+        const float dt = std::clamp(std::chrono::duration<float>(tick - last).count(), 0.0f, 0.05f);
+        last = tick;
+        float mx, my;
+        // (Read while blocked too, and applied: the pointer isn't a press, and the move was
+        // forgotten at the next poll, so the pointer stayed put until the mouse moved again.)
+        if (display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my, mouse_moved_at = tick;
+        for (const Point& p : points)
+            if (now >= p.at && now < p.at + 0.2) cursor_x = p.x, cursor_y = p.y;
+        // (With two players each controller's stick moves its own player's pointer; the mouse is player one's.)
+        const float pointer_speed = 2.0f * float(settings.pointer_speed) / 100.0f;  // (2: a screen's width a second)
+        cursor_x = std::clamp(cursor_x + sx * dt * pointer_speed, -1.2f, 1.2f);
+        cursor_y = std::clamp(cursor_y + sy * dt * pointer_speed, -1.2f, 1.2f);
+        punchout::g_pointer_x.store(int32_t(cursor_x * 1000), std::memory_order_relaxed);
+        punchout::g_pointer_y.store(int32_t(cursor_y * 1000), std::memory_order_relaxed);
+        for (const Point& p : points2)
+            if (now >= p.at && now < p.at + 0.2) cursor2_x = p.x, cursor2_y = p.y;
+        cursor2_x = std::clamp(cursor2_x + sx2 * dt * pointer_speed, -1.0f, 1.0f);  // (kept on the screen: it has no mouse to bring it back)
+        cursor2_y = std::clamp(cursor2_y + sy2 * dt * pointer_speed, -1.0f, 1.0f);
+        punchout::g_pointer2_x.store(int32_t(cursor2_x * 1000), std::memory_order_relaxed);
+        punchout::g_pointer2_y.store(int32_t(cursor2_y * 1000), std::memory_order_relaxed);
+        punchout::g_pointer_on.store((!display || !display->sdl_window() || display->focused()) && std::fabs(cursor_x) <= 1.1f && std::fabs(cursor_y) <= 1.1f, std::memory_order_relaxed);
+        if (display) {
+            const bool r1 = !block_controls && settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
+            const bool r2 = !block_controls && settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
+            if (place1 == -1) {
+                display->rumble(r1);
+            } else {
+                display->rumble_pad(place1, r1);  // (a place nobody has: nothing)
+                display->rumble_pad(place2, r2);
+            }
+        }
+    };
     for (;;) {
         g_main_passes.fetch_add(1, std::memory_order_relaxed);
         const unsigned player_mode = scripted_player2 ? 1 : settings.second_player;
@@ -1030,9 +1133,35 @@ int main(int argc, char** argv) {
             else display->set_player_controllers(settings.controller1, player_mode == 1 ? settings.controller2 : "");
             display->set_input_thresholds(settings.stick_threshold, settings.trigger_threshold, settings.pointer_deadzone);
             display->set_rumble_strength(settings.rumble_strength);
+            display->set_stick_as_cross(settings.stick_as_cross);
         }
         if (audio) audio->set_volume(settings.volume, settings.mute_unfocused && display && display->sdl_window() && !display->focused());
+        // The window as it's left (its size, place and whether maximized), for the next start: looked at
+        // once a second, written with the settings (the menu's, or at the end below).
+        const auto follow_window = [&] {
+            int x = settings.window_x, y = settings.window_y;
+            uint32_t w = settings.window_width, h = settings.window_height;
+            bool maximized = settings.window_maximized;
+            if (!display || !display->window_geometry(x, y, w, h, maximized)) return false;
+            if (x == settings.window_x && y == settings.window_y && w == settings.window_width && h == settings.window_height &&
+                maximized == settings.window_maximized)
+                return false;
+            settings.window_x = x, settings.window_y = y, settings.window_maximized = maximized;
+            settings.window_width = std::clamp(w, 320u, 9999u), settings.window_height = std::clamp(h, 320u, 9999u);
+            return true;
+        };
+        const auto keep_window = [&] {
+            if (follow_window() && !punchout::save_settings(data, settings)) rt::log("settings: the window's size and place not kept for the next start");
+        };
+        {
+            static auto next_look = std::chrono::steady_clock::time_point{};
+            if (const auto t = std::chrono::steady_clock::now(); display && t >= next_look) {
+                next_look = t + std::chrono::seconds(1);
+                follow_window();
+            }
+        }
         if (display && !display->poll()) {
+            keep_window();
             rt::log("window closed");
             if (menu) menu->finish_pending_capture();
             punchout::before_exit();
@@ -1065,6 +1194,45 @@ int main(int argc, char** argv) {
             if (audio) audio->set_paused(false);
         }
 #endif
+        // A wireless controller's battery running low: said once (in the hint's place), a minute or so
+        // before the controller goes, where the controller tells its charge.
+        if (display && menu && display->sdl_window()) {
+            static auto next_battery = std::chrono::steady_clock::time_point{};
+            static std::vector<SDL_JoystickID> warned;
+            if (const auto now = std::chrono::steady_clock::now(); now >= next_battery) {
+                next_battery = now + std::chrono::seconds(30);
+                int count = 0;
+                if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+                    for (int i = 0; i < count; ++i) {
+                        int percent = -1;
+                        SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
+                        const bool low = pad && SDL_GetGamepadPowerInfo(pad, &percent) == SDL_POWERSTATE_ON_BATTERY && percent >= 0 && percent <= 10;
+                        const bool said = std::find(warned.begin(), warned.end(), ids[i]) != warned.end();
+                        if (low && !said) {
+                            warned.push_back(ids[i]);
+                            const char* name = SDL_GetGamepadName(pad);
+                            menu->notify(std::string(name ? name : "A controller") + ": its battery is low (" + std::to_string(percent) + "%).", 10000);
+                            rt::log("controllers: \"%s\" battery at %d%%", name ? name : "a controller", percent);
+                        } else if (!low && said && percent > 20) {
+                            std::erase(warned, ids[i]);  // (charged again: said again next time)
+                        }
+                    }
+                    SDL_free(ids);
+                }
+            }
+        }
+        // A controller that was playing unplugged (its battery, a cable): the settings menu opens over
+        // the paused game, as a console stops for a Wii Remote that goes, rather than the fight going
+        // on without the player ([controls] pause_on_disconnect).
+        if (display && menu) {
+            const int joined = display->joined_pads();
+            if (joined < joined_pads && settings.pause_on_disconnect && !menu->is_active() && !punchout::replay()) {
+                rt::log("a controller that was playing was disconnected: the settings menu opens (pause_on_disconnect)");
+                menu->request_toggle();
+                menu->notify("A controller was disconnected: the game is paused. Connect it again, then close this menu (Esc).");
+            }
+            joined_pads = joined;
+        }
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
@@ -1085,6 +1253,7 @@ int main(int argc, char** argv) {
             punchout::android_touch::update_ui(menu->is_active(), menu->is_active());
 #endif
             if (menu->quit_requested()) {
+                keep_window();
                 rt::log("quit from the settings menu");
                 if (menu) menu->finish_pending_capture();
                 punchout::before_exit();
@@ -1094,6 +1263,8 @@ int main(int argc, char** argv) {
             if (menu->take_controls_changed()) look_up_controls();
             if (menu->take_reload_textures()) apply_texture_packs(true);  // (read now; drawn from once the menu closes)
             if (menu->is_open()) {  // the game is parked: the last picture, with the menu over it
+                display->set_cursor_hidden(false);
+                mouse_moved_at = std::chrono::steady_clock::now();
                 wait_control_release = true;
                 punchout::g_controls.store(0, std::memory_order_relaxed);
                 punchout::g_controls2.store(0, std::memory_order_relaxed);
@@ -1103,6 +1274,38 @@ int main(int argc, char** argv) {
                 last = std::chrono::steady_clock::now();
                 continue;
             }
+        }
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+        // [display] pause_unfocused: another window has the focus, the game parks (its time stopped,
+        // its sound paused) as for the menu, the last picture kept on screen; back when it has the
+        // focus again (the controls held then are let go first).
+        if (display && display->sdl_window()) {
+            const bool away = settings.pause_unfocused && !display->focused() && !punchout::replay();
+            if (away != focus_paused) {
+                focus_paused = away;
+                punchout::request_focus_pause(away);
+                if (audio) audio->set_paused(away);
+                rt::log(away ? "the window lost the focus: the game is paused (pause_unfocused)" : "the window has the focus: the game goes on");
+            }
+            if (focus_paused || (menu && menu->player_paused())) {  // (and the Pause key's pause, menu.hpp)
+                wait_control_release = true;
+                punchout::g_controls.store(0, std::memory_order_relaxed);
+                punchout::g_controls2.store(0, std::memory_order_relaxed);
+                display->rumble(false);
+                if (!menu || !menu->is_open()) {
+                    display->present_again();
+                    SDL_Delay(16);
+                    continue;
+                }
+            }
+        }
+#endif
+        // The system's cursor while the game plays (hide_cursor): the game draws its own pointer, and the
+        // cursor over it sat in the middle of a fight. Shown again while the menu is open.
+        if (display && display->sdl_window()) {
+            const bool idle = std::chrono::steady_clock::now() - mouse_moved_at > std::chrono::seconds(2);
+            display->set_cursor_hidden(settings.hide_cursor == punchout::HideCursor::always ||
+                                       (settings.hide_cursor == punchout::HideCursor::idle && idle));
         }
         if (renderer) renderer->set_anisotropy(settings.anisotropy);  // the menu's, once it's closed (unchanged: nothing to do)
         if (renderer) renderer->set_lod_bias(float(settings.lod_bias) / 4.0f);
@@ -1117,97 +1320,7 @@ int main(int argc, char** argv) {
             punchout::enhance::set_hud_insets(settings);
         }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
-        if (!punchout::replay()) {  // (without a display, --headless: the scripted presses and pointer alone)
-            // Whose controller is whose (settings.hpp, second_player): with one player every
-            // controller is theirs; with two, controllers go by the order each first had a
-            // button pressed, and the keyboard and mouse are always player one's.
-            const unsigned two = player_mode;
-            // (One player with a chosen controller that is unplugged: every controller plays, as with
-            // none chosen, rather than none at all until that one comes back.)
-            const bool chosen_here = !settings.controller1.empty() && display && display->pad_connected(0);
-            const int place1 = two == 0 ? (chosen_here ? 0 : -1) : two == 1 ? 0 : -2, place2 = two == 1 ? 1 : two == 2 ? 0 : -2;  // -1 all, -2 none
-            const uint32_t all = display ? display->buttons() : 0;
-            uint32_t held = (place1 == -1 ? all : place1 >= 0 && display ? display->pad_buttons(place1) : 0) | (all & qilin::host::kPadClick);
-            uint32_t held2 = place2 >= 0 && display ? display->pad_buttons(place2) : 0;
-#if defined(QILIN_ANDROID)
-            // A touch on the picture is the mouse (SDL's): the pointer, and its click (A's binding)
-            // unless the overlay's Tap says point only.
-            if (!punchout::android_touch::tap_clicks()) held &= ~qilin::host::kPadClick;
-#endif
-            const double now = punchout::frame_count() / 60.0;  // game time: see the top
-            for (const Press& p : presses)
-                if (now >= p.at && now < p.at + 0.2) held |= p.button;
-            for (const Press& p : presses2)
-                if (now >= p.at && now < p.at + 0.2) held2 |= p.button;
-            uint32_t controls = 0, controls2 = 0;
-            int key_count = 0;  // (the keyboard looked at once, not once a key: each asks SDL for the focus)
-            const bool* keys = display ? display->keys_down(key_count) : nullptr;
-            for (unsigned c = 0; c < punchout::kControlCount; ++c)
-                for (const Input& in : bindings[c]) {
-                    const bool on = in.kind == punchout::Binding::kPad     ? (held & in.pad) != 0
-                                    : in.kind == punchout::Binding::kMouse ? (held & qilin::host::kPadClick) != 0
-                                                                           : keys && in.key >= 0 && in.key < key_count && keys[in.key];
-                    if (on) controls |= 1u << c;
-                    if (in.kind == punchout::Binding::kPad && (held2 & in.pad)) controls2 |= 1u << c;  // the same pad buttons
-                }
-#if defined(QILIN_ANDROID)
-            controls |= punchout::android_touch::held();  // the touch controls (android_touch.hpp): player one's, as the keyboard's keys
-#endif
-            float sx = 0, sy = 0, sx2 = 0, sy2 = 0;
-            if (display) {
-                if (place1 == -1) display->right_stick(sx, sy);
-                else display->pad_right_stick(place1, sx, sy);
-                display->pad_right_stick(place2, sx2, sy2);
-            }
-            // (--offscreen has a display but no window, so nothing to lose focus: its scripted presses count.)
-            const bool input_focused = !display || !display->sdl_window() || display->focused();
-            if (!input_focused) wait_control_release = true;
-            const bool block_controls = wait_control_release;
-            // Released when no button is held: a right stick resting past 10% (a worn stick, with the
-            // pointer dead zone at 0%) kept every input of both players blocked after the menu closed
-            // or the window came back, with nothing to say why. (The pointer isn't a press.)
-            if (block_controls) {
-                if (input_focused && !(controls | controls2))
-                    wait_control_release = false;
-                sx = sy = sx2 = sy2 = 0;
-                controls = controls2 = 0;
-            }
-            punchout::g_controls.store(controls, std::memory_order_relaxed);
-            punchout::g_controls2.store(controls2, std::memory_order_relaxed);
-            punchout::g_player2.store(scripted_player2 || (place2 >= 0 && display && display->pad_connected(place2)), std::memory_order_relaxed);
-            // The pointer: the mouse where it moves, the right stick at a screen's width a second.
-            const auto tick = std::chrono::steady_clock::now();
-            const float dt = std::clamp(std::chrono::duration<float>(tick - last).count(), 0.0f, 0.05f);
-            last = tick;
-            float mx, my;
-            // (Read while blocked too, and applied: the pointer isn't a press, and the move was
-            // forgotten at the next poll, so the pointer stayed put until the mouse moved again.)
-            if (display && display->mouse_moved(mx, my)) cursor_x = mx, cursor_y = my;
-            for (const Point& p : points)
-                if (now >= p.at && now < p.at + 0.2) cursor_x = p.x, cursor_y = p.y;
-            // (With two players each controller's stick moves its own player's pointer; the mouse is player one's.)
-            cursor_x = std::clamp(cursor_x + sx * dt * 2.0f, -1.2f, 1.2f);
-            cursor_y = std::clamp(cursor_y + sy * dt * 2.0f, -1.2f, 1.2f);
-            punchout::g_pointer_x.store(int32_t(cursor_x * 1000), std::memory_order_relaxed);
-            punchout::g_pointer_y.store(int32_t(cursor_y * 1000), std::memory_order_relaxed);
-            for (const Point& p : points2)
-                if (now >= p.at && now < p.at + 0.2) cursor2_x = p.x, cursor2_y = p.y;
-            cursor2_x = std::clamp(cursor2_x + sx2 * dt * 2.0f, -1.0f, 1.0f);  // (kept on the screen: it has no mouse to bring it back)
-            cursor2_y = std::clamp(cursor2_y + sy2 * dt * 2.0f, -1.0f, 1.0f);
-            punchout::g_pointer2_x.store(int32_t(cursor2_x * 1000), std::memory_order_relaxed);
-            punchout::g_pointer2_y.store(int32_t(cursor2_y * 1000), std::memory_order_relaxed);
-            punchout::g_pointer_on.store((!display || !display->sdl_window() || display->focused()) && std::fabs(cursor_x) <= 1.1f && std::fabs(cursor_y) <= 1.1f, std::memory_order_relaxed);
-            if (display) {
-                const bool r1 = !block_controls && settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
-                const bool r2 = !block_controls && settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
-                if (place1 == -1) {
-                    display->rumble(r1);
-                } else {
-                    display->rumble_pad(place1, r1);  // (a place nobody has: nothing)
-                    display->rumble_pad(place2, r2);
-                }
-            }
-        }
+        if (!punchout::replay()) map_input(player_mode);  // (without a display, --headless: the scripted presses and pointer alone)
         if (!renderer) {  // headless: nothing shows the frames, so they're only waited for, not converted
             if (audio) report_timing(nullptr, nullptr, audio.get());  // (PUNCHOUT_AUDIO: the sound queue's numbers)
             uint32_t xfb, w, h;
@@ -1380,6 +1493,9 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // The input again straight after the present: with vsync it waits up to a refresh for the
+        // display, and a press made meanwhile reached the game only at the next pass's poll.
+        if (presented && display && !punchout::replay() && display->resample()) map_input(scripted_player2 ? 1 : settings.second_player);
         if (presented && !dump.empty() && ++shown % every == 0) {
             const auto write = [&](const char* name, const std::vector<uint8_t>& px, double phase) {
                 const auto path = dump / name;

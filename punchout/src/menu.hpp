@@ -56,6 +56,8 @@ public:
     // the game has parked, builds the menu's (or the hint's) drawing.
     void tick();
     bool quit_requested() const { return quit_; }
+    // The Pause key's pause (no menu): the main loop keeps the last picture up meanwhile.
+    bool player_paused() const { return player_paused_; }
     // Whether the controls changed since the last call (the main loop's
     // table of them is rebuilt).
     bool take_controls_changed();
@@ -99,6 +101,9 @@ private:
     void bind(const Binding& b);
     bool take_capture_frame();
     void finish_capture(bool exiting = false);
+    void screenshot();                       // F12
+    std::string export_save();               // the Game page's copy of the save (what to say)
+    bool key_bound(const char* name) const;  // a key the player has as a control (then not the program's)
 
     qilin::host::Display& display_;
     Settings& s_;
@@ -135,6 +140,8 @@ private:
     // second later (the game stuck), the picture as it is, once.
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
+    bool player_paused_ = false;  // the Pause key
+    std::string export_note_;     // said under the save's copy
 };
 
 }  // namespace punchout

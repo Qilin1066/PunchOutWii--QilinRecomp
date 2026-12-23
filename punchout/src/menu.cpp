@@ -11,6 +11,7 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <string>
@@ -23,6 +24,7 @@
 #include "save_history.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/capture.hpp"
+#include "qilin/host/image.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/system.hpp"
@@ -310,6 +312,30 @@ bool Menu::handle(const void* event) {
                 save();  // (with the window's full screen as it is now, not as last saved)
                 return true;
             }
+            // Pause: the game stops where it is (no menu) until Pause again, unless it's a control.
+            if (!e.key.repeat && e.key.scancode == SDL_SCANCODE_PAUSE && !key_bound("Pause") && !open_ && !opening_) {
+                player_paused_ = !player_paused_;
+                request_player_pause(player_paused_);
+                if (player_paused_) notify("Paused: press Pause again to go on.", 24 * 3600 * 1000ull);
+                else banner_until_ = 0;
+                qilin::rt::log(player_paused_ ? "paused (the Pause key)" : "going on (the Pause key)");
+                return true;
+            }
+            // F2: the Original comparison switched (the console's picture, or the player's settings
+            // back), unless F2 is a control.
+            if (!e.key.repeat && e.key.key == SDLK_F2 && !key_bound("F2")) {
+                const bool original = !s_.enhanced_display;
+                set_original_display(s_, original);
+                display_.set_picture(picture_of(s_));
+                save();
+                notify(original ? "Original: the console's picture (F2 again for your settings)." : "Your display settings again.", 4000);
+                return true;
+            }
+            // F12: a screenshot of the picture shown, unless the player has F12 as a control.
+            if (!e.key.repeat && e.key.key == SDLK_F12 && !key_bound("F12")) {
+                screenshot();
+                return true;
+            }
             if (!e.key.repeat && e.key.key == SDLK_F9) {  // a capture of the next frames, for a report
                 if (!frames_wanted_) {
                     frames_wanted_ = kCaptureFrames, frames_.clear();
@@ -358,6 +384,11 @@ void Menu::toggle() {
     history_loaded_ = false;
     opening_ = true;
     request_pause(true);  // the game parks at its next retrace; tick() opens then
+    if (player_paused_) {  // (the menu's own pause takes over from the Pause key's: closing it goes on)
+        player_paused_ = false;
+        request_player_pause(false);
+        banner_until_ = 0;
+    }
 }
 
 void Menu::close() {
@@ -520,6 +551,87 @@ bool Menu::take_capture_frame() {
 // captures/capture-<date>-<time>.tar in the data folder: the pictures, the
 // log so far, the settings, and what the program knows of the machine (from
 // Mario Kart: Double Dash!!'s and Ridge Racer 7's).
+// The game's save folder copied whole to save-exports/Punch-Out save <date> <time> in the data folder.
+std::string Menu::export_save() {
+    namespace fs = std::filesystem;
+    const fs::path from = folder_ / "nand" / "title" / "00010000" / "52375050";
+    std::error_code ec;
+    if (!fs::is_directory(from, ec)) return "There's no save yet (the game makes one the first time it saves).";
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    const bool converted = localtime_s(&local, &now) == 0;
+#else
+    const bool converted = localtime_r(&now, &local) != nullptr;
+#endif
+    char stamp[32] = "unknown time";
+    if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
+    fs::path to;
+    for (unsigned n = 1; n <= 99 && to.empty(); ++n) {
+        const fs::path candidate =
+            folder_ / "save-exports" / qilin::native_path(std::string("Punch-Out save ") + stamp + (n > 1 ? " (" + std::to_string(n) + ")" : ""));
+        if (!fs::exists(candidate, ec)) to = candidate;
+    }
+    if (to.empty()) return "The save couldn't be copied: too many copies in one second.";
+    fs::create_directories(to.parent_path(), ec);
+    // Into a folder of its own first, then given its name: a copy cut short is never taken for a whole one.
+    const fs::path partial = fs::path(to).concat(".part");
+    fs::remove_all(partial, ec);
+    ec.clear();
+    fs::copy(from, partial, fs::copy_options::recursive, ec);
+    if (!ec) fs::rename(partial, to, ec);
+    if (ec) {
+        std::error_code ignored;
+        fs::remove_all(partial, ignored);
+        return "The save couldn't be copied to " + qilin::utf8_path(to) + ": " + ec.message();
+    }
+    qilin::rt::log("save copied to %s", qilin::utf8_path(to).c_str());
+    return "The save is copied to " + qilin::utf8_path(to) + ". To use it on another computer, copy its folders into nand/title/00010000/52375050 in that one's data folder.";
+}
+
+bool Menu::key_bound(const char* name) const {
+    for (const auto& list : s_.controls)
+        for (const Binding& b : list)
+            if (b.kind == Binding::kKey && SDL_strcasecmp(b.key.c_str(), name) == 0) return true;
+    return false;
+}
+
+// F12: the picture as last shown, at the size it was drawn (the internal resolution's), as a PNG in
+// the data folder's screenshots/, named for the moment ("Punch-Out 2026-12-22 18-04-05.png", with
+// " (2)" and on for more in one second). Said where the hint goes.
+void Menu::screenshot() {
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    if (!frame_source_ || !frame_source_(rgba, w, h)) {
+        notify("No picture to take a screenshot of yet.", 4000);
+        return;
+    }
+    const std::filesystem::path dir = folder_ / "screenshots";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    const bool converted = localtime_s(&local, &now) == 0;
+#else
+    const bool converted = localtime_r(&now, &local) != nullptr;
+#endif
+    char stamp[32] = "unknown time";
+    if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
+    std::string error;
+    for (unsigned n = 1; n <= 99; ++n) {
+        const std::string name = std::string("Punch-Out ") + stamp + (n > 1 ? " (" + std::to_string(n) + ")" : std::string()) + ".png";
+        const std::filesystem::path file = dir / qilin::native_path(name);
+        const host::NewPng result = host::save_new_png(file, w, h, rgba.data(), error);
+        if (result == host::NewPng::kept) continue;  // (one already so named)
+        if (result == host::NewPng::written) notify("Screenshot: " + qilin::utf8_path(file), 6000);
+        else notify("The screenshot couldn't be written: " + error, 10000);
+        qilin::rt::log("%s", banner_.c_str());
+        return;
+    }
+    notify("The screenshot couldn't be written: too many in one second.", 6000);
+}
+
 void Menu::finish_pending_capture() {
     if (!frames_wanted_) return;
     finish_capture(true);
@@ -692,7 +804,21 @@ void Menu::controls_page() {
     if (n == 0) ImGui::TextDisabled("None connected: the keyboard and mouse play the Wii Remote.");
     for (int i = 0; i < n; ++i) {
         const char* name = SDL_GetGamepadNameForID(ids[i]);
-        ImGui::BulletText("%s", name ? name : "A controller");
+        // A wireless one's battery, where the controller tells it: a fight ended by a flat battery
+        // can be seen coming.
+        int percent = -1;
+        SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
+        const SDL_PowerState power = pad ? SDL_GetGamepadPowerInfo(pad, &percent) : SDL_POWERSTATE_UNKNOWN;
+        char battery[48] = "";
+        if (power == SDL_POWERSTATE_ON_BATTERY && percent >= 0) std::snprintf(battery, sizeof battery, " (battery %d%%%s)", percent, percent <= 15 ? ", low" : "");
+        else if (power == SDL_POWERSTATE_CHARGING) std::snprintf(battery, sizeof battery, " (charging)");
+        ImGui::BulletText("%s%s", name ? name : "A controller", battery);
+        if (pad) {
+            ImGui::SameLine();
+            ImGui::PushID(int(ids[i]));
+            if (ImGui::SmallButton("Rumble")) SDL_RumbleGamepad(pad, 0xC000, 0xC000, 400);  // (a test: which one is which)
+            ImGui::PopID();
+        }
     }
     SDL_free(ids);
     const auto devices = display_.controllers();
@@ -737,9 +863,14 @@ void Menu::controls_page() {
     percent("Stick press threshold", s_.stick_threshold, 5, 95);
     percent("Trigger press threshold", s_.trigger_threshold, 5, 95);
     percent("Pointer dead zone", s_.pointer_deadzone, 0, 95);
+    percent("Pointer speed (right stick)", s_.pointer_speed, 25, 400);
+    ImGui::Checkbox("The left stick as the cross pad", &s_.stick_as_cross);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(off: only the D-pad dodges, ducks and blocks)");
     percent("Rumble strength", s_.rumble_strength, 0, 100);
     percent("Playback volume", s_.volume, 0, 100);
     ImGui::Checkbox("Mute when unfocused", &s_.mute_unfocused);
+    ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
     if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
         // Read each time the list opens: a headset plugged in after the first look is there too.
         if (ImGui::IsWindowAppearing() || !sound_devices_loaded_)
@@ -822,6 +953,19 @@ void Menu::controls_page() {
         controls_changed_ = true;
         note_.clear();
     }
+    ImGui::SameLine();
+    {
+        static constexpr const char* kLayouts[] = {"Punches: B and A (standard)", "Punches: shoulders and triggers", "Punches: X and B (left and right face buttons)"};
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20);
+        if (ImGui::BeginCombo("##layout", "A layout for the pad's punches...")) {
+            for (int layout = 0; layout < 3; ++layout)
+                if (ImGui::Selectable(kLayouts[layout]) && apply_pad_layout(s_, PadLayout(layout))) {
+                    controls_changed_ = true;
+                    note_ = std::string("The pad's punches are now: ") + kLayouts[layout] + ". Keys and the mouse are unchanged.";
+                }
+            ImGui::EndCombo();
+        }
+    }
     ImGui::TextDisabled("The pointer follows the mouse and the right stick. An input on one button moves there from another.");
 #if defined(QILIN_IOS)
     ImGui::TextDisabled("Back + Start (a keyboard's F1 or Esc): this menu. A touch works the menu like a click.");
@@ -829,7 +973,7 @@ void Menu::controls_page() {
     ImGui::TextDisabled("The app's Settings button (controller: Back + Start): this menu. A touch works the menu like a click. "
                         "The touch controls are switched on and off in the app's launcher.");
 #else
-    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
+    ImGui::TextDisabled("F1 or Esc (controller: Back + Start): this menu. F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen. F12: a screenshot (screenshots/ in the data folder).");
 #endif
 }
 
@@ -870,6 +1014,13 @@ void Menu::display_page() {
             ImGui::EndCombo();
         }
     }
+    ImGui::Checkbox("Pause when another window has the focus", &s_.pause_unfocused);
+    {
+        static constexpr const char* kCursor[] = {"Hidden after two seconds still", "Always hidden", "Always shown"};
+        int cursor = int(s_.hide_cursor);
+        if (ImGui::Combo("Mouse cursor while playing", &cursor, kCursor, 3)) s_.hide_cursor = HideCursor(cursor);
+    }
+    ImGui::TextDisabled("(the window's size and place are kept for the next start)");
 #endif
 
     ImGui::SeparatorText("Picture");
@@ -995,6 +1146,12 @@ void Menu::display_page() {
                         "LOD bias and FSR 3 show when the game resumes.");
 
     ImGui::SeparatorText("Enhancements");
+    // The roadmap's presets: the enhancements set together, each setting still changeable after.
+    if (ImGui::Button("Low-end preset")) apply_preset(s_, "low-end");
+    ImGui::SameLine();
+    if (ImGui::Button("Desktop preset")) apply_preset(s_, "desktop");
+    ImGui::SameLine();
+    ImGui::TextDisabled("(low-end: 1x, no MSAA, SMAA or FSR, as a Raspberry Pi 4 runs it; desktop: auto resolution, 16x filtering, 4x MSAA)");
     int scale = int(s_.scale);
     char label[96];
     if (scale == 0) std::snprintf(label, sizeof label, "Auto (the screen's height: %ux now)", running_scale_);
@@ -1090,9 +1247,31 @@ void Menu::display_page() {
     ImGui::EndDisabled();
     ImGui::TextDisabled("PNG files in textures/load in the data folder (or folders in it), drawn in place of the textures they are named after.");
     ImGui::Checkbox("Dump textures", &s_.texture_dump);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!s_.texture_dump);
+    ImGui::Checkbox("With mip levels", &s_.texture_dump_mips);
+    ImGui::EndDisabled();
+    ImGui::Checkbox("Read every replacement at the start", &s_.texture_preload);
+    ImGui::SameLine();
+    ImGui::TextDisabled("(none drawn a frame late; a large pack takes memory and start-up time)");
     ImGui::TextDisabled("Each texture the game draws saved once to textures/dump, named <hash>_<format>_<width>x<height>.png (C4, C8 and C14X2 add _<palette hash>).");
     ImGui::TextDisabled("Both take effect when the menu closes (loading switched on reads the folder again; Reload reads it again for");
     ImGui::TextDisabled("files added, edited or removed while the game runs).");
+    ImGui::Separator();
+    // The page's settings as a new punchout.ini has them (the window's place, full screen, the
+    // display and the graphics device kept: they're where this one is).
+    if (ImGui::Button("Back to the default picture settings")) {
+        const Settings d = default_settings();
+        s_.aspect_w = d.aspect_w, s_.aspect_h = d.aspect_h, s_.aspect_auto = d.aspect_auto, s_.hud = d.hud;
+        s_.hud_placement = d.hud_placement, s_.hud_inset_x = d.hud_inset_x, s_.hud_inset_y = d.hud_inset_y;
+        s_.scaling = d.scaling, s_.smooth = d.smooth, s_.smaa = d.smaa, s_.fsr = d.fsr, s_.sharpness = d.sharpness;
+        s_.look = d.look, s_.scanlines = d.scanlines, s_.mask = d.mask, s_.scale = d.scale, s_.anisotropy = d.anisotropy;
+        s_.msaa = d.msaa, s_.fsr3 = d.fsr3, s_.fsr3_frame_generation = d.fsr3_frame_generation, s_.lod_bias = d.lod_bias;
+        s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.frame_rate = d.frame_rate;
+        s_.performance_overlay = d.performance_overlay, s_.match_refresh = d.match_refresh, s_.variable_refresh = d.variable_refresh;
+        s_.hide_cursor = d.hide_cursor, s_.pause_unfocused = d.pause_unfocused;
+        display_.set_picture(picture_of(s_));
+    }
 }
 
 void Menu::game_page() {
@@ -1126,6 +1305,29 @@ void Menu::game_page() {
             restore_pending_ = false;
     }
     if (!restore_note_.empty()) ImGui::TextWrapped("%s", restore_note_.c_str());
+    // A copy of the game's save as it is now, to keep or take to another computer (its data folder's
+    // nand/title/00010000/52375050 holds the same files): the game is parked while the menu is open,
+    // so nothing is half written.
+    if (ImGui::Button("Copy the save to a folder")) export_note_ = export_save();
+    ImGui::SameLine();
+    if (ImGui::Button("Open the data folder")) {
+        // (Saves, screenshots, captures and texture packs are all in it.)
+        std::string url = "file://";
+        const std::u8string generic = folder_.generic_u8string();
+        const std::string path(generic.begin(), generic.end());
+        if (!path.starts_with('/')) url += '/';
+        for (unsigned char c : path) {
+            if (std::isalnum(c) || c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') url += char(c);
+            else {
+                char hex[4];
+                std::snprintf(hex, sizeof hex, "%%%02X", c);
+                url += hex;
+            }
+        }
+        if (!SDL_OpenURL(url.c_str())) export_note_ = std::string("The folder couldn't be opened: ") + SDL_GetError() + ". It is " + qilin::utf8_path(folder_);
+        else export_note_.clear();
+    }
+    if (!export_note_.empty()) ImGui::TextWrapped("%s", export_note_.c_str());
     ImGui::SeparatorText("The Wii's own settings (read the next time the game starts)");
     // The disc's languages among the settings' (1 to 5: the European disc's); one it hasn't is its default (sc.cpp).
     const auto offered = [](int i) { return !build::chosen() || build::running().offers_language(unsigned(i)); };
