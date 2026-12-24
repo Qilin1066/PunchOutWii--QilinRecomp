@@ -674,7 +674,7 @@ void short_of_memory(host::Gpu& gpu, bool copies) {
         Target t(gpu, 2);
         Gx g;
         g.setup();
-        host::set_refused_images(1, 2);  // (the frame buffer's picture, and again once the spares are gone)
+        host::set_refused_images(2, 3);  // (after setup's clearing copy: the frame buffer's picture, and again once the spares are gone)
         const auto [ok, width] = drawn(t, g, 150);
         host::set_refused_images(0, 0);
         check(ok && width == 640, "no memory for the frame buffer's picture at 2x: half as large, and drawn (" + std::to_string(width) + ")");
