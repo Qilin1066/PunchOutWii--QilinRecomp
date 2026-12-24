@@ -74,7 +74,7 @@ struct State {
         float cosatt[4], distatt[4], pos[4], dir[4];
     } lights[8];
     float projection[4][4];  // rows
-    float pixel_center[4];   // xy: half-pixel correction; z, w: depth range terms
+    float pixel_center[4];   // xy: the pixel centre's correction, signed as the viewport's half sizes; z, w: depth range terms
     int32_t materials[4][4];  // ambient 0, 1, material 0, 1 (RGBA 0-255)
     uint32_t xf[8][4];       // see the shader: channel controls, texgens, post matrices
     uint32_t bp[64][4];      // the BP registers, all 256

@@ -315,9 +315,9 @@ int writers(rt::Cpu& c, const std::filesystem::path& folder) {
     writer("AX's output to RAM (the DSP's writes: the remotes' samples)", 0x80408000u, [&] {
         punchout::ax::start(0x4CC52064u);
         const uint32_t list = kScratch + 0x100;
-        const uint16_t words[] = {13, 0x0040, 0x8000, 0x0040, 0x8100, 0x0040, 0x8200, 0x0040, 0x8300, 14};  // OutWm at 408000-408300, End
+        const uint16_t words[] = {13, 0x0040, 0x8000, 0x0040, 0x8100, 0x0040, 0x8200, 0x0040, 0x8300, 14};  // command 13 with 408000 to 408300, then 14
         for (unsigned i = 0; i < std::size(words); ++i) rt::poke16(list + 2 * i, words[i]);
-        punchout::ax::mail(c, 0xBABE0000u | uint32_t(std::size(words)));
+        punchout::ax::mail(c, 0xBABE0000u | uint32_t(sizeof(words)));  // the list's length in bytes
         punchout::ax::mail(c, list);
     });
     // DVD reads: a file read into memory, and the bytes past its end up to the drive's 32 (the next
