@@ -450,6 +450,147 @@ void range_fog(Target& t, Gx& g) {
     }
 }
 
+// Indirect textures (GXSetIndTexOrder, GXSetIndTexMtx, GXSetTevIndirect), field by field as the
+// hardware lays them out: IND_CMD (BP 0x10+stage) bt 0-1, format 2-3, bias 4-6, bump alpha 7-8,
+// matrix 9-12 (index 1-3 in the low two bits, 0 static, 1 S, 2 T in the high two), wrap S 13-15,
+// wrap T 16-18, LOD from the unmodified coordinate 19, add previous 20; IND_MTX A/B/C (BP 0x06-0x0E)
+// two S0.10 entries each (row 0 low, row 1 at bit 11) and two of the scale's 6 bits at 22;
+// RAS1_IREF (BP 0x27) map and coordinate per indirect stage. Map 0 is an I8 ramp 32 texels wide,
+// texel x = 8x, one texel 20 pixels across the screen; map 1 a 4x4 IA8 of one value (S from its
+// alpha, T and U from its intensity). Each case reads the ramp's value at a pixel, so the offset
+// the indirect stage added (in texels) shows as value / 8.
+void indirect(Target& t, Gx& g, const char* how) {
+    constexpr uint32_t kRamp = 0x00A00000u, kInd = 0x00A10000u;
+    uint8_t* ramp = rt::guest_ptr(0x80000000u | kRamp);
+    for (int x = 0; x < 32; ++x)
+        for (int y = 0; y < 4; ++y) ramp[(x / 8) * 32 + y * 8 + x % 8] = uint8_t(x * 8);  // 4 I8 tiles of 8x4
+    const auto ind_texture = [&](uint8_t a, uint8_t i) {
+        uint8_t* p = rt::guest_ptr(0x80000000u | kInd);
+        for (int k = 0; k < 16; ++k) p[2 * k] = a, p[2 * k + 1] = i;  // IA8: alpha, then intensity
+        g.BP(0x81, 0), g.BP(0x85, 0);
+        g.BP(0x89, 3u | (3u << 10) | (3u << 20));  // map 1: 4x4 IA8
+        g.BP(0x95, kInd >> 5);
+    };
+    // IND_MTX 0: rows (r0) and (r1) of (S, T, U), the 6-bit scale (2^(scale - 17)).
+    const auto matrix = [&](const int (&r0)[3], const int (&r1)[3], uint32_t scale) {
+        for (uint32_t c = 0; c < 3; ++c)
+            g.BP(0x06 + c, (uint32_t(r0[c]) & 0x7FF) | ((uint32_t(r1[c]) & 0x7FF) << 11) | (((scale >> (2 * c)) & 3) << 22));
+    };
+    struct Ind {
+        uint32_t fmt = 0, bias = 0, bs = 0, mid = 0, sw = 0, tw = 0, addprev = 0;
+        uint32_t word() const { return (fmt << 2) | (bias << 4) | (bs << 7) | (mid << 9) | (sw << 13) | (tw << 16) | (addprev << 20); }
+    };
+    g.texture(kRamp, 32, 4, 1);  // map 0, coordinate 0, stage 0
+    g.color_from(8, 4);
+    g.BP(0x00, 1u | (1u << 4) | (1u << 16));  // 1 texgen, 1 colour channel, 1 TEV stage, 1 indirect stage
+    g.BP(0x25, 0);                            // indirect stage 0's coordinate unscaled
+    g.BP(0x27, 1u | (0u << 3));               // indirect stage 0: map 1, coordinate 0
+    const auto read = [&](int x) {
+        quad(g, 0, 0, 640, 528, -0.5f, 255, 255, 255, true);
+        return int(at(t.finish(g), x, 264)[0]);
+    };
+    struct Case {
+        const char* name;
+        uint8_t a, i;  // the indirect texel
+        int r0[3], r1[3];
+        uint32_t scale;
+        Ind ind;
+        int x, want;  // pixels 100 and 110 are texel 5 (40), 410 texel 20 (160)
+    };
+    const Case cases[] = {
+        {"no indirect: the ramp itself", 128, 128, {0, 0, 0}, {0, 0, 0}, 17, {}, 110, 40},
+        // S = 144 - 128 = 16; 0.5 * 16 = 8 texels.
+        {"ITF_8, bias S, matrix 0 row 0 (0.5, 0, 0): 8 texels", 144, 128, {512, 0, 0}, {0, 0, 0}, 17, {0, 1, 0, 1}, 110, 104},
+        {"row 1 is the offset along T: the ramp (along S) unchanged", 144, 128, {0, 0, 0}, {512, 0, 0}, 17, {0, 3, 0, 1}, 110, 40},
+        {"ITF_8 without bias: S = 144, 72 texels (clamped at the edge)", 144, 128, {512, 0, 0}, {0, 0, 0}, 17, {0, 0, 0, 1}, 110, 248},
+        {"matrix column 1 multiplies T: (0, 0.5, 0), T = 144 - 128", 128, 144, {0, 512, 0}, {0, 0, 0}, 17, {0, 3, 0, 1}, 110, 104},
+        {"a negative entry: (-0.5, 0, 0) moves 8 texels left", 144, 128, {-512, 0, 0}, {0, 0, 0}, 17, {0, 1, 0, 1}, 410, 96},
+        {"scale 16 halves: 4 texels", 144, 128, {512, 0, 0}, {0, 0, 0}, 16, {0, 1, 0, 1}, 110, 72},
+        {"scale 18 (A 2, B 0, C 1) doubles: 16 texels", 144, 128, {512, 0, 0}, {0, 0, 0}, 18, {0, 1, 0, 1}, 110, 168},
+        // 1/1024 * 8 >> 3 = 1/128 texel, times 2^15 = 256 texels: past the edge. Read as 5 bits, scale 0: nothing.
+        {"scale 32 (C's second bit, the 6th): 2^15", 136, 128, {1, 0, 0}, {0, 0, 0}, 32, {0, 1, 0, 1}, 110, 248},
+        {"scale 49 and up: shifted out of the 24-bit coordinate, nothing added", 144, 128, {512, 0, 0}, {0, 0, 0}, 49, {0, 1, 0, 1}, 110, 40},
+        // ITF_5: the offset from the low 5 bits, bias +1: (0xE7 & 31) + 1 = 8, times 0.5 = 4 texels.
+        {"ITF_5, bias +1, the bits above ignored", 0xE7, 128, {512, 0, 0}, {0, 0, 0}, 17, {1, 1, 0, 1}, 110, 72},
+        {"ITF_3: the low 3 bits, (0xFE & 7) + 1 = 7, 3.5 texels", 0xFE, 128, {512, 0, 0}, {0, 0, 0}, 17, {3, 1, 0, 1}, 100, 64},
+        // S matrix (mid 5): the coordinate times S / 256 (S 128: half, so 1.5 times in all); T matrix (mid 9) by T.
+        {"the S matrix: the coordinate times S / 256", 128, 64, {0, 0, 0}, {0, 0, 0}, 17, {0, 0, 0, 5}, 110, 64},
+        {"the T matrix: the coordinate times T / 256", 128, 64, {0, 0, 0}, {0, 0, 0}, 17, {0, 0, 0, 9}, 110, 48},
+        // Wrap S: 16 texels (5) takes texel 20 to 4; 0 (6) to 0.
+        {"wrap S at 16 texels", 128, 128, {0, 0, 0}, {0, 0, 0}, 17, {0, 0, 0, 0, 5}, 410, 32},
+        {"wrap S at 0", 128, 128, {0, 0, 0}, {0, 0, 0}, 17, {0, 0, 0, 0, 6}, 410, 0},
+        {"wrap T only: S unchanged", 128, 128, {0, 0, 0}, {0, 0, 0}, 17, {0, 0, 0, 0, 0, 6}, 410, 160},
+        {"wrap S at 16 then the matrix's 8 texels", 144, 128, {512, 0, 0}, {0, 0, 0}, 17, {0, 1, 0, 1, 5}, 410, 96},
+    };
+    for (const Case& c : cases) {
+        ind_texture(c.a, c.i);
+        matrix(c.r0, c.r1, c.scale);
+        g.BP(0x10, c.ind.word());
+        const int got = read(c.x);
+        check(std::abs(got - c.want) <= 2, std::string("indirect (") + how + "): " + c.name + " (" + std::to_string(got) + ", want " +
+                                               std::to_string(c.want) + ")");
+    }
+    // Add previous: stage 1 (same map and coordinate) adds stage 0's coordinate, with its 8 texels,
+    // to its own: 5.5 + 8 + 5.5 = 19 texels at pixel 110.
+    ind_texture(144, 128);
+    matrix({512, 0, 0}, {0, 0, 0}, 17);
+    g.BP(0x00, 1u | (1u << 4) | (1u << 10) | (1u << 16));  // two TEV stages
+    g.BP(0x10, Ind{0, 1, 0, 1}.word());
+    g.BP(0x11, 1u << 20);
+    g.BP(0x28, (1u << 6) | ((1u << 6) << 12));  // both stages: map 0, coordinate 0
+    g.BP(0xC2, 8u | (15u << 4) | (15u << 8) | (15u << 12) | (1u << 19));
+    g.BP(0xC3, (4u << 4) | (7u << 7) | (7u << 10) | (7u << 13) | (1u << 19));
+    const int added = read(110);
+    g.BP(0x11, 0);
+    const int replaced = read(110);  // (stage 1 without IND_CMD: its own coordinate)
+    check(std::abs(added - 152) <= 2 && std::abs(replaced - 40) <= 2, std::string("indirect (") + how +
+                                                                          "): add previous takes stage 0's coordinate and offset (" +
+                                                                          std::to_string(added) + ", want 152; without " +
+                                                                          std::to_string(replaced) + ", want 40)");
+    // Bump alpha: the raster colour 5 (GX_ALPHA_BUMP) is the selected channel with the format's
+    // offset bits cleared: ITF_8 keeps the top 5 (0xAB: 0xA8), ITF_5 the top 3 (0xAB: 0xA0).
+    g.BP(0x00, 1u | (1u << 4) | (1u << 16));
+    g.BP(0x28, (1u << 6) | (5u << 7));  // stage 0: map 0, coordinate 0, the bump alpha
+    g.color_from(10, 5);
+    int bump[2];
+    for (uint32_t fmt = 0; fmt < 2; ++fmt) {
+        ind_texture(0xAB, 128);
+        g.BP(0x10, Ind{fmt, 0, 1}.word());
+        bump[fmt] = read(110);
+    }
+    check(std::abs(bump[0] - 0xA8) <= 2 && std::abs(bump[1] - 0xA0) <= 2, std::string("indirect (") + how +
+                                                                             "): the bump alpha from S, masked by the format (" +
+                                                                             std::to_string(bump[0]) + " and " + std::to_string(bump[1]) +
+                                                                             ", want 168 and 160)");
+    // LOD from the unmodified coordinate (bit 19): a 16x16 texture of mips (white, then black)
+    // drawn one texel a pixel, the S matrix with S = 255 nearly doubling the coordinate. The
+    // warped coordinate's slope picks level 1 (black); with bit 19 the surface's own, level 0.
+    constexpr uint32_t kMip = 0x00A20000u;
+    uint8_t* levels = rt::guest_ptr(0x80000000u | kMip);
+    std::memset(levels, 0xFF, 256), std::memset(levels + 256, 0x00, 64), std::memset(levels + 320, 0x80, 32);
+    g.color_from(8, 4);
+    g.texture(kMip, 16, 16, 1);
+    g.BP(0x00, 1u | (1u << 4) | (1u << 16));
+    g.BP(0x27, 1u);
+    g.BP(0x80, 1u | (1u << 2) | (1u << 5));  // repeat; the nearest level, nearest texel
+    g.BP(0x84, 32u << 8);                    // levels 0 to 2
+    ind_texture(255, 128);
+    matrix({0, 0, 0}, {0, 0, 0}, 17);
+    int lod[2];
+    for (uint32_t unmodified = 0; unmodified < 2; ++unmodified) {
+        g.BP(0x10, Ind{0, 0, 0, 5}.word() | (unmodified << 19));
+        quad(g, 0, 0, 16, 16, -0.5f, 255, 255, 255, true);
+        lod[unmodified] = at(t.finish(g), 4, 8)[0];
+    }
+    check(lod[0] < 20 && lod[1] > 235, std::string("indirect (") + how + "): the LOD from the warped coordinate (" + std::to_string(lod[0]) +
+                                           ", want black), with bit 19 from the unmodified one (" + std::to_string(lod[1]) + ", want white)");
+    g.BP(0x80, 0), g.BP(0x84, 0);
+    g.BP(0x10, 0), g.BP(0x27, 0), g.BP(0x00, 1u << 4);
+    matrix({0, 0, 0}, {0, 0, 0}, 0);
+    g.no_texture();
+    g.color_from(10, 5);
+}
+
 // The copy filter: deflicker weights 16/32/16 (above, the line, below)
 // blend the line where white meets black, as the hardware's integer maths:
 // the last white line (16*255 + 32*255) / 64 = 191, the first black one
@@ -1383,6 +1524,7 @@ int main(int argc, char** argv) {
         g.setup();
         sanity(t, g);
         range_fog(t, g);
+        indirect(t, g, "the ubershader");
         multisampling(t, g);
         copy_filter(t, g);
         if (gpu.logic_op) logic_ops(t, g, false, "the GPU's");
@@ -1417,6 +1559,25 @@ int main(int argc, char** argv) {
         logic_ops(t, g, true, "approximated");
         lines_and_points(t, g, false, "fallback");
         t.finish(g, false);
+    }
+    {
+        // The specialised shaders (each draw's shape compiled in, gx.hpp's shape_of): the same indirect cases.
+#if defined(_WIN32)
+        _putenv_s("PUNCHOUT_SPECIALIZE_SYNC", "1");
+#else
+        setenv("PUNCHOUT_SPECIALIZE_SYNC", "1", 1);
+#endif
+        Target t(gpu);
+        Gx g;
+        g.scratch = 0x00780000u;
+        g.setup();
+        indirect(t, g, "specialised");
+        t.finish(g, false);
+#if defined(_WIN32)
+        _putenv_s("PUNCHOUT_SPECIALIZE_SYNC", "");
+#else
+        unsetenv("PUNCHOUT_SPECIALIZE_SYNC");
+#endif
     }
     gpu.destroy();
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");

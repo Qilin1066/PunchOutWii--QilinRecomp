@@ -84,19 +84,21 @@ void main() {
     vec3 _tangent = vec3(dot(N0, a_tangent), dot(N1, a_tangent), dot(N2, a_tangent));
     vec3 _binormal = vec3(dot(N0, a_binormal), dot(N1, a_binormal), dot(N2, a_binormal));
 
-    // Lighting: two channels, colour and alpha each with its own control.
-    vec4 vertex_color[2] = vec4[2](a_color0, a_color1);
-    vec4 lit[2];
+    // Lighting: two channels, colour and alpha each with its own control. (No vec4[2] arrays here:
+    // glslang gives a local one the state block's vec4[2] type, with its ArrayStride, which SPIR-V
+    // allows only in blocks: VUID-StandaloneSpirv-None-10684.)
+    vec4 o_colors_0, o_colors_1;
     for (uint chan = 0u; chan < 2u; chan++) {
+        vec4 vertex_color = chan == 0u ? a_color0 : a_color1;
         uint colorreg = chan == 0u ? S.xf[0].y : S.xf[0].z;
         uint alphareg = chan == 0u ? S.xf[0].w : S.xf[1].x;
         ivec4 mat = S.materials[chan + 2u];
         ivec4 lacc = ivec4(255);
-        if (bits(colorreg, 0u, 1u) != 0u) mat.xyz = ivec3(round(vertex_color[chan].xyz * 255.0));
-        if (bits(alphareg, 0u, 1u) != 0u) mat.w = int(round(vertex_color[chan].w * 255.0));
+        if (bits(colorreg, 0u, 1u) != 0u) mat.xyz = ivec3(round(vertex_color.xyz * 255.0));
+        if (bits(alphareg, 0u, 1u) != 0u) mat.w = int(round(vertex_color.w * 255.0));
         else mat.w = S.materials[chan + 2u].w;
         if (bits(colorreg, 1u, 1u) != 0u) {
-            if (bits(colorreg, 6u, 1u) != 0u) lacc.xyz = ivec3(round(vertex_color[chan].xyz * 255.0));
+            if (bits(colorreg, 6u, 1u) != 0u) lacc.xyz = ivec3(round(vertex_color.xyz * 255.0));
             else lacc.xyz = S.materials[chan].xyz;
             uint mask = bits(colorreg, 2u, 4u) | (bits(colorreg, 11u, 4u) << 4u);
             uint attn = bits(colorreg, 9u, 2u), diffuse = bits(colorreg, 7u, 2u);
@@ -105,8 +107,8 @@ void main() {
         }
         if (bits(alphareg, 1u, 1u) != 0u) {
             if (bits(alphareg, 6u, 1u) != 0u) {
-                if ((pc.has & (HAS_COL0 << chan)) != 0u) lacc.w = int(round(vertex_color[chan].w * 255.0));
-                else if ((pc.has & HAS_COL0) != 0u) lacc.w = int(round(vertex_color[0].w * 255.0));
+                if ((pc.has & (HAS_COL0 << chan)) != 0u) lacc.w = int(round(vertex_color.w * 255.0));
+                else if ((pc.has & HAS_COL0) != 0u) lacc.w = int(round(a_color0.w * 255.0));
                 else lacc.w = 255;
             } else {
                 lacc.w = S.materials[chan].w;
@@ -117,9 +119,10 @@ void main() {
                 if ((mask & (1u << l)) != 0u) lacc.w += lighting(l, attn, diffuse, pos.xyz, _normal).w;
         }
         lacc = clamp(lacc, 0, 255);
-        lit[chan] = vec4((mat * (lacc + (lacc >> 7))) >> 8) / 255.0;
+        vec4 lit = vec4((mat * (lacc + (lacc >> 7))) >> 8) / 255.0;
+        if (chan == 0u) o_colors_0 = lit;
+        else o_colors_1 = lit;
     }
-    vec4 o_colors_0 = lit[0], o_colors_1 = lit[1];
 
     // Texture coordinate generation.
     vec3 o_tex[8];

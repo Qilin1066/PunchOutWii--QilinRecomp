@@ -211,6 +211,14 @@ ivec4 sample_tex(uint map, ivec2 uv) {
     // as well, Vulkan adds the two, and a texture of several levels was drawn at twice its bias.)
     return iround(255.0 * texture(samp[map], coords));
 }
+// The same, its level of detail taken from `lod_uv` (the stage's coordinate before the indirect
+// offset): IND_CMD's bit 19, GXSetTevIndirect's utc_lod. A warp (heat haze, water) over a mipmapped
+// texture then keeps the level of the surface, not of the warped coordinate's jumps.
+ivec4 sample_tex_lod(uint map, ivec2 uv, ivec2 lod_uv) {
+    vec2 size = vec2(S.texdims[map].xy * 128);
+    vec2 lod = vec2(lod_uv) / size;
+    return iround(255.0 * textureGrad(samp[map], vec2(uv) / size, dFdx(lod), dFdy(lod)));
+}
 
 ivec2 tex_coord(uint i) {
     vec3 t = tex[i];
@@ -301,7 +309,9 @@ int konst_alpha(uint sel) {
     return S.konst[(sel - 16u) & 3u][(sel - 16u) >> 2];
 }
 
-ivec4 Reg[4];
+// The four TEV registers (and one never used: an ivec4[4] would be the state block's type, with its
+// ArrayStride, which SPIR-V allows only in blocks: VUID-StandaloneSpirv-None-10684).
+ivec4 Reg[5];
 ivec4 TexColor, RawTexColor;
 int AlphaBump;
 
@@ -404,8 +414,11 @@ void tev_stage(uint stage, uint genmode, inout ivec3 tevcoord) {
                 } else if (matrix_id == 2u) {
                     indtevtrans = (fixedPoint_uv * indcoord.yy) >> 8;
                 }
+                // (Scales 41-63 shift up by 24-46: every bit leaves the 24-bit coordinate, so nothing is
+                // added. A GLSL shift of 32 or more is undefined; the old (-shift) & 31 shifted 49-63 by 0-14.)
                 if (shift >= 0) indtevtrans = indtevtrans >> shift;
-                else indtevtrans = indtevtrans << ((-shift) & 31);
+                else if (shift > -24) indtevtrans = indtevtrans << (-shift);
+                else indtevtrans = ivec2(0);
             }
         }
         ivec2 wrapped = ivec2(wrap(fixedPoint_uv.x, bits(tevind, 13u, 3u)), wrap(fixedPoint_uv.y, bits(tevind, 16u, 3u)));
@@ -417,7 +430,8 @@ void tev_stage(uint stage, uint genmode, inout ivec3 tevcoord) {
     }
 
     if (texture_enabled) {
-        RawTexColor = sample_tex(bits(order, 0u, 3u), tevcoord.xy);
+        if ((tevind & (1u << 19)) != 0u) RawTexColor = sample_tex_lod(bits(order, 0u, 3u), tevcoord.xy, fixedPoint_uv);
+        else RawTexColor = sample_tex(bits(order, 0u, 3u), tevcoord.xy);
         TexColor = swizzle(bits(ac, 2u, 2u), RawTexColor);
     } else {
         TexColor = ivec4(255);
