@@ -192,8 +192,16 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cb);
     });
     display.set_event_hook([this](const void* e) { return handle(e); });
+    // Back or Start on its way to opening the menu isn't pressed in the game too, nor is the Start that closes it.
+    display.set_pad_filter([this](uint32_t id, uint32_t buttons) {
+        using qilin::MenuShortcut;
+        const unsigned held = (buttons & host::kPadBack ? MenuShortcut::kBack : 0u) | (buttons & host::kPadStart ? MenuShortcut::kStart : 0u);
+        const unsigned shown = menu_shortcut_.game_buttons(id, held, SDL_GetTicks());
+        return (buttons & ~(host::kPadBack | host::kPadStart)) | (shown & MenuShortcut::kBack ? host::kPadBack : 0u) |
+               (shown & MenuShortcut::kStart ? host::kPadStart : 0u);
+    });
     ok_ = true;
-    hint_ = true;
+    hint_ = settings.first_start;  // (once: it lay over the picture at every start; a notice still has it under it)
     hint_until_ = SDL_GetTicks() + kHintMs;
     qilin::rt::log("%s", kHint);
 }
@@ -201,6 +209,7 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
 Menu::~Menu() {
     display_.set_overlay(nullptr);
     display_.set_event_hook(nullptr);
+    display_.set_pad_filter(nullptr);
     if (vulkan_backend_) {
         vkDeviceWaitIdle(display_.gpu().device);
         ImGui_ImplVulkan_Shutdown();
@@ -268,7 +277,8 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_);
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
         end_capture(0);
@@ -458,6 +468,9 @@ void Menu::bind(const Binding& b) {
 
 void Menu::tick() {
     if (!ok_) return;
+    // SDL's ImGui backend shows the cursor again at every NewFrame: not while it is hidden for resting.
+    if (display_.cursor_hidden()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     for (auto& [text, ms] : mailbox_->take()) notify(text, ms);  // (what the file worker had to say)
     if (opening_ && game_parked()) {
         opening_ = false, open_ = true, hint_ = false;
@@ -837,6 +850,9 @@ void Menu::controls_page() {
         }
     }
     SDL_free(ids);
+    for (const std::string& name : display_.refused_pads())
+        ImGui::TextWrapped("%s: connected, but this account may not read it. Install the steam-devices package (or its udev rules), "
+                           "then connect it again.", name.c_str());
     const auto devices = display_.controllers();
     const auto select_pad = [&](const char* label, std::string& selected, const std::string& other) {
         std::string preview = selected.empty() ? "Automatic" : "Saved controller (disconnected)";
@@ -893,6 +909,7 @@ void Menu::controls_page() {
     percent("Playback volume", s_.volume, 0, 100);
     ImGui::Checkbox("Mute when unfocused", &s_.mute_unfocused);
     ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
+    ImGui::Checkbox("Pause when the computer has slept", &s_.pause_asleep);
     if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
         // Read each time the list opens: a headset plugged in after the first look is there too.
         if (ImGui::IsWindowAppearing() || !sound_devices_loaded_)
@@ -1260,6 +1277,8 @@ void Menu::display_page() {
         ImGui::EndCombo();
     }
     ImGui::TextDisabled("In use: %s. A change takes effect the next time the game starts.", display_.device_name().c_str());
+    if (const std::string& why = display_.gpu().not_preferred; !why.empty())
+        ImGui::TextWrapped("The one chosen isn't in use: %s.", why.c_str());
 
     ImGui::SeparatorText("Texture packs");
     ImGui::Checkbox("Load texture packs", &s_.texture_load);
@@ -1310,7 +1329,7 @@ void Menu::game_page() {
                 s_.fullscreen = display_.fullscreen();
                 // The settings are saved on the way if they can be; a run whose settings can't be
                 // saved (punchout.ini unreadable, a read-only folder) can still restore a save.
-                (void)qilin::rt::wait_for_files();  // (an earlier save still queued isn't written over this one)
+                (void)qilin::rt::wait_for_files();  // (settings written before; the game's own save under way, restart_program waits for)
                 const bool settings_saved = save_settings(folder_, s_);
                 if (request_save_restore(folder_, backups[i].file, restore_note_)) {
                     if (!settings_saved) qilin::rt::log("settings: not saved before the save restore's restart");
@@ -1372,6 +1391,17 @@ void Menu::game_page() {
                        "AMD FidelityFX FSR 1 (MIT).");
     ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(settings_file(folder_)).c_str());
     ImGui::TextWrapped("Saves and the pipeline cache: %s", qilin::utf8_path(folder_).c_str());
+    if (ImGui::Button("Copy details for a report")) {
+        // The program, the computer and the settings that aren't the defaults. No names of folders or
+        // of the player's own devices (changed_settings).
+        std::string text = std::string("Punch-Out!! QilinRecomp ") + PUNCHOUT_VERSION + "\nSystem: " + qilin::rt::platform() + ", " +
+                           std::to_string(SDL_GetNumLogicalCPUCores()) + " threads, " + std::to_string(SDL_GetSystemRAM()) +
+                           " MB of memory\nGraphics: " + display_.device_name() + ", " + display_.gpu().driver + "\nInternal resolution: " +
+                           std::to_string(running_scale_) + "x\nSettings not at their defaults:\n";
+        for (const std::string& line : changed_settings(s_)) text += "  " + line + "\n";
+        details_note_ = SDL_SetClipboardText(text.c_str()) ? "Copied: paste it into your report." : "The system refused the copy.";
+    }
+    if (!details_note_.empty()) ImGui::TextDisabled("%s", details_note_.c_str());
 }
 
 void Menu::Mailbox::post(std::string text, uint64_t ms) {

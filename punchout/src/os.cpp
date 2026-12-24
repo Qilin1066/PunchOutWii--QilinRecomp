@@ -32,6 +32,7 @@
 #include "build.hpp"
 #include "priority.hpp"
 #include "qilin/rt/report.hpp"
+#include "qilin/rt/thread.hpp"
 
 namespace punchout {
 namespace rt = qilin::rt;
@@ -1036,7 +1037,7 @@ void start_poll_clock() {
         return;
     }
     g_clock_running.store(true, std::memory_order_relaxed);
-    std::thread(clock_main).detach();
+    rt::needed_thread("the poll clock's thread", clock_main).detach();
 }
 
 bool deliver_interrupts_idle(Cpu& c) {

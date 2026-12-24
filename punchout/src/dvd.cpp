@@ -44,6 +44,7 @@
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/thread.hpp"
 #include "qilin/rt/options.hpp"
 #include "os.hpp"
 #include "priority.hpp"
@@ -741,7 +742,8 @@ void drive_loop() {
 void queue_read(const std::shared_ptr<Read>& r) {
     static const bool started = [] {
         g_drive_started.store(true, std::memory_order_relaxed);
-        for (unsigned i = 0; i < g_drive_workers; ++i) std::thread(drive_loop).detach();
+        rt::needed_thread("the disc's reading thread", drive_loop).detach();
+        for (unsigned i = 1; i < g_drive_workers && rt::start_helper(drive_loop); ++i) {}  // (fewer do as well)
         // Each safe point: the reads the drive finished, as interrupts.
         add_timer_source(
             [] {

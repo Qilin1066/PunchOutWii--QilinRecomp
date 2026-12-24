@@ -52,6 +52,7 @@
 #include "qilin/host/image.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/system.hpp"
+#include "qilin/rt/thread.hpp"
 
 namespace punchout::gx {
 namespace rt = qilin::rt;
@@ -867,7 +868,9 @@ public:
         Replacement r;
     };
 
-    PackWorker() { std::thread([this] { run(); }).detach(); }
+    PackWorker() {
+        if (!rt::start_helper([this] { run(); })) rt::log("texture packs: no thread to read and write them with: they are off this time");
+    }
 
     void configure(const std::filesystem::path& load, const std::filesystem::path& dump) {
         std::lock_guard l(lock_);

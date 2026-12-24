@@ -22,7 +22,12 @@ namespace punchout {
 // Run just before the program ends without destructors (the game leaving,
 // a reset, the window closing): main.cpp saves the pipeline cache there.
 inline void (*g_before_exit)() = nullptr;
+// Before the program ends or starts again: waits up to 3 s for a save the game is writing (or whose
+// close the save thread still has) to finish, then keeps any other from starting (nand.cpp). False if
+// it gave up waiting. before_exit calls it: every way out waits.
+bool finish_saves();
 inline void before_exit() {
+    finish_saves();  // (the game leaving or restarting ended the save thread in the middle of a close)
     if (g_before_exit) g_before_exit();
     qilin::rt::wait_for_files();  // the settings, an F9 capture (file_worker.hpp)
 }

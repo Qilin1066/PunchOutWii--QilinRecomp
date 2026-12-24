@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstdio>
 #include <locale>
+#include <map>
+#include <mutex>
+#include <string_view>
 #include <system_error>
 
 #include "qilin/host/pad.hpp"
@@ -36,6 +39,8 @@ constexpr PadName kPadNames[] = {
     {"Back", "Pad Back", host::kPadBack}, {"Guide", "Pad Guide", host::kPadGuide},
     {"LB", "Pad LB", host::kPadLB},       {"RB", "Pad RB", host::kPadRB},        {"LT", "Pad LT", host::kPadLT},
     {"RT", "Pad RT", host::kPadRT},       {"L3", "Pad L3", host::kPadL3},        {"R3", "Pad R3", host::kPadR3},
+    {"Misc", "Pad Share", host::kPadMisc},  {"P1", "Pad paddle P1", host::kPadP1}, {"P2", "Pad paddle P2", host::kPadP2},
+    {"P3", "Pad paddle P3", host::kPadP3},  {"P4", "Pad paddle P4", host::kPadP4}, {"Touchpad", "Pad touchpad", host::kPadTouchpad},
 };
 
 std::string trim(const std::string& s) {
@@ -87,7 +92,7 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
                 b = {Binding::kPad, p.bit, {}};
                 return true;
             }
-        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3)";
+        why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 Misc P1 P2 P3 P4 Touchpad)";
         return false;
     }
     if (kind == "key") {
@@ -615,6 +620,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (name == "volume") { if (!number(s.volume, 0, 100)) return false; return true; }
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
         if (name == "pause_on_disconnect") { if (!boolean(s.pause_on_disconnect)) return false; return true; }
+        if (name == "pause_asleep") { if (!boolean(s.pause_asleep)) return false; return true; }
         if (name == "stick_as_cross") { if (!boolean(s.stick_as_cross)) return false; return true; }
         if (name == "nunchuk") { if (!boolean(s.nunchuk)) return false; return true; }
         if (name == "balance_board") { if (!boolean(s.balance_board)) return false; return true; }
@@ -644,7 +650,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (c == kControlCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home) or a [controls] setting "
                         "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume "
-                        "mute_unfocused pause_on_disconnect stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble speaker second_player)");
+                        "mute_unfocused pause_on_disconnect pause_asleep stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -832,6 +838,8 @@ std::string settings_text(const Settings& s) {
         "mute_unfocused = " + b(s.mute_unfocused) + "\n"
         "# Open the settings menu (pausing the game) when a controller that was playing is disconnected.\n"
         "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
+        "# The settings menu opens, pausing the game, when the computer has slept (a laptop's lid opened again).\n"
+        "pause_asleep = " + b(s.pause_asleep) + "\n"
         "# The left stick as the cross pad (pad:Up ... past stick_threshold); false: only the D-pad.\n"
         "stick_as_cross = " + b(s.stick_as_cross) + "\n"
         "# A Nunchuk in the Wii Remote (the game's \"Wii Remote and Nunchuk\" controls): the cross pad is its\n"
@@ -862,7 +870,7 @@ std::string settings_text(const Settings& s) {
         "# The Wii Remote held sideways, buttons only. Each of its buttons takes a list of inputs, separated by\n"
         "# commas; an empty list leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"
-        "#                 LB RB LT RT L3 R3 (the left stick counts as Up/Down/Left/Right past stick_threshold). A B X Y\n"
+        "#                 LB RB LT RT L3 R3 Misc (Share) P1 P2 P3 P4 (paddles) Touchpad (the left stick counts as Up/Down/Left/Right past stick_threshold). A B X Y\n"
         "#                 are the buttons printed with those letters (a Switch pad's A is its right one); a pad\n"
         "#                 without them (PlayStation) has them where an Xbox pad does: A bottom, B right\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
@@ -891,11 +899,82 @@ std::string settings_text(const Settings& s) {
 
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "punchout.ini"; }
 
+namespace {
+// Each settings file as this run last read or wrote it, so that an edit made meanwhile is known.
+std::mutex g_seen_lock;
+std::map<std::filesystem::path, std::string>& last_seen() {
+    static auto* m = new std::map<std::filesystem::path, std::string>;  // (the file worker may write as the process ends)
+    return *m;
+}
+void seen(const std::filesystem::path& file, const std::string& text) {
+    const std::lock_guard lock(g_seen_lock);
+    last_seen()[file] = text;
+}
+// "section.key" and its value, of the file's text.
+std::map<std::string, std::string> setting_lines(const Settings& s) {
+    std::map<std::string, std::string> out;
+    const std::string text = settings_text(s);
+    std::string section;
+    for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find('\n', at), text.size());
+        const std::string line = text.substr(at, end - at);
+        at = end + 1;
+        if (line.empty() || line[0] == '#') continue;
+        if (line[0] == '[') section = line.substr(1, line.find(']') - 1);
+        else if (const size_t eq = line.find(" ="); eq != std::string::npos)
+            out[section + "." + line.substr(0, eq)] = line.size() > eq + 3 ? line.substr(eq + 3) : std::string{};
+    }
+    return out;
+}
+}  // namespace
+
+std::vector<std::string> changed_settings(const Settings& s) {
+    static const std::map<std::string, std::string> defaults = setting_lines(default_settings());
+    std::vector<std::string> out;
+    for (const auto& [key, value] : setting_lines(s)) {
+        const auto it = defaults.find(key);
+        if (it != defaults.end() && it->second == value) continue;
+        const std::string_view name = std::string_view(key).substr(key.find('.') + 1);
+        // (Sound devices, controllers and screens can carry a person's name or a serial number.)
+        const bool own = name == "sound_device" || name == "controller1" || name == "controller2" || name == "monitor";
+        out.push_back(key + " = " + (own && !value.empty() ? "(set)" : value));
+    }
+    return out;
+}
+
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     if (!s.save_allowed) return false;
     const auto text = settings_text(s);
     if (text.size() > qilin::settings_io::max_settings_bytes) return false;
-    return qilin::rt::write_file_atomically(settings_file(folder), text);
+    const std::filesystem::path file = settings_file(folder);
+    std::string there;
+    bool missing = false;
+    if (qilin::settings_io::read_text(file, there, missing)) {
+        // Nothing changed: not written again each time the menu closes (a synced folder sent it anew,
+        // and a read-only file was reported as unsaved with nothing to save).
+        if (there == text) {
+            seen(file, text);
+            return true;
+        }
+        // Changed by someone else since it was read: a player editing the file with the game open lost
+        // the edit, without a word, at the next visit to the menu. It is kept beside it.
+        bool edited = false;
+        {
+            const std::lock_guard lock(g_seen_lock);
+            const auto at = last_seen().find(file);
+            edited = at != last_seen().end() && at->second != there;
+        }
+        if (edited) {
+            std::filesystem::path aside = file;
+            aside += ".edited";
+            if (qilin::rt::write_file_atomically(aside, there))
+                qilin::rt::log("settings: %s was changed while the game ran; that copy is kept as %s", qilin::utf8_path(file).c_str(),
+                               qilin::utf8_path(aside).c_str());
+        }
+    }
+    if (!qilin::rt::write_file_atomically(file, text)) return false;
+    seen(file, text);
+    return true;
 }
 
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems) {
@@ -925,6 +1004,7 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
     if (qilin::settings_io::read_text(file, text, missing)) {
         Settings s;
         std::string error;
+        seen(file, text);
         if (parse_settings(text, s, error)) {
             qilin::rt::log("settings: read %s", qilin::utf8_path(file).c_str());
             return s;
@@ -947,8 +1027,10 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         return s;
     }
     Settings s = default_settings();
+    s.first_start = true;
     bool legacy_missing = false;
     if (qilin::settings_io::read_text(old, text, legacy_missing)) {  // v0.17.0's: its controls and scale carry over
+        s.first_start = false;
         std::string error;
         if (!parse_settings(text, s, error, true)) {
             std::vector<std::string> errors;

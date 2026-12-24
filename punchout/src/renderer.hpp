@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "gx.hpp"
 #include "interp.hpp"
@@ -59,6 +60,9 @@ public:
     // game reads of the EFB (its copies) is the samples resolved. Applied at the next frame's start
     // (the GPU idle, the EFB's picture carried over).
     void set_msaa(unsigned samples);
+    unsigned scale() const;     // the internal resolution in use: less than asked for where the graphics card hasn't the memory
+    // What a shortage of graphics memory has cost since the last call, for the player ("" mostly). Any thread.
+    std::string take_notice();
     unsigned msaa() const;      // what set_msaa asked for, after the device's limit
     // AMD FSR 3 (docs/enhancements.md, C), in multisampling's place: `mode` where the internal
     // resolution allows it (fsr3_allowed; otherwise off, and multisampling as set), its frame

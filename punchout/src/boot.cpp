@@ -48,51 +48,36 @@ std::array<uint8_t, 0x20> read_disc_header(const std::filesystem::path& p, const
     return header;
 }
 
-// Low memory as the Wii's boot program, IOS53 and the disc's apploader leave
-// it for a retail console. The values are Dolphin's (Boot_BS2Emu.cpp,
-// IOS/VersionInfo.cpp: hardware observations, GPL-2.0-or-later; facts only,
-// docs/prior-art.md). The OS replacements own the OS's own state, so these
-// matter for code that reads them directly: lifted code reads only the bus
-// clock (docs/runtime-analysis.md).
+// What the console leaves in low memory before a disc game's first instruction, by WiiBrew ("Memory
+// map", "IOS53"), YAGCD's chapter 4.2.1 and the game's OSInit, which reads the memory's sizes and arenas
+// here. Only the words with a public source for their value: the rest of the area stays zero.
 void write_boot_info(std::span<const uint8_t> disc_header, const qilin::Region& region) {
-    std::memcpy(rt::guest_ptr(0x80000000u), disc_header.data(), 0x20);  // disc ID, version, magic
-    rt::poke32(0x80000020u, 0x0D15EA5Eu);  // boot magic
-    rt::poke32(0x80000024u, 1);
-    rt::poke32(0x80000028u, 0x01800000u);  // MEM1 size
-    rt::poke32(0x8000002Cu, 0x00000023u);  // console type: retail Wii (RVL retail 3)
-    rt::poke32(0x80000030u, 0);            // arena low: none, so OSInit uses the linker's
-    rt::poke32(0x80000034u, 0x817FEC60u);  // arena high
-    rt::poke32(0x800000ECu, 0x81800000u);  // debug monitor: none (top of MEM1)
-    rt::poke32(0x800000F0u, 0x01800000u);  // simulated memory size
-    rt::poke32(0x800000F4u, 0);            // BI2: none (no debugger, no arguments)
-    rt::poke32(0x800000F8u, 0x0E7BE2C0u);  // bus clock, 243 MHz
-    rt::poke32(0x800000FCu, 0x2B73A840u);  // CPU clock, 729 MHz
-    rt::poke32(0x800000CCu, region.pal ? 1 : 0);  // video: PAL 1, NTSC 0, as the disc's region's console (the IPL's VI set-up)
-    rt::poke32(0x800030D8u, 0xFFFFFFFFu);
-    rt::poke16(0x800030E0u, 0);            // PADInit
-    rt::poke16(0x800030E6u, 0x8201);
-    rt::poke32(0x80003100u, 0x01800000u);  // MEM1 physical and simulated size, end, arena
-    rt::poke32(0x80003104u, 0x01800000u);
-    rt::poke32(0x80003108u, 0x81800000u);
-    rt::poke32(0x8000310Cu, 0);
-    rt::poke32(0x80003110u, 0x81800000u);
-    rt::poke32(0x80003118u, 0x04000000u);  // MEM2, as IOS53 leaves it
-    rt::poke32(0x8000311Cu, 0x04000000u);
-    rt::poke32(0x80003120u, 0x93600000u);
-    rt::poke32(0x80003124u, 0x90000800u);  // MEM2 arena
-    rt::poke32(0x80003128u, 0x935E0000u);
-    rt::poke32(0x80003130u, 0x935E0000u);  // IPC buffer
-    rt::poke32(0x80003134u, 0x93600000u);
-    rt::poke32(0x80003138u, 0x00000011u);  // Hollywood revision
-    rt::poke32(0x80003140u, 0x0035161Fu);  // IOS53 version
-    rt::poke32(0x80003144u, 0x00030110u);
-    rt::poke32(0x80003148u, 0x93600000u);  // IOS's reserved MEM2
-    rt::poke32(0x8000314Cu, 0x93620000u);
-    rt::poke32(0x80003158u, 0x0000FF01u);  // RAM vendor
-    rt::poke8(0x8000315Cu, 0x80);          // boot flag
-    rt::poke16(0x8000315Eu, 0x0113);       // boot program version
-    std::memcpy(rt::guest_ptr(0x80003180u), disc_header.data(), 4);  // game ID, kept for the OS's check
-    rt::poke32(0x80003184u, 0x80000000u);
+    struct Word {
+        uint32_t at, value;
+    };
+    static constexpr Word kWords[] = {
+        {0x80000020, 0x0D15EA5E}, {0x80000024, 1},           // started from a disc; the area's version
+        {0x80000028, 0x01800000}, {0x800000F0, 0x01800000},  // MEM1: 24 MB, real and simulated
+        {0x8000002C, 0x00000023},                            // the board
+        {0x80000030, 0},          {0x80000034, 0x817FEC60},  // MEM1's arena: no start given, its end
+        {0x800000EC, 0x81800000}, {0x800000F4, 0},           // the debug monitor's place; no BI2
+        {0x800000F8, 0x0E7BE2C0}, {0x800000FC, 0x2B73A840},  // the bus's and the processor's clock: 243 and 729 MHz
+        {0x80003100, 0x01800000}, {0x80003104, 0x01800000},  // MEM1 again, as the Wii's OSInit reads it,
+        {0x8000310C, 0},          {0x80003110, 0x81800000},  // its arena's start (none given) and its end
+        {0x80003118, 0x04000000}, {0x8000311C, 0x04000000},  // MEM2: 64 MB, real and simulated,
+        {0x80003124, 0x90000800}, {0x80003128, 0x935E0000},  // and its arena (the end: observed)
+        {0x80003138, 0x00000011},                            // Hollywood's version
+        {0x80003140, 0x0035161F},                            // IOS 53, version 5663
+        {0x80003148, 0x93600000}, {0x8000314C, 0x93620000},  // IOS's own heap
+    };
+    for (const Word& w : kWords) rt::poke32(w.at, w.value);
+    rt::poke32(0x800000CC, region.pal ? 1 : 0);  // the TV: PAL or NTSC
+    rt::poke8(0x8000315C, 0x80);
+    rt::poke16(0x8000315E, 0x0113);
+    rt::poke8(0x80003184, 0x80);  // a disc game
+    // The disc header's first 32 bytes, and the game's four-letter code again.
+    std::memcpy(rt::guest_ptr(0x80000000), disc_header.data(), 32);
+    std::memcpy(rt::guest_ptr(0x80003180), disc_header.data(), 4);
 }
 
 }  // namespace

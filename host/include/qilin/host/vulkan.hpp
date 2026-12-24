@@ -23,6 +23,12 @@ const char* result_name(VkResult r);       // "VK_ERROR_DEVICE_LOST", or "an unk
 // Where die's message goes instead of only stderr: the program's own fatal
 // path (its log), which doesn't return. Unset, die writes to stderr and exits.
 void set_fatal_handler(void (*handler)(const char* message));
+// A line for the log: to the handler, or to stderr without one.
+void set_log_handler(void (*handler)(const char* line));
+void note(const char* format, ...);
+// Waits for a fence the GPU signals when it has finished `what`: said in the log after five seconds,
+// and the end, with what the player can do, after thirty.
+void wait_fence(VkDevice device, VkFence fence, const char* what);
 
 namespace detail {
 // A driver's list can grow between counting and filling it. Discard partial
@@ -79,8 +85,16 @@ struct Gpu {
     bool storage_without_format = false;
     // Anisotropic texture filtering: the most the device allows, or 1 without it.
     float max_anisotropy = 1.0f;
-    // Every device here that could draw (the settings menu offers them).
+    // Every device here that could draw (the settings menu offers them): two of one name are "X" and "X (2)".
     std::vector<std::string> usable;
+    // Why the device the settings name isn't the one drawing (empty: it is, or none is named).
+    std::string not_preferred;
+    // For the start-up log: the driver ("NVIDIA 566.36 (driver version ...), Vulkan 1.3.289, loader
+    // 1.4.304") and every Vulkan layer the loader offers, "<name> (<what it says it is>)". Another
+    // program's implicit layer (an overlay, a recorder, a shader cache: Steam's, OBS's, RivaTuner's...)
+    // is loaded into the game without being asked for.
+    std::string driver;
+    std::vector<std::string> layers;
 
     // `instance_extensions`: what the window system needs (none when headless).
     // `surface`: if given, the queue must be able to present to it.
@@ -92,6 +106,14 @@ struct Gpu {
     // The device to use when it's there (by its name; empty: the best one).
     // Set before create.
     static void prefer(const std::string& name);
+    // Other programs' overlay and capture layers (Steam's overlay and Fossilize, OBS, RivaTuner, Overwolf,
+    // Bandicam, ReShade, Epic's overlay, MangoHud) left out of the game, through the loader's own
+    // switches, for when one stops the game starting. Set before create (it sets the loader's
+    // environment variables for this process).
+    static void leave_out_overlays();
+    static bool overlays_left_out();
+    // Whether a layer's name is one of those (any case).
+    static bool overlay_layer(const std::string& name);
 
     uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) const;
     // Whether saved pipeline cache data (vkGetPipelineCacheData's) is this device's and driver's, by its
@@ -120,8 +142,15 @@ struct Buffer {
     void* mapped = nullptr;
     VkDeviceSize size = 0;
     static Buffer host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    // For what the GPU writes and the processor reads: cached memory where the device has it (reading
+    // uncached memory is many times slower), coherent either way.
+    static Buffer host_readable(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
     void destroy(const Gpu& gpu);
 };
+// (Tests: QILIN_REFUSE_IMAGES=<first>[-<last>], or set_refused_images.) The images asked for by
+// try_create and the like, counted from 1, whose memory is said to be refused.
+void set_refused_images(uint64_t first, uint64_t last);
+bool image_refused();  // counts one, and says whether it is among them
 struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -132,6 +161,10 @@ struct Image {
     // multisampled image's, for drawing into (one level).
     static Image create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage,
                         uint32_t levels = 1, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
+    // The same, but none (no `image`) where the memory for it is refused: for what the game can go on
+    // without, or with a smaller one. Any other failure ends the game as create's does.
+    static Image try_create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage,
+                            uint32_t levels = 1, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
     void destroy(const Gpu& gpu);
 };
 

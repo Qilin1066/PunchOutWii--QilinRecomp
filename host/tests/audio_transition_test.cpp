@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -49,6 +50,62 @@ int main() {
         check(pair[0] == 10000 && pair[1] == -10000, "a ramp finishes across short callbacks");
 
     }
+    // Where the queue runs dry in the middle of a callback, the sound it still had fades out over its
+    // last 2 ms (it stopped where it was and its last value was held down to nothing: a tick); a
+    // start after silence fades in (a square wave started at full swing under a falling offset).
+    for (unsigned rate : {32000u, 48000u}) {
+        AudioTransitions t;
+        t.set_rate(rate);
+        const size_t ramp = rate / 500, n = 4 * ramp;
+        std::vector<int16_t> data(2 * n);
+        const auto square = [&] { for (size_t i = 0; i < n; ++i) data[2 * i] = int16_t(i % 2 ? 12000 : -12000), data[2 * i + 1] = int16_t(-data[2 * i]); };
+        square();
+        t.process(data.data(), n, n);
+        bool rising = true;
+        for (size_t i = 0; i <= ramp; ++i) rising &= std::abs(int(data[2 * i])) <= int(12000 * i / ramp) + 1 && data[2 * i + 1] == -data[2 * i];
+        check(rising && std::abs(int(data[2 * (ramp + 1)])) == 12000, "a start after silence fades in: no full swing in its first 2 ms");
+        square();
+        const size_t valid = 2 * ramp;
+        t.process(data.data(), valid, n);
+        bool falling = std::abs(int(data[2 * (valid - ramp - 1)])) == 12000;
+        for (size_t i = valid - ramp; i < valid; ++i)
+            falling &= std::abs(int(data[2 * i])) < std::abs(int(data[2 * (i - 1)])) && data[2 * i + 1] == -data[2 * i];
+        check(falling && std::abs(int(data[2 * (valid - 1)])) <= 12000 / int(ramp) + 1, "running dry fades the sound's own last 2 ms out");
+        bool quiet = true;
+        for (size_t i = valid; i < n; ++i) quiet &= std::abs(int(data[2 * i])) <= 12000 / int(ramp) + 1;
+        check(quiet && data[2 * (n - 1)] == 0, "and what follows is silence, with no step into it");
+    }
+    // A drop of queued sound (over the cap) goes from what would have played next into what plays
+    // over the crossfade; without one, the jump is left (for AudioTransitions' bridge).
+    for (const size_t fade : {size_t{20}, size_t{0}}) {
+        AudioQueue q(100, 200);
+        q.set_crossfade(fade);
+        std::vector<int16_t> ramp_in(2 * 200), more(2 * 50), out(2 * 100);
+        for (size_t i = 0; i < 200; ++i) ramp_in[2 * i] = int16_t(i * 10), ramp_in[2 * i + 1] = int16_t(-int(i) * 10);
+        for (size_t i = 0; i < 50; ++i) more[2 * i] = int16_t(2000 + i * 10), more[2 * i + 1] = int16_t(-2000 - int(i) * 10);
+        bool dry = false;
+        q.push(ramp_in.data(), 200);
+        q.pull(out.data(), 10, dry);  // (playing; frame 10 is next)
+        const size_t dropped = q.push(more.data(), 50);
+        q.pull(out.data(), 100, dry);
+        if (fade) {
+            bool smooth = true;
+            for (size_t j = 1; j < fade; ++j) smooth &= std::abs(int(out[2 * j]) - out[2 * (j - 1)]) < 200 && out[2 * j + 1] == -out[2 * j];
+            check(dropped == 140 && q.crossfaded() && std::abs(int(out[0]) - 100) < 100 && smooth && std::abs(int(out[2 * (fade - 1)]) - 1690) < 40 &&
+                      out[2 * fade] == 1700,
+                  "a drop over the cap crossfades from the next frame into the kept sound, then leaves it as it is");
+        } else {
+            check(dropped == 140 && !q.crossfaded() && out[0] == 1500, "with no crossfade the drop is a plain jump");
+        }
+        AudioQueue trim(100, 200);
+        trim.set_crossfade(fade);
+        trim.push(ramp_in.data(), 200);
+        trim.pull(out.data(), 10, dry);
+        const bool trimmed = trim.set_limits(50, 60);
+        trim.pull(out.data(), 50, dry);
+        check(trimmed && trim.crossfaded() == (fade != 0) && (fade ? std::abs(int(out[0]) - 100) < 100 : out[0] == 1500),
+              "a trim to a shorter cap crossfades as well");
+    }
     // The volume: a change (the mute when another window takes the focus) reaches the samples over
     // 10 ms, not in one step; full volume leaves them bit for bit.
     for (unsigned rate : {32000u, 48000u}) {
@@ -76,6 +133,69 @@ int main() {
         copy = data;
         g.process(copy.data(), 1);
         check(copy[0] == 5000 && copy[1] == -5000, "a device opened takes the volume at once");
+    }
+    // A change of the game's DMA rate (32028 <-> 48043 Hz): the queued sound is made again at the
+    // new rate, the same time's worth at the same pitch (it was dropped), playing as it was.
+    {
+        constexpr double pi = 3.14159265358979323846;
+        for (const auto& [from, to] : {std::pair{32028u, 48043u}, std::pair{48043u, 32028u}}) {
+            const size_t n = from / 25;  // 40 ms
+            std::vector<int16_t> tone(2 * n);
+            for (size_t i = 0; i < n; ++i)
+                tone[2 * i] = int16_t(std::lround(12000.0 * std::sin(2 * pi * 1000.0 * double(i) / from))), tone[2 * i + 1] = int16_t(-tone[2 * i]);
+            AudioQueue q(n / 2, 4 * n);
+            q.push(tone.data(), n);
+            std::vector<int16_t> first(2);
+            bool dry = false;
+            q.pull(first.data(), 1, dry);  // (playing: the target's worth was there)
+            q.resample(from, to);
+            const size_t m = q.size(), expected = size_t((uint64_t(n - 1) * to + from / 2) / from);
+            check(m + 1 >= expected && m <= expected + 1, "a rate change keeps the queue's length in time");
+            check(q.playing(), "and keeps it playing");
+            std::vector<int16_t> out(2 * m);
+            q.pull(out.data(), m, dry);
+            double worst = 0;
+            for (size_t j = 2; j + 2 < m; ++j) {  // (from the second frame queued, at the new rate)
+                const double want = 12000.0 * std::sin(2 * pi * 1000.0 * (1.0 / from + double(j) / to));
+                worst = std::max({worst, std::fabs(out[2 * j] - want), std::fabs(out[2 * j + 1] + want)});
+            }
+            check(worst < 120.0, "the resampled tone keeps its pitch and its shape (within 1%)");
+        }
+        AudioQueue empty(10, 20);
+        empty.resample(32000, 48000);
+        check(empty.size() == 0 && !empty.playing(), "an empty queue stays empty across a rate change");
+    }
+    // The edges' ramp across a rate change: sound that goes on passes bit for bit (set_rate began
+    // again from silence: a 2 ms dip at every change).
+    {
+        AudioTransitions t;
+        t.set_rate(32000);
+        std::vector<int16_t> data(2 * 200, 9000);
+        t.process(data.data(), 200, 200);  // (the fade in from silence, then steady)
+        t.retime(48000);
+        std::fill(data.begin(), data.end(), int16_t(9000));
+        const auto expected = data;
+        t.process(data.data(), 200, 200);
+        check(data == expected, "a rate change leaves sound that goes on as it is");
+    }
+    // More held ahead while the queue keeps running dry (audio_health.hpp): three dry moments within ten
+    // seconds add 10 ms, four times at most; a minute with none takes 10 ms back, and one that proves too
+    // soon makes the next wait longer. Apart, or a stall no queue covers (a load): nothing is added.
+    {
+        AudioCushion c;
+        check(c.ms(0) == 0 && !c.dry(1'000, 60) && !c.dry(5'000, 60) && c.ms(5'000) == 0, "two dry moments add nothing");
+        check(c.dry(9'000, 60) && c.ms(9'000) == 10, "a third within ten seconds adds 10 ms");
+        check(!c.dry(9'100, 60) && !c.dry(9'200, 60) && c.dry(9'300, 60), "counted afresh after each");
+        for (unsigned i = 0; i < 20; ++i) c.dry(9'400 + i, 60);
+        check(c.ms(9'500) == AudioCushion::kMostMs, "40 ms at most");
+        check(c.ms(69'000) == 40 && c.ms(69'500) == 30 && c.ms(100'000) == 30, "a calm minute takes 10 ms back");
+        c.dry(100'000, 60), c.dry(100'100, 60);
+        check(c.dry(100'200, 60) && c.ms(100'200) == 40 && c.ms(161'000) == 40 && c.ms(220'200) == 30, "too soon: the next wait is longer");
+        AudioCushion apart;
+        bool grew = false;
+        for (uint64_t t = 0; t < 100'000; t += 6'000) grew |= apart.dry(t, 60);
+        for (uint64_t t = 200'000; t < 201'000; t += 100) grew |= apart.dry(t, 400);
+        check(!grew && apart.ms(201'000) == 0, "dry moments apart, and stalls, add nothing");
     }
     std::printf("audio_transition_test: %d failures\n", failures);
     return failures ? 1 : 0;

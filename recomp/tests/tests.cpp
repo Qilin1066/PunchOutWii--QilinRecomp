@@ -2065,6 +2065,60 @@ void test_cfg_switches() {
         CHECK(proven_two(f, 0x80003280, 0x80003288));
         CHECK(std::ranges::find(starts, 0x80003288u) == starts.end());
     }
+    // The table base in rB and the scaled index in rA (lwzx adds the two).
+    {
+        const SwitchCase c{{{0x80003260, 0x28030001},                            // cmplwi r3,1
+                            {0x80003264, P::bc(0x80003264, 12, 1, 0x80003284)},  // bgt default
+                            {0x80003268, 0x3C808000},                            // lis r4,0x8000
+                            {0x8000326C, 0x5465103A},                            // slwi r5,r3,2
+                            {0x80003270, 0x38845040},                            // addi r4,r4,0x5040
+                            {0x80003274, 0x7C05202E},                            // lwzx r0,r5,r4
+                            {0x80003278, mtctr_r0},
+                            {0x8000327C, bctr},
+                            {0x80003280, P::li(3, 0)},
+                            {0x80003284, blr},
+                            {0x80003288, P::li(3, 1)},
+                            {0x8000328C, P::b(0x8000328C, 0x80003284)}},
+                           {0x80003280, 0x80003288}};
+        CHECK(proven_two(run_switch(c), 0x80003280, 0x80003288));
+    }
+    // The same with bgt going to the bctr's own line: it leaves nothing, so nothing is proven; and a
+    // call between the mtctr and the bctr: CTR is the callee's.
+    {
+        SwitchCase c{{{0x80003260, 0x28030001},                            // cmplwi r3,1
+                      {0x80003264, P::bc(0x80003264, 12, 1, 0x8000326C)},  // bgt +8
+                      {0x80003268, 0x60000000},                            // nop
+                      {0x8000326C, 0x3C808000},                            // lis r4,0x8000
+                      {0x80003270, 0x5460103A},                            // slwi r0,r3,2
+                      {0x80003274, 0x38845040},                            // addi r4,r4,0x5040
+                      {0x80003278, 0x7C04002E},                            // lwzx r0,r4,r0
+                      {0x8000327C, mtctr_r0},
+                      {0x80003280, bctr},
+                      {0x80003284, P::li(3, 0)},
+                      {0x80003288, blr},
+                      {0x8000328C, P::li(3, 1)},
+                      {0x80003290, blr}},
+                     {0x80003284, 0x8000328C}};
+        const auto f = run_switch(c);
+        CHECK(f && (f->jtabs.empty() || !f->jtabs[0].proven));
+        c.code[1].second = P::bc(0x80003264, 12, 1, 0x80003288);  // bgt out: proven
+        CHECK(proven_two(run_switch(c), 0x80003284, 0x8000328C));
+    }
+    // A switch on a masked byte, no compare: rlwinm r0,r3,2,29,29 leaves 0 or 4.
+    {
+        const SwitchCase c{{{0x80003260, 0x3C808000},   // lis r4,0x8000
+                            {0x80003264, 0x5460177A},   // rlwinm r0,r3,2,29,29
+                            {0x80003268, 0x38845040},   // addi r4,r4,0x5040
+                            {0x8000326C, 0x7C04002E},   // lwzx r0,r4,r0
+                            {0x80003270, mtctr_r0},
+                            {0x80003274, bctr},
+                            {0x80003278, P::li(3, 0)},
+                            {0x8000327C, blr},
+                            {0x80003280, P::li(3, 1)},
+                            {0x80003284, blr}},
+                           {0x80003278, 0x80003280}};
+        CHECK(proven_two(run_switch(c), 0x80003278, 0x80003280));
+    }
     // The bound check after the shift, and the index register reused for the
     // table's address after the check.
     {
@@ -2304,6 +2358,26 @@ void test_poll_loops() {
     CHECK(!loop({0x800DC7B8, 0x7C831E14, 0x2C000000, 0x4182FFF4}));
     // A wait on the time base is a delay, not a poll of memory: mftb r3; lwz r0,..; cmpw; blt back.
     CHECK(!loop({0x7C6C42E6, 0x800DC7B8, 0x7C001800, 0x4180FFF4}));
+    // stw r3,8(r1) at the foot, lhz r4,10(r1) at the head: the halfword is the stored word's.
+    CHECK(!loop({0xA081000A, 0x800DC7B8, 0x7C030378, 0x90610008, 0x2C000000, 0x4082FFEC}));
+    // A callee that sets r6 on one side of a branch only reads the caller's r6 on the other:
+    // cmpwi r3,0; beq +8; li r6,1; mr r3,r6; blr. And a frameless callee's stack slot is its caller's.
+    {
+        const auto callee = [](std::initializer_list<uint32_t> words) {
+            return [code = std::vector<uint32_t>(words)](uint32_t) {
+                std::vector<std::pair<uint32_t, ppc::Insn>> v;
+                uint32_t a = 0x80002000;
+                for (uint32_t w : code) v.emplace_back(a, ppc::decode(w)), a += 4;
+                return v;
+            };
+        };
+        RegEffects e;
+        CHECK(pure_function(0x80002000, callee({0x2C030000, 0x41820008, 0x38C00001, 0x7CC33378, 0x4E800020}), e));
+        CHECK((e.reads & (1u << 6)) != 0 && (e.reads & (1u << 3)) != 0 && (e.writes & (1u << 6)) != 0);
+        RegEffects load, store;
+        CHECK(!pure_function(0x80002000, callee({0x80610008, 0x4E800020}), load));   // lwz r3,8(r1); blr
+        CHECK(!pure_function(0x80002000, callee({0x90610008, 0x4E800020}), store));  // stw r3,8(r1); blr
+    }
 }
 
 // The helpers behind the overflow-enable forms, the FPSCR instructions, the string forms and the

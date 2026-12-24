@@ -344,6 +344,23 @@ int main() {
         check(call("NANDCreate", path) == 0 && call("NANDDelete", path) == 0, "one of 12 is made");
     }
     {
+        // A save marked read-only (put back from a disc or an archive that keeps the attribute): the safe
+        // copy took it along and couldn't be opened to write, so no save was ever written again.
+        const auto own = saved.parent_path() / "locked.dat";
+        { std::ofstream(own, std::ios::binary) << "locked"; }
+        fs::permissions(own, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/title/00010000/52375050/data/locked.dat");
+        std::memcpy(rt::guest_ptr(buffer + 64), "opened", 6);
+        last_callback_result = 0xEEEEEEEEu;
+        check(call("NANDPrivateSafeOpenAsync", path, info, 3, buffer, 32, 123, block) == 0 && call("NANDWrite", info, buffer + 64, 6) == 6 &&
+                  call("NANDSafeCloseAsync", info, 123, block) == 0,
+              "a safe write of a read-only save");
+        for (auto& fn : pending) fn(cpu);
+        pending.clear();
+        std::ifstream in(own, std::ios::binary);
+        check(last_callback_result == 0 && std::string(std::istreambuf_iterator<char>(in), {}) == "opened", "replaces it");
+    }
+    {
         // Another region's disc (the USA's, an unchecked build): told its own home, its files kept in
         // the one folder every region's disc of the game shares, the European disc's (builds.hpp).
         punchout::build::Running usa = punchout::build::running();

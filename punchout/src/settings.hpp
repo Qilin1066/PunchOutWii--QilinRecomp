@@ -132,6 +132,7 @@ struct Settings {
     unsigned volume = 100;
     bool mute_unfocused = false;
     bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
+    bool pause_asleep = false;        // ... and when the computer has slept (sleep_watch.hpp)
     bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
     // A Nunchuk in the Wii Remote: the game's "Wii Remote and Nunchuk" controls (the cross pad its
     // stick, the punch buttons thrusts of the Nunchuk and the remote: wpad.cpp).
@@ -157,6 +158,7 @@ struct Settings {
     // Session state, never written to the INI. A failed recovery must not
     // let a later menu save or autosave discard the original file.
     bool save_allowed = true;
+    bool first_start = false;  // no settings file was there: the menu says how it is opened
 };
 
 Settings default_settings();
@@ -201,8 +203,12 @@ std::string settings_text(const Settings& s);
 // went wrong is added to `problems` (for the player; the log has it all).
 Settings load_settings(const std::filesystem::path& folder, std::vector<std::string>* problems = nullptr);
 // Write it back (through a temporary file, so a failure leaves the old one);
-// false if it can't be written.
+// false if it can't be written. Left alone when it holds just that already; one
+// edited since it was read is kept beside it as punchout.ini.edited.
 bool save_settings(const std::filesystem::path& folder, const Settings& s);
 std::filesystem::path settings_file(const std::filesystem::path& folder);
+// The settings that aren't the defaults', "section.key = value", for the log and a report: a device's
+// or a screen's own name is only "(set)".
+std::vector<std::string> changed_settings(const Settings& s);
 
 }  // namespace punchout

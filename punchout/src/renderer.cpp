@@ -46,11 +46,17 @@
 #include <set>
 #include <thread>
 #include <unordered_map>
+#include <bit>
+#include <system_error>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "qilin/host/paths.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/thread.hpp"
 #include "qilin/rt/options.hpp"
 #include "qilin/rt/system.hpp"
 #include "shaders.inc"
@@ -305,10 +311,38 @@ struct Renderer::Impl {
         return s;
     }
     // Multisampled colour and depth for the EFB's size (none without multisampling); and their end.
-    void make_samples(Image& color, Image& depth) {
-        if (samples == 1) return;
-        color = Image::create(gpu, efb.width, efb.height, kColor, kSampledColor, 1, VkSampleCountFlagBits(samples));
-        depth = Image::create(gpu, efb.width, efb.height, depth_format, kSampledDepth, 1, VkSampleCountFlagBits(samples));
+    // False, and neither made, where the graphics card hasn't the memory.
+    bool make_samples(Image& color, Image& depth) {
+        if (samples == 1) return true;
+        return make_pair(color, depth, efb.width, efb.height, kSampledColor, kSampledDepth, samples);
+    }
+    // A colour and a depth image, both or neither.
+    bool make_pair(Image& color, Image& depth, uint32_t w, uint32_t h, VkImageUsageFlags color_usage, VkImageUsageFlags depth_usage, uint32_t n = 1) {
+        color = Image::try_create(gpu, w, h, kColor, color_usage, 1, VkSampleCountFlagBits(n));
+        if (color.image) depth = Image::try_create(gpu, w, h, depth_format, depth_usage, 1, VkSampleCountFlagBits(n));
+        if (color.image && depth.image) return true;
+        if (color.image) color.destroy(gpu);
+        color = depth = {};
+        return false;
+    }
+    // Short of graphics memory: what that costs, in the log and for the menu (Renderer::take_notice).
+    std::mutex notice_lock;
+    std::string notice;
+    bool textures_shrunk = false;  // (said once)
+    void went_short(const std::string& what) {
+        rt::log("render: the graphics card is short of memory: %s", what.c_str());
+        const std::lock_guard lock(notice_lock);
+        if (!notice.empty()) notice += "\n";
+        notice += "The graphics card is short of memory: " + what;
+    }
+    // Multisampling given up for this run, the settings' choice left as it is.
+    void refuse_samples() {
+        went_short(std::to_string(samples) + "x multisampling is off for now (a lower internal resolution needs less).");
+        for (uint32_t c = 2; c <= 8; c *= 2)
+            if (c >= samples) sample_counts &= ~VkSampleCountFlags(c);
+        samples = 1;
+        wanted_samples = supported_samples(wanted_samples);
+        max_samples = supported_samples(8);
     }
     void destroy_samples(Image& color, Image& depth) {
         if (color.image) color.destroy(gpu), depth.destroy(gpu);
@@ -400,6 +434,7 @@ struct Renderer::Impl {
     // start of its drawing (start_wanted), for its pictures between to start from (start_kept).
     Image start_color, start_depth;
     bool start_wanted = false, start_kept = false;
+    bool between_refused = false;  // no memory for the pictures between frames' images: none this run
     Slot between[2];
     unsigned between_slot = 0, between_next = 0;
     Image efb_between, efb_depth_between, between_xfb[3];
@@ -518,6 +553,12 @@ struct Renderer::Impl {
     bool fsr3_fg_wanted = false;  // ... its frame generation for the pictures between frames
     float fsr3_sharpness = 0.8f;
     int fsr3_ready = -1, fg_ready = -1;  // made (1), not on this device (0), not tried yet (-1)
+    // FSR 3's pipelines (the upscaler's, and frame generation's when wanted) made on a thread of
+    // their own from its first frame on (fsr3_on), so the first 3D scene doesn't wait for them; taken
+    // up (fsr3_join) before anything else of FSR 3's is called.
+    std::thread fsr3_warm;
+    int fg_warm = -1;
+    std::string fg_warm_why;
     uint32_t fsr3_off_frames = 0;  // frames since FSR 3 was turned off (release_fsr3)
     bool fsr3_released = true;     // its images given back (or never made)
     host::fsr3::Inputs fsr3_inputs;      // the motion image and the upscaler's output
@@ -564,9 +605,49 @@ struct Renderer::Impl {
         if (Image found = spare(w, h, levels, usage, shown); found.image) return found;
         gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
         const uint64_t t0 = gx::now_ns();
-        Image made = pooled(usage) ? create_pooled(w, h, levels, usage) : Image::create(gpu, w, h, kColor, usage, levels);
+        const auto make = [&] { return pooled(usage) ? create_pooled(w, h, levels, usage) : Image::try_create(gpu, w, h, kColor, usage, levels); };
+        Image made = make();
+        if (!made.image) {  // no memory: what is only kept for later goes first
+            {
+                const std::lock_guard lock(image_lock);
+                for (Spare& sp : spares)
+                    if (sp.image.image != shown) destroy_image(sp.image);
+                std::erase_if(spares, [](const Spare& sp) { return !sp.image.image; });
+            }
+            made = make();
+        }
         frame_cost.images++, frame_cost.image_ns += gx::now_ns() - t0;
         return made;
+    }
+    // obtain, at half the size, and half again, until there is memory for it: what is drawn into it or
+    // read from it goes by its share of the whole, so the picture only loses sharpness.
+    Image obtain_copy(uint32_t& w, uint32_t& h, VkImageUsageFlags usage) {
+        for (;; w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+            if (Image im = obtain(w, h, 1, usage); im.image) return im;
+            if (!std::exchange(textures_shrunk, true)) went_short("some pictures are drawn less sharp (a lower internal resolution needs less).");
+            if (w == 1 && h == 1) host::die("Vulkan: the graphics card has no memory left for the smallest image");
+        }
+    }
+    // The top level of `t` left out: its next one is the largest, or it is averaged down where it has no other.
+    static void halve(gx::Texture& t) {
+        const uint32_t w = std::max(1u, t.width / 2), h = std::max(1u, t.height / 2);
+        if (t.levels > 1) {
+            t.rgba.erase(t.rgba.begin(), t.rgba.begin() + std::ptrdiff_t(size_t(t.width) * t.height * 4));
+            --t.levels;
+            t.lod_shift = int8_t(std::max(t.lod_shift - 1, -15));
+        } else {
+            std::vector<uint8_t> out(size_t(w) * h * 4);
+            for (uint32_t y = 0; y < h; ++y)
+                for (uint32_t x = 0; x < w; ++x)
+                    for (uint32_t c = 0; c < 4; ++c) {
+                        const auto at = [&](uint32_t px, uint32_t py) {
+                            return unsigned(t.rgba[(size_t(std::min(py, t.height - 1)) * t.width + std::min(px, t.width - 1)) * 4 + c]);
+                        };
+                        out[(size_t(y) * w + x) * 4 + c] = uint8_t((at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+                    }
+            t.rgba = std::move(out);
+        }
+        t.width = w, t.height = h;
     }
     // Which images are placed in the shared blocks: the game's textures, and (unless
     // PUNCHOUT_POOL_COPIES=0) the EFB copies and frame buffer copies, which are drawn into once
@@ -612,6 +693,7 @@ struct Renderer::Impl {
             gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
             gx::recorder_stats().images_ahead.fetch_add(1, std::memory_order_relaxed);
             im = create_pooled(t.width, t.height, t.levels, kUploaded);
+            if (!im.image) return;  // (no memory: upload() sees to it)
         }
         std::lock_guard lock(image_lock);
         t.made = ++next_ahead;
@@ -735,16 +817,18 @@ struct Renderer::Impl {
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
         ici.usage = usage;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        check(vkCreateImage(gpu.device, &ici, nullptr, &im.image), "vkCreateImage");
+        if (vkCreateImage(gpu.device, &ici, nullptr, &im.image) != VK_SUCCESS) return Image::try_create(gpu, w, h, kColor, usage, levels);
         VkMemoryRequirements req;
         vkGetImageMemoryRequirements(gpu.device, im.image, &req);
         Placed where{};
+        const bool refused = host::image_refused();  // (tests)
         std::unique_lock lock(image_lock);
-        if (req.size > (usage == kUploaded ? kPooledMost : kPooledCopyMost) || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
+        if (refused || req.size > (usage == kUploaded ? kPooledMost : kPooledCopyMost) || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
                                              std::max<VkDeviceSize>(req.alignment, 1), where)) {
             lock.unlock();
             vkDestroyImage(gpu.device, im.image, nullptr);
-            return Image::create(gpu, w, h, kColor, usage, levels);
+            if (refused) return {};
+            return Image::try_create(gpu, w, h, kColor, usage, levels);
         }
         placed[im.image] = where;
         const VkDeviceMemory memory = blocks[where.block].memory;
@@ -845,9 +929,15 @@ struct Renderer::Impl {
             samples = wanted_samples = supported_samples(wanted_samples);
             if (samples > 1) rt::log("render: %ux multisampling (the device has up to %ux)", samples, max_samples);
         }
-        efb = Image::create(gpu, kEfbWidth * scale, kEfbHeight * scale, kColor, kEfbUsage);
-        efb_depth = Image::create(gpu, kEfbWidth * scale, kEfbHeight * scale, depth_format, kDepthUsage);
-        make_samples(efb_ms, efb_depth_ms);
+        // The largest internal resolution there is memory for, up to the one asked for (an 8x saved in
+        // the settings of a card without the memory for it ended the game at every start).
+        const unsigned asked = scale;
+        while (!make_pair(efb, efb_depth, kEfbWidth * scale, kEfbHeight * scale, kEfbUsage, kDepthUsage)) {
+            if (scale == 1) host::die("Vulkan: the graphics card hasn't the memory for the game's picture at its smallest");
+            --scale;
+        }
+        if (scale != asked) went_short("the internal resolution is " + std::to_string(scale) + "x this time, not " + std::to_string(asked) + "x (the setting is kept).");
+        if (!make_samples(efb_ms, efb_depth_ms)) refuse_samples();
         white = Image::create(gpu, 1, 1, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         {
             uint32_t qn = 0;
@@ -962,7 +1052,7 @@ struct Renderer::Impl {
     template <class F>
     void one_time(F&& record) {
         Slot& s = slots[0];
-        check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        host::wait_fence(gpu.device, s.fence, "a frame");
         check(vkResetFences(gpu.device, 1, &s.fence), "vkResetFences");
         check(vkResetCommandBuffer(s.cmd, 0), "vkResetCommandBuffer");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1261,7 +1351,10 @@ struct Renderer::Impl {
             for (size_t i; (i = next.fetch_add(1)) < n;) make(i);
         };
         std::vector<std::thread> helpers;
-        for (unsigned t = 1; t < threads; ++t) helpers.emplace_back(work);
+        try {
+            for (unsigned t = 1; t < threads; ++t) helpers.push_back(rt::start_thread(work));
+        } catch (const std::system_error&) {  // (no more threads to be had: those there are, and this one)
+        }
         work();
         for (std::thread& t : helpers) t.join();
     }
@@ -1376,7 +1469,12 @@ struct Renderer::Impl {
             build();
             finish_boot_ubers();
         } else {
-            boot_ubers = std::thread(std::move(build));
+            try {
+                boot_ubers = rt::start_thread(build);
+            } catch (const std::system_error&) {  // (no thread to be had: here, then)
+                build();
+                finish_boot_ubers();
+            }
         }
     }
     // The boot thread's ubershader pipelines, taken in (waited for if it hasn't finished): before
@@ -1621,7 +1719,7 @@ struct Renderer::Impl {
         const VkResult result = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
         if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size())
             return {keys_written, false};
-        return {keys_written, host::cache_file::write(cache_path, {data.data(), size})};
+        return {keys_written, host::cache_file::write_sealed(cache_path, {data.data(), size})};
     }
 
     // The pipeline cache, from disk if there (the driver checks it's its own
@@ -1637,17 +1735,21 @@ struct Renderer::Impl {
             remove_stale_cache_temporaries(host::user_folder());
             if (FILE* f = rt::open_file(cache_path, "rb")) {
                 char buf[65536];
-                for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
+                // (Up to 1 GB: a longer file is no cache of this game's.)
+                for (size_t n; data.size() < (1u << 30) && (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
                 std::fclose(f);
             }
         }
-        if (!data.empty() && !gpu.pipeline_cache_fits(data.data(), data.size())) {
+        // (Its hash first: a driver looks at the header alone, and one given damaged data may crash, at
+        // every start. A file of an earlier version, without one, is taken as it is.)
+        std::string_view saved = host::cache_file::unsealed({data.data(), data.size()}).value_or(std::string_view{});
+        if (!data.empty() && !gpu.pipeline_cache_fits(saved.data(), saved.size())) {
             rt::log("render: the saved pipelines are another GPU's or driver's, or damaged: starting without them");
-            data.clear();
+            saved = {};
         }
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        ci.initialDataSize = data.size();
-        ci.pInitialData = data.empty() ? nullptr : data.data();
+        ci.initialDataSize = saved.size();
+        ci.pInitialData = saved.empty() ? nullptr : saved.data();
         if (vkCreatePipelineCache(gpu.device, &ci, nullptr, &pipeline_cache) != VK_SUCCESS) {
             ci.initialDataSize = 0;  // a damaged file: start empty
             ci.pInitialData = nullptr;
@@ -1665,9 +1767,20 @@ struct Renderer::Impl {
                 warm_workers = static_cast<unsigned>(std::clamp(*w, 1, int(n)));
                 all_warm_at = std::chrono::steady_clock::time_point::max();
             }
-            for (unsigned i = 0; i < n; ++i) spec_workers.emplace_back([this, i] { compile_specialized(i); });
+            // (No thread to be had for one: fewer, or none, and the shared shader draws in their place.)
+            try {
+                for (unsigned i = 0; i < n; ++i) spec_workers.push_back(rt::start_thread([this, i] { compile_specialized(i); }));
+            } catch (const std::system_error&) {
+                rt::log("render: only %zu of %u threads for compiling pipelines could be started", spec_workers.size(), n);
+            }
         }
-        if (specialize != Specialize::kOff) saver = std::thread([this] { save_loop(); });
+        // (Without its thread the pipelines are saved as the game ends: save_now.)
+        if (specialize != Specialize::kOff) {
+            try {
+                saver = rt::start_thread([this] { save_loop(); });
+            } catch (const std::system_error&) {
+            }
+        }
     }
     void stop_specialization() {
         {
@@ -1831,9 +1944,17 @@ struct Renderer::Impl {
         ensure(s.staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         VkDeviceSize at = 0;
         for (auto& t : list) {
-            std::memcpy(static_cast<uint8_t*>(s.staging.mapped) + at, t.rgba.data(), t.rgba.size());
             Image im = take_ahead(t);
-            if (!im.image) im = obtain(t.width, t.height, t.levels, kUploaded);
+            while (!im.image) {
+                im = obtain(t.width, t.height, t.levels, kUploaded);
+                if (im.image) break;
+                // (No memory for it, a texture pack's large replacement most often: half its size, and
+                // half again. Its draws read it by its share of the whole, so only sharpness is lost.)
+                if (t.width == 1 && t.height == 1) host::die("Vulkan: the graphics card has no memory left for the smallest texture");
+                if (!std::exchange(textures_shrunk, true)) went_short("some textures are drawn less sharp (a texture pack or a high internal resolution takes much of it).");
+                halve(t);
+            }
+            std::memcpy(static_cast<uint8_t*>(s.staging.mapped) + at, t.rgba.data(), t.rgba.size());
             host::transition(cmd, im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             std::vector<VkBufferImageCopy> regions;
             VkDeviceSize off = at;
@@ -1952,19 +2073,22 @@ struct Renderer::Impl {
         if (picture && !c.to_xfb) return clear_after(cmd, c);
         vkCmdEndRendering(cmd);
         barrier(cmd);
-        const uint32_t w = std::max(1u, c.dest_width * scale), h = std::max(1u, c.dest_height * scale);
+        uint32_t w = std::max(1u, c.dest_width * scale), h = std::max(1u, c.dest_height * scale);
         Image* target;
         if (c.to_xfb) {
             Image& x = picture ? *picture : xfbs[c.dest & 0x1FFFFFFFu];
+            // (One made smaller for want of memory stays: not tried again at every frame.)
+            const bool halved = x.image && textures_shrunk && x.width < w && x.height < h && x.width == std::max(1u, w >> std::bit_width(w / x.width - 1));
+            if (halved) w = x.width, h = x.height;
             if (x.width != w || x.height != h) {
                 if (x.image) s.garbage.push_back({x, kXfb, 0});
-                x = obtain(w, h, 1, kXfb);
+                x = obtain_copy(w, h, kXfb);
             }
             target = &x;
         } else {
             auto old = textures.find(c.texture);
             if (old != textures.end()) s.garbage.push_back(old->second);
-            textures[c.texture] = {obtain(w, h, 1, kCopied), kCopied, 0};
+            textures[c.texture] = {obtain_copy(w, h, kCopied), kCopied, 0};
             target = &textures[c.texture].image;
         }
         host::transition(cmd, target->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -2011,7 +2135,7 @@ struct Renderer::Impl {
         host::transition(cmd, target->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          c.to_xfb ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (copy_dumps && !c.to_xfb) {  // PUNCHOUT_PROBE: this copy's texture, as the draws after it sample it
-            CopyDump dmp{Buffer::host_visible(gpu, VkDeviceSize(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT), w, h, c.format};
+            CopyDump dmp{Buffer::host_readable(gpu, VkDeviceSize(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT), w, h, c.format};
             host::transition(cmd, target->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy r{};
             r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -2185,7 +2309,7 @@ struct Renderer::Impl {
         Image old_ms = efb_ms, old_depth_ms = efb_depth_ms;
         samples = want;
         efb_ms = efb_depth_ms = {};
-        make_samples(efb_ms, efb_depth_ms);
+        if (!make_samples(efb_ms, efb_depth_ms)) refuse_samples();
         one_time([&](VkCommandBuffer cmd) {
             barrier(cmd);
             clear_samples(cmd, efb_ms, efb_depth_ms, nullptr);
@@ -2273,13 +2397,13 @@ struct Renderer::Impl {
         // Pictures between frames read the slots' buffers, sets and images: none may be left drawing.
         if (held) {
             const VkFence fences[2] = {between[0].fence, between[1].fence};
-            check(vkWaitForFences(gpu.device, 2, fences, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+            for (VkFence fence : fences) host::wait_fence(gpu.device, fence, "a picture between frames");
         }
         if (keep_replay) replay.assign(f.draws.size(), Replay{});
         slot = (slot + 1) % slot_count();
         Slot& s = slots[slot];
         const uint64_t w0 = gx::now_ns();  // the GPU finishing the frame slot_count() frames back
-        check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        host::wait_fence(gpu.device, s.fence, "a frame");
         gx::recorder_stats().gpu_wait_ns.fetch_add(gx::now_ns() - w0, std::memory_order_relaxed);
         frame_cost.wait_ns += gx::now_ns() - w0;
         if (timed[slot]) {  // the frame this slot drew last: done (its fence passed)
@@ -2320,7 +2444,7 @@ struct Renderer::Impl {
             vkCmdResetQueryPool(cmd, timestamps, slot * 2, 2);
             vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestamps, slot * 2);
         }
-        if (keep_replay && start_wanted) keep_start(cmd);  // (before anything of this frame is drawn)
+        if (keep_replay && start_wanted) start_wanted = keep_start(cmd);  // (before anything of this frame is drawn)
         upload(cmd, s, f.textures);
         barrier(cmd);
 
@@ -2390,7 +2514,7 @@ struct Renderer::Impl {
             }
         }
         Buffer probe_buf;
-        if (probing) probe_buf = Buffer::host_visible(gpu, VkDeviceSize(f.packets.size() + 1) * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (probing) probe_buf = Buffer::host_readable(gpu, VkDeviceSize(f.packets.size() + 1) * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         size_t probe_i = 0;
         const auto probe = [&](size_t at_slot) {
             vkCmdEndRendering(cmd);
@@ -2616,7 +2740,16 @@ struct Renderer::Impl {
     // rest of the run. Given back once it has stayed off for five seconds of frames (not at once:
     // a player trying it on and off doesn't wait for them made again each time); made again when
     // it's turned on, as at the first time.
+    void fsr3_join() {
+        if (!fsr3_warm.joinable()) return;
+        fsr3_warm.join();
+        if (const int made = std::exchange(fg_warm, -1); made >= 0 && fg_ready < 0) {
+            fg_ready = made;
+            if (!fg_ready) rt::log("render: FSR 3 frame generation is off: %s", fg_warm_why.c_str());
+        }
+    }
     void release_fsr3() {
+        fsr3_join();
         vkDeviceWaitIdle(gpu.device);
         host::fsr3_upscale_release();
         if (fg_ready == 1) host::fsr3_fg_release();
@@ -2644,7 +2777,7 @@ struct Renderer::Impl {
             dev.gpu = gpu.physical, dev.device = gpu.device, dev.cache = pipeline_cache;
             dev.storage_without_format = gpu.storage_without_format;
             host::fsr3_upscale_init(dev);
-            if (!host::fsr3_upscale_available()) why = "no FSR 3 upscaler (its formats or features)";
+            (void)host::fsr3_upscale_available(&why);
             if (why.empty() && !fsr3_inputs.init(gpu.physical, gpu.device, pipeline_cache, slot_count(), &why)) fsr3_inputs.destroy();
             if (why.empty() && !make_motion()) why = "no motion pipelines";
             fsr3_ready = why.empty() ? 1 : 0;
@@ -2654,6 +2787,19 @@ struct Renderer::Impl {
             vkGetPhysicalDeviceFormatProperties(gpu.physical, depth_format, &fp);
             const VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
             depth_blits = (fp.optimalTilingFeatures & blit) == blit;
+            if (fsr3_ready == 1) {
+                // (The pipeline cache is safe to share with the threads compiling the game's pipelines.
+                // No thread to be had: made as the first scene needs them.)
+                const bool fg = fsr3_fg_wanted && fg_ready < 0;
+                const uint32_t n_slots = slot_count();
+                try {
+                    fsr3_warm = rt::start_thread([this, fg, n_slots] {
+                        host::fsr3_upscale_prepare();
+                        if (fg) fg_warm = host::fsr3_fg_init(gpu.physical, gpu.device, pipeline_cache, n_slots, &fg_warm_why) ? 1 : 0;
+                    });
+                } catch (const std::system_error&) {
+                }
+            }
         }
         return fsr3_ready == 1;
     }
@@ -2811,11 +2957,18 @@ struct Renderer::Impl {
         return r.extent.width && r.extent.height;
     }
 
+    // FSR 3 given up for this run, for want of memory for one of its images.
+    void refuse_fsr3() {
+        went_short("FSR 3 is off for now (a lower internal resolution needs less).");
+        fsr3_ready = 0;
+    }
     // A render-size image in GENERAL, made (again) where it isn't that size; true if it was.
+    // (False too where there is no memory for it: `im` has no image then.)
     bool small_image(VkCommandBuffer cmd, Slot& s, Image& im, VkFormat format, VkImageUsageFlags usage) {
         if (im.image && im.width == scene.w && im.height == scene.h) return false;
         if (im.image) s.garbage.push_back({im, 0, 0});
-        im = Image::create(gpu, scene.w, scene.h, format, usage);
+        im = Image::try_create(gpu, scene.w, scene.h, format, usage);
+        if (!im.image) return false;
         host::transition(cmd, im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                          host::is_depth(format) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
         return true;
@@ -2828,6 +2981,12 @@ struct Renderer::Impl {
         vkCmdEndRendering(cmd);
         small_image(cmd, s, fsr3_color_small, kColor, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         small_image(cmd, s, fsr3_depth_small, depth_format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        if (!fsr3_color_small.image || !fsr3_depth_small.image) {  // (this frame is drawn whole, as without FSR 3)
+            refuse_fsr3();
+            scene.on = false;
+            begin_efb(cmd);
+            return;
+        }
         barrier(cmd);
         VkImageBlit b{};
         b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -2870,10 +3029,15 @@ struct Renderer::Impl {
         wr.pBufferInfo = &bufi;
         vkUpdateDescriptorSets(gpu.device, 1, &wr, 0, nullptr);
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-        mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        // (The depth attachment is stored as well: the camera's motion pass and finish_scene's copy of
+        // it read the depth, and must be done before the depth tests' stores, or a write follows a read
+        // unordered.)
+        mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT;
         mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        mb.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+        mb.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                          VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        mb.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                           VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dep.memoryBarrierCount = 1;
         dep.pMemoryBarriers = &mb;
@@ -2941,18 +3105,23 @@ struct Renderer::Impl {
     // from the scene's colour, depth and motion into its output, which is copied over the whole EFB;
     // upscaling, the scene's depth is scaled up over the EFB's too, for what's drawn after.
     void finish_scene(VkCommandBuffer cmd, Slot& s, const gx::Frame& f, VkDescriptorSet now_set) {
+        fsr3_join();
         vkCmdEndRendering(cmd);
         if (fsr3_inputs.needs_images(scene.w, scene.h, efb.width, efb.height)) {
             vkDeviceWaitIdle(gpu.device);  // (the old images may be read by a frame still drawing)
             if (!fsr3_inputs.make_images(cmd, scene.w, scene.h, efb.width, efb.height)) {
-                rt::log("render: FSR 3 is off: its images couldn't be made");
-                fsr3_ready = 0;
+                refuse_fsr3();
                 begin_efb(cmd);
                 return;
             }
             scene.reset = true;
         }
         small_image(cmd, s, fsr3_depth_small, depth_format, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        if (!fsr3_depth_small.image) {
+            refuse_fsr3();
+            begin_efb(cmd);
+            return;
+        }
         barrier(cmd);
         VkImageCopy c{};
         c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
@@ -3009,6 +3178,7 @@ struct Renderer::Impl {
     // then that copied to a picture as `c` copies the EFB (fg_picture). Inside the EFB's rendering.
     void make_between(VkCommandBuffer cmd, Slot& s, const gx::Copy& c, uint64_t serial) {
         fg_picture = nullptr;
+        fsr3_join();
         if (fg_ready < 0) {
             std::string why;
             fg_ready = host::fsr3_fg_init(gpu.physical, gpu.device, pipeline_cache, slot_count(), &why) ? 1 : 0;
@@ -3019,8 +3189,16 @@ struct Renderer::Impl {
         if (!fg_out.image || fg_out.width != efb.width || fg_out.height != efb.height) {
             vkDeviceWaitIdle(gpu.device);
             if (fg_out.image) fg_out.destroy(gpu), fg_with_hud.destroy(gpu);
-            fg_with_hud = Image::create(gpu, efb.width, efb.height, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-            fg_out = Image::create(gpu, efb.width, efb.height, kColor, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            fg_with_hud = Image::try_create(gpu, efb.width, efb.height, kColor, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            fg_out = Image::try_create(gpu, efb.width, efb.height, kColor, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            if (!fg_with_hud.image || !fg_out.image) {
+                if (fg_with_hud.image) fg_with_hud.destroy(gpu);
+                if (fg_out.image) fg_out.destroy(gpu);
+                went_short("FSR 3's frame generation is off for now (a lower internal resolution needs less).");
+                fg_ready = 0;
+                begin_efb(cmd);
+                return;
+            }
             host::transition(cmd, fg_with_hud.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             host::transition(cmd, fg_out.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         }
@@ -3071,20 +3249,26 @@ struct Renderer::Impl {
     // The EFB as this frame starts (colour and depth), into start_color and start_depth.
     // With multisampling, the samples (a frame's last pass resolves nothing): start_color and
     // start_depth are multisampled too, and a picture between copies them into its own samples.
-    void keep_start(VkCommandBuffer cmd) {
+    // False: no memory for them.
+    bool keep_start(VkCommandBuffer cmd) {
+        if (between_refused) return false;
         const bool fresh = !start_color.image;
         if (fresh) {
-            if (samples > 1) {
-                make_samples(start_color, start_depth);
-            } else {
-                start_color = Image::create(gpu, efb.width, efb.height, kColor, kEfbUsage);
-                start_depth = Image::create(gpu, efb.width, efb.height, depth_format, kDepthUsage);
+            if (!(samples > 1 ? make_samples(start_color, start_depth)
+                              : make_pair(start_color, start_depth, efb.width, efb.height, kEfbUsage, kDepthUsage))) {
+                refuse_between();
+                return false;
             }
             host::transition(cmd, start_color.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             host::transition(cmd, start_depth.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
         }
         if (samples > 1) copy_whole(cmd, efb_ms, efb_depth_ms, start_color, start_depth);
         else copy_whole(cmd, efb, efb_depth, start_color, start_depth);
+        return true;
+    }
+    void refuse_between() {
+        if (std::exchange(between_refused, true)) return;
+        went_short("the frame rate is the game's own for now, with no pictures between its frames (a lower internal resolution needs less).");
     }
     // Colour and depth images of the EFB's size, all in GENERAL layout, from one pair to the other.
     void copy_whole(VkCommandBuffer cmd, const Image& from_color, const Image& from_depth, const Image& to_color, const Image& to_depth) {
@@ -3103,7 +3287,7 @@ struct Renderer::Impl {
         // Finish them before an ordinary frame can reuse either slot.
         if (held) {
             const VkFence fences[2] = {between[0].fence, between[1].fence};
-            check(vkWaitForFences(gpu.device, 2, fences, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+            for (VkFence fence : fences) host::wait_fence(gpu.device, fence, "a picture between frames");
         }
         if (held_prev) gx::recycle_frame(std::move(held_prev));
         if (held) gx::recycle_frame(std::move(held));
@@ -3163,6 +3347,9 @@ struct Renderer::Impl {
         }
         between_clear = last;
         can_blend = blender.pair(*held_prev, *held);
+        // (Nothing moved since the frame before: the frame is shown again, not drawn again. Not said:
+        // a scene can stand still every other frame.)
+        if (!can_blend && blender.counts().still) return;
         because(can_blend ? 0 : 21, can_blend ? "drawn" : "none, nothing pairs with the frame before (a change of scene)");
     }
 
@@ -3179,7 +3366,7 @@ struct Renderer::Impl {
         // itself, so where a tick's first picture came early (144 and 165 Hz, 300 Hz) the pictures
         // went newest, half way, newest, everything jumping back and forth.
         if (fsr3_div > 0.0f && fsr3_ready != 0) return held && phase < 0.75f ? fg_picture : nullptr;
-        if (!held || !can_blend) return nullptr;
+        if (!held || !can_blend || between_refused) return nullptr;
         between_next = (between_next + 1) % 3;
         return draw_picture(phase, between_xfb[between_next]);
     }
@@ -3189,7 +3376,7 @@ struct Renderer::Impl {
         const gx::Frame& f = *held;
         between_slot ^= 1u;
         Slot& s = between[between_slot];
-        check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        host::wait_fence(gpu.device, s.fence, "a frame");
         recycle(s);  // (a picture made again at a new size left its old image here)
         const unsigned q = 2 * kMaxSlots + 2 * between_slot;
         if (between_timed[between_slot]) {
@@ -3204,9 +3391,12 @@ struct Renderer::Impl {
         ensure(s.states, std::max<size_t>(1, f.states.size()) * sizeof(gx::State), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         blender.states(f, phase, static_cast<gx::State*>(s.states.mapped));
         if (!efb_between.image) {
-            efb_between = Image::create(gpu, efb.width, efb.height, kColor, kEfbUsage);
-            efb_depth_between = Image::create(gpu, efb.width, efb.height, depth_format, kDepthUsage);
-            make_samples(efb_ms_between, efb_depth_ms_between);
+            const bool made = make_pair(efb_between, efb_depth_between, efb.width, efb.height, kEfbUsage, kDepthUsage);
+            if (!made || !make_samples(efb_ms_between, efb_depth_ms_between)) {
+                if (made) efb_between.destroy(gpu), efb_depth_between.destroy(gpu);
+                refuse_between();
+                return nullptr;
+            }
             one_time([&](VkCommandBuffer c) {
                 host::transition(c, efb_between.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
                 host::transition(c, efb_depth_between.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -3345,6 +3535,7 @@ struct Renderer::Impl {
         for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2]}) destroy_image(*x);
         for (Image* x : {&fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
             if (x->image) x->destroy(gpu);
+        fsr3_join();
         host::fsr3_fg_shutdown();
         host::fsr3_upscale_shutdown();
         fsr3_inputs.destroy();
@@ -3422,6 +3613,11 @@ void Renderer::set_fsr3(Fsr3 mode, bool frame_generation, float sharpness) {
     m.fsr3_sharpness = std::clamp(sharpness, 0.0f, 1.0f);
 }
 void Renderer::finished(std::unique_ptr<gx::Frame> frame) { impl_->finished(std::move(frame)); }
+unsigned Renderer::scale() const { return impl_->scale; }
+std::string Renderer::take_notice() {
+    const std::lock_guard lock(impl_->notice_lock);
+    return std::exchange(impl_->notice, {});
+}
 unsigned Renderer::msaa() const { return impl_->wanted_samples; }
 unsigned Renderer::max_msaa() const { return impl_->max_samples; }
 bool Renderer::fsr3_holding() const { return impl_->fsr3_ready == 1 && !impl_->fsr3_released; }

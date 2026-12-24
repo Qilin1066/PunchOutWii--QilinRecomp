@@ -56,7 +56,7 @@ enum : uint16_t {
     kLeft = 0x0001, kRight = 0x0002, kDown = 0x0004, kUp = 0x0008, kPlus = 0x0010,
     kTwo = 0x0100, kOne = 0x0200, kB = 0x0400, kA = 0x0800, kMinus = 0x1000, kZ = 0x2000, kC = 0x4000, kHome = 0x8000,
 };
-constexpr int16_t kOneG = 104;  // the accelerometer's 1 g, as Dolphin's default calibration gives it
+constexpr int16_t kOneG = 104;  // the accelerometer's 1 g. A real remote keeps its own in its calibration: the reports and WPADGetAccGravityUnit only have to agree
 constexpr uint64_t kSampleTicks = kTimerHz / 200;  // the remote reports at 200 Hz
 constexpr uint64_t kQueuedSamples = 8;  // At most 40 ms of reports await guest interrupt delivery.
 
@@ -395,31 +395,34 @@ void WPADGetAccGravityUnit(Cpu& c) {  // (chan, type, WPADAcc*): 1 g on each axi
     }
 }
 
-// ---- the pointer: the two lights of the sensor bar as the remote's camera
-// sees them when it points where the player points. The geometry is
-// Dolphin's camera emulation (WiimoteEmu/Camera.cpp): a 1024x768 camera with
-// a 42 by 31.5 degree view, the bar's lights 20 cm apart, seen from 2 m; the
-// remote turns to point. Each object is x, y (camera pixels), a size and a trace id.
+// ---- the pointer ----
+// What the remote's camera sees of the sensor bar: four objects of 8 bytes at `at` (already zero), each
+// x, y and size (16 bits), then the light's number. The bar's two lights are the first two objects, and
+// one outside the camera's 1024 by 768 picture stays zero. The player stands 2 m from the bar, whose
+// lights are 20 cm apart, and turns the remote with the pointer (thousandths of half the screen, y up):
+// turned right and up, it sees the lights further left and down in its picture. The lens and the turn
+// are those that put the game's own cursor where the pointer is: change them only together.
 void write_dots(uint32_t at, uint32_t ch) {
-    if (ch >= 2 || (ch == 0 && !g_pointer_on.load(std::memory_order_relaxed))) return;  // pointing off the screen: no lights
-    constexpr double kPi = 3.14159265358979323846, kDeg = kPi / 180.0;
-    constexpr double kDistance = 2.0, kHalfSeparation = 0.1;
-    const double px = (ch == 0 ? g_pointer_x : g_pointer2_x).load(std::memory_order_relaxed) / 1000.0,
-                 py = (ch == 0 ? g_pointer_y : g_pointer2_y).load(std::memory_order_relaxed) / 1000.0;
-    // Measured against the game's cursor: 8.7 degrees either way spans the
-    // screen, and with the bar below the TV (the console's default) the
-    // remote points 4.5 degrees up to reach the middle.
-    const double yaw = px * 8.7 * kDeg, pitch = (py * 8.7 + 4.5) * kDeg;
-    const double tx = std::tan(21.0 * kDeg), ty = std::tan(15.75 * kDeg);
-    for (int i = 0; i < 2; ++i) {
-        const double led = i == 0 ? -kHalfSeparation : kHalfSeparation;
-        const double a = std::atan2(led, kDistance) + yaw, b = -pitch;
-        const double x = (1.0 - std::tan(a) / tx) * 512.0, y = (1.0 - std::tan(b) / ty) * 384.0;
-        if (x < 0 || x >= 1024 || y < 0 || y >= 768) continue;
-        rt::poke16(at + 8 * i, static_cast<uint16_t>(std::lround(x)));
-        rt::poke16(at + 8 * i + 2, static_cast<uint16_t>(std::lround(y)));
-        rt::poke16(at + 8 * i + 4, 2);  // size, as at 2 m
-        rt::poke8(at + 8 * i + 6, static_cast<uint8_t>(i));
+    if (ch > 1 || (ch == 0 && !g_pointer_on.load(std::memory_order_relaxed))) return;
+    const double x = (ch == 0 ? g_pointer_x : g_pointer2_x).load(std::memory_order_relaxed) / 1000.0;
+    const double y = (ch == 0 ? g_pointer_y : g_pointer2_y).load(std::memory_order_relaxed) / 1000.0;
+    constexpr double kDegree = 3.14159265358979323846 / 180.0;
+    constexpr double kHalfWidth = 512, kHalfHeight = 384;                      // the picture, in pixels
+    constexpr double kLensAcross = 21 * kDegree, kLensDown = 15.75 * kDegree;  // what half of it covers
+    constexpr double kTurn = 8.7 * kDegree;     // the remote's turn when it points at the screen's edge
+    constexpr double kTilt = 4.5 * kDegree;     // and up, at the middle: the bar is below the screen
+    constexpr double kLightAside = 0.10 / 2.0;  // a light's distance from the bar's middle over the player's
+    constexpr uint16_t kSize = 2;
+    const long down = std::lround(kHalfHeight + kHalfHeight * std::tan(kTilt + y * kTurn) / std::tan(kLensDown));
+    for (uint32_t light = 0; light < 2; ++light) {
+        const double angle = std::atan(light == 0 ? kLightAside : -kLightAside) - x * kTurn;
+        const long across = std::lround(kHalfWidth + kHalfWidth * std::tan(angle) / std::tan(kLensAcross));
+        if (across < 0 || across > 1023 || down < 0 || down > 767) continue;
+        const uint32_t object = at + 8 * light;
+        rt::poke16(object, static_cast<uint16_t>(across));
+        rt::poke16(object + 2, static_cast<uint16_t>(down));
+        rt::poke16(object + 4, kSize);
+        rt::poke8(object + 6, static_cast<uint8_t>(light));
     }
 }
 

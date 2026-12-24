@@ -41,7 +41,10 @@ int main() {
         out.push(silence.data(), 1600, 32000);
         SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
         SDL_Delay(1100);
-        out.push(silence.data(), 4096, 32000);
+        // (The device is opened on a thread of its own, the pushes meanwhile going nowhere.)
+        const uint64_t most = SDL_GetTicksNS() + 5'000'000'000;
+        do out.push(silence.data(), 4096, 32000), SDL_Delay(5);
+        while (!out.stream_device_for_test() && SDL_GetTicksNS() < most);
         const auto stats = stats_after(out, 100);
         if (stats.open_failures == 0 || stats.recoveries != 1 || stats.outage_ms < 49 || stats.callbacks == 0) {
             std::printf("FAIL outage failures=%u recoveries=%u lost_ms=%.1f callbacks=%u\n",
@@ -82,6 +85,34 @@ int main() {
         const auto stats = out.take_stats();
         if (stats.recoveries != 1 || stats.callbacks == 0) {
             std::printf("FAIL unplugged device: recoveries=%u callbacks=%u\n", stats.recoveries, stats.callbacks);
+            return 1;
+        }
+    }
+    // SDL's word that the device chosen by name was unplugged: its callback goes on (a "zombie" that
+    // takes the sound and drops it), so only the event tells. The system's default takes over at once.
+    {
+        const auto devices = AudioOut::playback_devices();
+        AudioOut out(devices.front());
+        std::vector<int16_t> silence(160 * 2, 0);
+        for (int i = 0; i < 10; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
+        const uint32_t was = out.stream_device_for_test();
+        SDL_Event gone{};
+        gone.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+        gone.adevice.which = was + 12345;  // another device: not ours
+        SDL_PushEvent(&gone);
+        out.push(silence.data(), 160, 32000);
+        const bool kept = out.stream_device_for_test() == was && out.on_named_device_for_test();
+        gone.adevice.which = was;
+        SDL_PushEvent(&gone);
+        const uint64_t start = SDL_GetTicksNS();
+        bool moved = false;
+        while (!moved && SDL_GetTicksNS() - start < 900'000'000) {
+            out.push(silence.data(), 160, 32000), SDL_Delay(5);
+            moved = out.stream_device_for_test() != 0 && out.stream_device_for_test() != was && !out.on_named_device_for_test();
+        }
+        if (!was || !kept || !moved) {
+            std::printf("FAIL a removed device: %s, %s\n", kept ? "kept for another's removal" : "lost for another's removal",
+                        moved ? "the default took over" : "not left for the default");
             return 1;
         }
     }
@@ -158,7 +189,16 @@ int main() {
         SDL_Delay(1000);
         out.take_stats();
         SDL_Delay(2000);
-        const auto s = out.take_stats();
+        auto s = out.take_stats();
+        // (A busy computer that holds one of the threads up for a moment moves the average: a wrong one is
+        // measured again, twice at most. A queue really held at the wrong length is wrong each time.)
+        for (int again = 0; again < 2 && out.device_period_ms() >= 10.0 && std::fabs(s.average_ms - out.target_ms()) > out.target_ms() * 0.5; ++again) {
+            std::printf("latency %u: %.1f ms queued on average, aiming for %.1f: measured again\n", latency, s.average_ms, out.target_ms());
+            SDL_Delay(500);
+            out.take_stats();
+            SDL_Delay(2000);
+            s = out.take_stats();
+        }
         stop.store(true);
         producer.join();
         std::printf("latency %u: aiming for %.1f ms, %.1f ms queued on average, %.1f at most, a %.1f ms device period; "
@@ -188,11 +228,11 @@ int main() {
         AudioOut out({}, AudioOut::kLeastLatencyMs);
         std::vector<int16_t> silence(160 * 2, 0);
         for (int i = 0; i < 40; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
-        const double own = out.device_period_ms(), own_target = out.target_ms();
+        const double own = out.device_period_ms(), own_target = out.target_ms() - out.cushion_ms();
         out.set_device_period_for_test(21.3);
-        const bool followed = out.device_period_ms() == 21.3 && out.target_ms() == qilin::host::audio_limits(10, 21.3).target_ms;
+        const bool followed = out.device_period_ms() == 21.3 && std::fabs(out.target_ms() - out.cushion_ms() - qilin::host::audio_limits(10, 21.3).target_ms) < 1e-9;
         for (int i = 0; i < 150 && out.device_period_ms() != own; ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5);
-        if (own <= 0 || own > 10 || !followed || out.device_period_ms() != own || out.target_ms() != own_target) {
+        if (own <= 0 || own > 10 || !followed || out.device_period_ms() != own || std::fabs(out.target_ms() - out.cushion_ms() - own_target) > 1e-9) {
             std::printf("FAIL the device's period isn't followed: %.1f ms (target %.1f), then %s, %.1f ms (target %.1f)\n", own, own_target,
                         followed ? "followed" : "not followed", out.device_period_ms(), out.target_ms());
             return 1;

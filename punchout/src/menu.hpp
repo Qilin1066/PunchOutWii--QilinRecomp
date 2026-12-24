@@ -87,6 +87,7 @@ public:
 
 private:
     qilin::MenuShortcut menu_shortcut_;
+    std::string details_note_;  // what "Copy details for a report" came to
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();

@@ -57,6 +57,10 @@ private:
     VkPipeline fsr_pipelines_[2] = {};
     VkDescriptorSet fsr_sets_[2] = {};
     Image fsr_images_[2];
+    // The size each was refused its images at (no memory): not asked for again at that size.
+    struct Refused {
+        uint32_t width = 0, height = 0;
+    } smaa_refused_, fsr_refused_;
     // The next record().
     bool smaa_ = false, fsr_ = false;
     uint32_t w_ = 0, h_ = 0;

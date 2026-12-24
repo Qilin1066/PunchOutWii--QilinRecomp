@@ -48,6 +48,7 @@
 #include "save_history.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/thread.hpp"
 #include "os.hpp"
 #include "priority.hpp"
 #include "threads.hpp"
@@ -257,7 +258,9 @@ void swap_in(const fs::path& from, const fs::path& to, std::error_code& ec) {
                 const std::wstring& name = target.native();
                 std::vector<unsigned char> buffer(sizeof(FILE_RENAME_INFO) + name.size() * sizeof(wchar_t));
                 auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
-                info->Flags = 0x1 | 0x2;  // FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+                // REPLACE_IF_EXISTS, POSIX_SEMANTICS and IGNORE_READONLY_ATTRIBUTE (a save put back from a
+                // backup that kept the attribute is still the game's to replace; Wii Fit's).
+                info->Flags = 0x1 | 0x2 | 0x40;
                 info->RootDirectory = nullptr;
                 info->FileNameLength = static_cast<DWORD>(name.size() * sizeof(wchar_t));
                 std::memcpy(info->FileName, name.data(), name.size() * sizeof(wchar_t));
@@ -487,9 +490,15 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
             fs::remove(open_path, ec);  // (a copy cut short isn't left for the next start to report)
             return kAccess;
         }
+        // The copy takes a read-only save's attribute along (one copied from a disc or an archive), and
+        // then couldn't be opened to write: the copy is the game's to write, whatever the save was.
+        fs::permissions(open_path, fs::perms::owner_write, fs::perm_options::add, ec);
     }
+    errno = 0;
     FILE* f = open_save(open_path, mode == 1 ? "rb" : "r+b");
     if (!f) {
+        // (A save the game can't open to write is said on screen, as a write that fails is.)
+        if (mode != 1) save_failed(p, "opening it for writing failed: " + errno_text(errno));
         // The safe copy made for it goes too: left in tmp, the next start took it for a save cut short.
         if (safe) fs::remove(open_path, ec);
         return kAccess;
@@ -620,7 +629,7 @@ void save_loop() {
 
 void queue_commit(const std::shared_ptr<Commit>& k) {
     static const bool started = [] {
-        std::thread(save_loop).detach();
+        rt::needed_thread("the save thread", save_loop).detach();
         // Each safe point: the closes the save thread finished, as interrupts.
         add_timer_source(
             [] {
@@ -1014,6 +1023,9 @@ std::span<const rt::Provided> nand_replacements() {
 }
 
 bool finish_saves() {
+    // (The window's thread and the game's own, leaving, may both come.)
+    static std::mutex one;
+    const std::lock_guard only(one);
     // (Never let go: the program ends after this, and no save may begin in the meantime.)
     static std::unique_lock<std::recursive_mutex> held(g_disk, std::defer_lock);
     if (held.owns_lock()) return true;
@@ -1048,7 +1060,7 @@ void prepare_saves() {
         if (g_prepare != Prepare::none) return;
         g_prepare = Prepare::running;
     }
-    std::thread([] {
+    const auto prepare = [] {
         {
             const std::lock_guard disk(g_disk);  // (a window closed meanwhile: finish_saves waits for the Miis' writes)
             init_root();
@@ -1058,7 +1070,8 @@ void prepare_saves() {
             g_prepare = Prepare::done;
         }
         g_prepare_cv.notify_all();
-    }).detach();
+    };
+    if (!rt::start_helper(prepare)) prepare();
 }
 
 std::string take_save_warning() {

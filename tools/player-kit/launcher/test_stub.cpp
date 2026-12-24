@@ -108,6 +108,8 @@ fs::path kit_folder() {
 int identify(const fs::path& input, const std::string& build) {
     std::error_code ec;
     std::string text = read_all(fs::is_directory(input, ec) ? input / "identity.txt" : input);
+    // A whole sheet carries its answer in a remark first ("REM right"), which the launcher reads past.
+    if (text.starts_with("REM ")) text.erase(0, 4);
     // A sheet, `FILE "<track>" BINARY`: answered from its track's text, as a disc is read from its tracks.
     if (text.starts_with("FILE \"")) {
         const std::size_t end = text.find('"', 6);
@@ -307,7 +309,7 @@ int main(int argc, char** argv) {
         if (!fs::exists(native(args[2]))) return 7;
         if (std::getenv("QILIN_STUB_MUTATE_LIFT_INPUT")) {
             std::ofstream changed(native(args[2]), std::ios::binary | std::ios::app);
-            if (!(changed << " changed during lift")) return 7;
+            if (!(changed << "\nREM changed during lift\n")) return 7;
         }
         const fs::path dir = native(args[4]);
         fs::create_directories(dir);

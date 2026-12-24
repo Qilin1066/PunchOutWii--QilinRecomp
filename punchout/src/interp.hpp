@@ -63,6 +63,21 @@ double phase(uint64_t arrived_ns, uint64_t now_ns);
 
 // ---- blending (renderer.cpp)
 
+// A model's matrix in two frames (three rows of four), taken apart so that what turns
+// between them keeps its size: a rotation, a scale and a translation, each blended alone.
+struct Motion {
+    enum class Kind : uint8_t {
+        entries,        // no rotation describes one of them (flat, or mirrored in one frame only): entry by entry
+        axes,           // a scale along the model's own axes (s: three), then the rotation
+        stretch_first,  // sheared: a stretch (s: a symmetric 3x3), then the rotation
+        stretch_last,   // sheared: the rotation, then a stretch (a wheel spinning in a scaled car)
+    } kind;
+    float q[2][4], s[2][9];
+    float m[2][12];
+};
+void motion_of(const float a[12], const float b[12], Motion& out);
+void motion_at(const Motion& motion, float t, float out[12]);
+
 class Blender {
 public:
     // Pair `cur`'s matrix loads and views with `prev`'s (once a frame, as it
@@ -77,6 +92,7 @@ public:
     struct Counts {
         uint32_t loads = 0, paired = 0, alone = 0, jumped = 0, views = 0, cuts = 0;
         uint32_t textures = 0, texture_snaps = 0;  // texture matrices blended, and left as the newer frame has them (a wrap, a jump)
+        bool still = false;  // pair() was false because nothing moved since the frame before
     };
     const Counts& counts() const { return counts_; }
 
@@ -86,14 +102,12 @@ private:
         uint64_t key;  // tag and id
         uint32_t slot, view, index;
     };
-    struct Pose {  // a matrix as rotation (a quaternion), scale and translation
-        float q[4], s[3], t[3];
-        bool rigid;  // false: not a rotation times a scale; `m` is blended entry by entry
-        float m[12];
+    struct Pose {  // a camera: rotation (a quaternion) and eye position
+        float q[4], t[3];
     };
     struct Prepared {
-        uint8_t how;  // 0 as loaded, 1 paired (from/to), 2 alone (to under the blended view)
-        Pose from, to;
+        uint8_t how;  // 0 as loaded, 1 paired, 2 alone (the newer matrix under the blended view)
+        Motion motion;  // (alone: only m[1])
         float mv0[12];  // paired: the older frame's matrix as it was loaded (phase 0 is exactly it)
         uint32_t prev;  // paired: the older frame's load
     };
@@ -124,8 +138,7 @@ private:
     Counts counts_;
 };
 
-// The maths, for the tests: `out` = `a` towards `b` by t, as rotation, scale
-// and translation apart (three rows of four).
+// The maths, for the tests: motion_of and motion_at in one.
 void blend_matrix(const float a[12], const float b[12], float t, float out[12]);
 
 }  // namespace punchout::interp

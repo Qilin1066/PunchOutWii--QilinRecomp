@@ -1,6 +1,8 @@
 #include "qilin/rt/file.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +17,7 @@
 #include <process.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -32,12 +35,24 @@ void rename_file(const std::filesystem::path& from, const std::filesystem::path&
     // sync client, or another program's rename to the same name. Tried again for up to a second, as
     // cache_file's, not for a folder or a read-only file in its place, which no wait undoes. (One such
     // moment failed the save.)
+    // A read-only file in the way (a save or settings file copied from a disc, an archive or another
+    // PC keeps the attribute) is replaced as elsewhere, where a rename doesn't ask the file it replaces:
+    // here it was refused for good, and every later write of that file failed. Its attribute is put
+    // back if the replacement still fails.
+    DWORD cleared = 0;
     for (int tries = 0;; ++tries) {
         if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return;
         const DWORD error = GetLastError();
         const DWORD attributes = GetFileAttributesW(to.c_str());
+        if (!cleared && error == ERROR_ACCESS_DENIED && attributes != INVALID_FILE_ATTRIBUTES &&
+            (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            SetFileAttributesW(to.c_str(), attributes & ~DWORD{FILE_ATTRIBUTE_READONLY})) {
+            cleared = attributes;
+            continue;
+        }
         if (tries == 100 || (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) ||
             (attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)))) {
+            if (cleared) (void)SetFileAttributesW(to.c_str(), cleared);
             ec.assign(static_cast<int>(error), std::system_category());
             return;
         }
@@ -144,8 +159,18 @@ bool write_file_atomically(const std::filesystem::path& path, std::string_view b
     };
     if (!valid_file_path(path)) return finish(std::make_error_code(std::errc::invalid_argument));
     std::error_code ec;
-    const auto destination = std::filesystem::absolute(path, ec);
+    auto destination = std::filesystem::absolute(path, ec);
     if (ec) return finish(ec);
+    // A file that is a symbolic link (the settings or a save linked into a synced folder) is written
+    // where it points: the rename made a plain file in the link's place, and the copy it pointed to
+    // was never written again.
+    for (int hops = 0; hops < 8; ++hops) {
+        std::error_code link_error;
+        if (!std::filesystem::is_symlink(std::filesystem::symlink_status(destination, link_error))) break;
+        const auto target = std::filesystem::read_symlink(destination, link_error);
+        if (link_error || target.empty()) break;
+        destination = (target.is_absolute() ? target : destination.parent_path() / target).lexically_normal();
+    }
     static std::atomic<unsigned> serial{0};
 #if defined(_WIN32)
     const auto pid = _getpid();
@@ -155,13 +180,33 @@ bool write_file_atomically(const std::filesystem::path& path, std::string_view b
     std::filesystem::path tmp;
     std::FILE* out = nullptr;
     for (int attempt = 0; attempt < 32 && !out; ++attempt) {
-        tmp = destination.parent_path() /
-              (".qilin.tmp.write." + std::to_string(pid) + "." +
-               std::to_string(serial.fetch_add(1, std::memory_order_relaxed)));
+        const unsigned next = serial.fetch_add(1, std::memory_order_relaxed);
+#if defined(_WIN32)
+        // The prefix and both decimal numbers are ASCII and fit in this buffer.
+        char name[48] = ".qilin.tmp.write.";
+        char* end = std::to_chars(name + sizeof(".qilin.tmp.write.") - 1, name + sizeof name, pid).ptr;
+        *end++ = '.';
+        end = std::to_chars(end, name + sizeof name, next).ptr;
+        const size_t length = end - name;
+        wchar_t native_name[sizeof name];
+        std::copy_n(name, length, native_name);
+        tmp = destination.parent_path() / std::wstring_view(native_name, length);
+#else
+        tmp = destination.parent_path() / (".qilin.tmp.write." + std::to_string(pid) + "." + std::to_string(next));
+#endif
         out = open_file(tmp, "wbx");
         if (!out && errno != EEXIST) break;
     }
     if (!out) return finish(std::error_code(errno ? errno : EIO, std::generic_category()));
+#if !defined(_WIN32)
+    // The file it replaces keeps its permissions: the copy was made with the process's default
+    // (0644 under the usual umask), so a file the player had kept to themselves (0600) was opened
+    // to every user of the machine at its next write.
+    if (struct stat before; stat(destination.c_str(), &before) == 0 && S_ISREG(before.st_mode) &&
+                            fchmod(fileno(out), before.st_mode & 07777) != 0) {
+        // (Kept as made: the write itself goes on.)
+    }
+#endif
     errno = 0;
     if ((!bytes.empty() && std::fwrite(bytes.data(), 1, bytes.size(), out) != bytes.size()) || !sync_file(out))
         ec = std::error_code(errno ? errno : EIO, std::generic_category());

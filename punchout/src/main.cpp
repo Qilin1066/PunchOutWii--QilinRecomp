@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #include <span>
 #include <thread>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +63,7 @@
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/thread.hpp"
 #include "qilin/rt/file_worker.hpp"
 #include "qilin/rt/options.hpp"
 #include "qilin/rt/report.hpp"
@@ -72,8 +75,10 @@
 #include "qilin/host/pacing.hpp"
 #include "qilin/host/refresh_rate.hpp"
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_cpuinfo.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_messagebox.h>
+#include <SDL3/SDL_power.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
 #include "threads.hpp"
@@ -117,6 +122,8 @@
 // record of the build it was lifted from (build_record.cpp), declared here
 // rather than through its functions.hpp, so this file builds without the
 // lifted code (the Windows download's prebuilt part, tools/player-kit).
+#include "qilin/host/sleep_watch.hpp"  // (last: Windows' header)
+
 namespace qilin::gen {
 extern const ::qilin::rt::FunctionEntry kFunctions[];
 extern const unsigned kFunctionCount;
@@ -352,6 +359,38 @@ void finish_dumps() {
 }
 }  // namespace
 
+namespace {
+// The host asking the program to end other than at the window's close button: Ctrl+C, Ctrl+Break, the
+// console window closed, the session ending (Windows), or SIGINT, SIGTERM or SIGHUP where SDL doesn't
+// turn them into its quit event (elsewhere). They ended the process on the spot: no pipeline cache
+// saved, a save being written cut short, a pad left rumbling.
+// Counted here, and taken by the main loop as the window's close is. (Wii Sports QilinRecomp's.)
+std::atomic<int> g_host_quit{0};
+#if defined(_WIN32)
+BOOL WINAPI on_console_event(DWORD event) {
+    if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) {
+        g_host_quit.fetch_add(1);
+        return TRUE;  // (handled: the main loop ends the program)
+    }
+    g_host_quit.fetch_add(1);
+    // Windows ends the process as soon as this returns: wait for the main loop to end it (it doesn't
+    // return from that), within the 5 s the system gives.
+    Sleep(4800);
+    return TRUE;
+}
+#elif !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+void on_quit_signal(int) {
+    if (g_host_quit.fetch_add(1) >= 2) _exit(130);  // a third: the main loop isn't answering
+}
+void catch_quit_signal(int number) {
+    struct sigaction action {};
+    action.sa_handler = on_quit_signal;
+    sigemptyset(&action.sa_mask);
+    sigaction(number, &action, nullptr);
+}
+#endif
+}  // namespace
+
 // Passes of the main loop, for the watchdog.
 static std::atomic<uint64_t> g_main_passes{0};
 
@@ -360,7 +399,7 @@ static std::atomic<uint64_t> g_main_passes{0};
 // loop (input, drawing, presenting) stops for 5 s, and when each goes again.
 // It changes nothing: the log is for working out what happened.
 static void start_watchdog() {
-    std::thread([] {
+    (void)qilin::rt::start_helper([] {
         namespace rt = qilin::rt;
         punchout::set_this_thread_priority(punchout::Priority::background);
         rt::set_thread_role("the watchdog");
@@ -390,7 +429,7 @@ static void start_watchdog() {
                 rt::log("watchdog: the main loop (input, drawing, presenting) has been stopped for 5 s");
             }
         }
-    }).detach();
+    });
 }
 
 // PUNCHOUT_PICTURE_HASHES=<file> (--offscreen; the family's MKDD_PICTURE_HASHES): each frame's own
@@ -692,6 +731,7 @@ int main(int argc, char** argv) {
     rt::set_thread_role("the main thread (the window, drawing, presenting)");
     // The host layer's fatal errors (Vulkan, SDL, the sound device) go through rt::fatal: into the log too.
     qilin::host::set_fatal_handler([](const char* message) { rt::fatal(nullptr, "%s", message); });
+    qilin::host::set_log_handler([](const char* line) { rt::log("%s", line); });
 #if defined(QILIN_IOS)
     // stderr is the log already (ios::start: in the data folder as on the
     // desktops, punchout.log, and the start before's punchout.old.log).
@@ -726,6 +766,7 @@ int main(int argc, char** argv) {
         const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
         if (err == nullptr || err == INVALID_HANDLE_VALUE || GetFileType(err) == FILE_TYPE_CHAR) {
             static const std::string where = "\n\nThe log has more: " + qilin::utf8_path(qilin::host::user_folder() / "punchout.log");
+            rt::set_crash_box("Punch-Out!!");
             rt::on_fatal([](const char* message) {
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Punch-Out!!", (message + where).c_str(), nullptr);
             });
@@ -841,6 +882,15 @@ int main(int argc, char** argv) {
     const std::filesystem::path data = qilin::host::user_folder();
     std::vector<std::string> settings_problems;
     punchout::Settings settings = punchout::load_settings(data, &settings_problems);
+    {
+        // The computer, and what the settings change from the defaults: a report can be judged without asking.
+        const SDL_PowerState power = SDL_GetPowerInfo(nullptr, nullptr);
+        rt::log("computer: %s, %d threads, %d MB of memory%s", rt::platform(), SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM(),
+                power == SDL_POWERSTATE_ON_BATTERY ? ", on battery" : "");
+        std::string changed;
+        for (const std::string& line : punchout::changed_settings(settings)) changed += (changed.empty() ? "" : ", ") + line;
+        rt::log("settings changed from the defaults: %s", changed.empty() ? "none" : changed.c_str());
+    }
     punchout::set_console(settings.language, settings.widescreen, settings.sound);
     // The console's own shape, as it tells the game (sc.cpp); a frame with a scene is shown wider
     // where the settings ask (enhance.hpp): each frame buffer keeps the shape of the frame copied to it.
@@ -868,6 +918,32 @@ int main(int argc, char** argv) {
                                         settings.texture_dump ? data / "textures" / "dump" : std::filesystem::path{});
     };
     unsigned renderer_scale = 1;
+    // A start that never shows the game's first picture leaves punchout.starting in the data folder (it
+    // goes at the first picture). The start after one leaves other programs' Vulkan overlays out of the
+    // game, as QILIN_VULKAN_LAYERS=off always does (=on: never): an implicit layer that misbehaves (an
+    // overlay, a recorder, a shader cache) can keep a window black with nothing said. (Ridge Racer 7's.)
+    const std::filesystem::path starting_file = data / "punchout.starting";
+    bool starting = false;
+    if (!headless) {
+        const char* asked = std::getenv("QILIN_VULKAN_LAYERS");
+        const std::string_view layers = asked ? asked : "";
+        std::error_code ec;
+        if (layers == "off") {
+            qilin::host::Gpu::leave_out_overlays();
+            rt::log("other programs' Vulkan overlays are left out of the game (QILIN_VULKAN_LAYERS=off)");
+        } else if (layers != "on" && !offscreen && std::filesystem::exists(starting_file, ec)) {
+            qilin::host::Gpu::leave_out_overlays();
+            rt::log("the last start didn't get as far as the game's first picture: other programs' Vulkan overlays are left out of this one "
+                    "(QILIN_VULKAN_LAYERS=on keeps them)");
+        }
+        if (!offscreen)
+            if (std::FILE* f = rt::open_file(starting_file, "w")) {
+                std::fputs("Punch-Out!! started and hasn't shown its first picture yet (or it never did: then the next start leaves other "
+                           "programs' Vulkan overlays out of the game). The game deletes this file at its first picture.\n", f);
+                std::fclose(f);
+                starting = true;
+            }
+    }
     if (!headless) {
         qilin::host::Gpu::prefer(settings.gpu);
         qilin::host::Display::Options o;
@@ -883,6 +959,11 @@ int main(int argc, char** argv) {
         o.picture = punchout::picture_of(settings);
         display = std::make_unique<qilin::host::Display>(o);
         if (!display->mode_note().empty()) rt::log("%s", display->mode_note().c_str());
+        rt::log("graphics driver: %s", display->gpu().driver.c_str());
+        for (const std::string& layer : display->gpu().layers) rt::log("Vulkan layer: %s", layer.c_str());
+        for (const std::string& name : display->refused_pads())
+            rt::log("%s is connected, but this account may not read it, so it isn't used; the steam-devices package has the udev rules "
+                    "that allow it", name.c_str());
         if (auto* w = static_cast<SDL_Window*>(display->sdl_window()))
             if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w)))
                 rt::log("display: %dx%d at %.2f Hz%s", m->w, m->h, double(m->refresh_rate), settings.variable_refresh ? " (variable refresh)" : "");
@@ -906,6 +987,7 @@ int main(int argc, char** argv) {
             rt::log("internal resolution %ux from PUNCHOUT_SCALE (the settings' choice is used without it)", scale);
         }
         renderer = std::make_unique<punchout::Renderer>(display->gpu(), scale, settings.anisotropy, settings.msaa);
+        scale = renderer->scale();  // (less where the graphics card hasn't the memory: its notice says so)
         renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         static punchout::Renderer* saving = nullptr;  // what was compiled since the last save, kept for next time
         saving = renderer.get();
@@ -1083,10 +1165,19 @@ int main(int argc, char** argv) {
             }
         };
     if (punchout::replay()) rt::log("PUNCHOUT_REPLAY: guest time, as fast as it runs; the scripted input sampled at each retrace");
+    // The host's other ways of asking the program to end (g_host_quit): from now, the main loop takes them.
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(on_console_event, TRUE);
+#elif !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+    // With a window SDL makes SIGINT and SIGTERM its quit event, the window's close; without one, here.
+    if (headless || offscreen) catch_quit_signal(SIGINT), catch_quit_signal(SIGTERM);
+    catch_quit_signal(SIGHUP);  // (the terminal it was started from closing)
+#endif
     punchout::run_on_host_thread([](void*) { punchout::start_game(); }, nullptr);
     auto last = t0;
     bool wait_control_release = false;
     auto mouse_moved_at = std::chrono::steady_clock::now();  // (hide_cursor idle: the cursor goes two seconds after)
+    qilin::host::SleepWatch sleep_watch;
     [[maybe_unused]] bool focus_paused = false;  // pause_unfocused: the game parked while the window hasn't the focus
     int joined_pads = 0;        // the controllers that have played (Display::joined_pads), as of the last pass
     uint64_t sequence = 0, shown = 0;
@@ -1321,9 +1412,10 @@ int main(int argc, char** argv) {
                 follow_window();
             }
         }
-        if (display && !display->poll()) {
+        if (const bool asked = g_host_quit.load() > 0; asked || (display && !display->poll())) {
             keep_window();
-            rt::log("window closed");
+            rt::log(asked ? "asked to end (Ctrl+C, the console or the session closing)" : "window closed");
+            if (audio) audio->set_paused(true);  // (fades out rather than stopping in the middle of a waveform)
             punchout::finish_saves();  // (a save the game is writing finishes first: nand.cpp)
             finish_dumps();
             if (menu) menu->finish_pending_capture();
@@ -1404,6 +1496,12 @@ int main(int argc, char** argv) {
             }
             joined_pads = joined;
         }
+        // The computer slept (a laptop's lid): the player isn't thrown back into the fight ([controls] pause_asleep).
+        if (display && menu && sleep_watch.woke(qilin::host::slept_ms()) && settings.pause_asleep && !menu->is_active() && !punchout::replay()) {
+            rt::log("the computer slept: the settings menu opens (pause_asleep)");
+            menu->request_toggle();
+            menu->notify("The computer slept: the game is paused. Close this menu (Esc) to go on.");
+        }
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
@@ -1423,6 +1521,8 @@ int main(int argc, char** argv) {
             menu->tick();
             // A save that couldn't be written (nand.cpp): on screen, with what to do about it.
             if (const std::string warning = punchout::take_save_warning(); !warning.empty()) menu->notify(warning, 30000);
+            if (renderer)
+                if (const std::string notice = renderer->take_notice(); !notice.empty()) menu->notify(notice, 20000);
 #if defined(QILIN_ANDROID)
             // The open menu has every touch: the overlay hides, and holds nothing for the game.
             punchout::android_touch::update_ui(menu->is_active(), menu->is_active());
@@ -1430,6 +1530,7 @@ int main(int argc, char** argv) {
             if (menu->quit_requested()) {
                 keep_window();
                 rt::log("quit from the settings menu");
+                if (audio) audio->set_paused(true);  // (faded out)
                 punchout::finish_saves();
                 finish_dumps();
                 if (menu) menu->finish_pending_capture();
@@ -1483,7 +1584,7 @@ int main(int argc, char** argv) {
         if (display && display->sdl_window()) {
             const bool idle = std::chrono::steady_clock::now() - mouse_moved_at > std::chrono::seconds(2);
             display->set_cursor_hidden(settings.hide_cursor == punchout::HideCursor::always ||
-                                       (settings.hide_cursor == punchout::HideCursor::idle && idle));
+                                       (settings.hide_cursor == punchout::HideCursor::idle && idle && display->focused()));
         }
         if (renderer) renderer->set_anisotropy(settings.anisotropy);  // the menu's, once it's closed (unchanged: nothing to do)
         if (renderer) renderer->set_lod_bias(float(settings.lod_bias) / 4.0f);
@@ -1664,6 +1765,10 @@ int main(int argc, char** argv) {
             renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
             presented = display->present_image(x->image, x->view, x->width, x->height, picture_aspect, vi_h ? vi_h : x->height / renderer_scale);
             if (presented) punchout::latency::presented(newest->serial);  // (blended or whole, the newest frame is in it)
+            if (presented && std::exchange(starting, false)) {
+                std::error_code ec;
+                std::filesystem::remove(starting_file, ec);
+            }
             shown_image = x;
             if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
             if (presented && frame_came) steer_to_vblank();

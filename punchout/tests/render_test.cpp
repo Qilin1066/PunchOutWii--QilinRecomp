@@ -645,6 +645,44 @@ void fsr3_release(host::Gpu& gpu) {
     frame(0);
 }
 
+// --short-of-memory: images the graphics card refuses memory for (host::set_refused_images) end nothing:
+// a lower internal resolution, multisampling off, a smaller picture, each said once.
+void short_of_memory(host::Gpu& gpu) {
+    const auto drawn = [](Target& t, Gx& g, uint8_t r) {
+        quad(g, 0, 0, 640, 528, -0.5f, r, 40, 90);
+        const auto px = t.finish(g);
+        const auto* image = t.renderer.xfb(kXfb);
+        const uint8_t* middle = &px[(size_t(image->height / 2) * image->width + image->width / 2) * 4];
+        return std::pair(near(middle, r, 40, 90), image->width);
+    };
+    {
+        host::set_refused_images(1, 2);  // (the colour image at 3x, then the one at 2x)
+        Target t(gpu, 3);
+        host::set_refused_images(0, 0);
+        Gx g;
+        g.setup();
+        const auto [ok, width] = drawn(t, g, 200);
+        check(t.renderer.scale() == 1 && ok && width == 640, "no memory for 3x or 2x: 1x, and drawn");
+        check(t.renderer.take_notice().find("1x this time, not 3x") != std::string::npos && t.renderer.take_notice().empty(), "and said, once");
+        host::set_refused_images(1, 1);
+        t.renderer.set_msaa(4);
+        const bool still = drawn(t, g, 90).first;
+        host::set_refused_images(0, 0);
+        check(still && t.renderer.msaa() == 1, "no memory for multisampling: off, and drawn");
+    }
+    {
+        Target t(gpu, 2);
+        Gx g;
+        g.setup();
+        host::set_refused_images(1, 2);  // (the frame buffer's picture, and again once the spares are gone)
+        const auto [ok, width] = drawn(t, g, 150);
+        host::set_refused_images(0, 0);
+        check(ok && width == 640, "no memory for the frame buffer's picture at 2x: half as large, and drawn (" + std::to_string(width) + ")");
+        check(drawn(t, g, 60).first, "the next frame drawn");
+        check(!t.renderer.take_notice().empty(), "and said");
+    }
+}
+
 // At 2x the copy to the screen keeps a sharp edge across the console's rows: the deflicker
 // filter's blur is for the console's own lines (from Wii Play's render test).
 void scaled_copy_filter(host::Gpu& gpu) {
@@ -3064,6 +3102,11 @@ int main(int argc, char** argv) {
     gx::set_rendering(true);
     if (argc >= 2 && std::strcmp(argv[1], "--fsr3-test") == 0) {
         fsr3_release(gpu);
+        gpu.destroy();
+        return g_failures ? 1 : 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--short-of-memory") == 0) {
+        short_of_memory(gpu);
         gpu.destroy();
         return g_failures ? 1 : 0;
     }

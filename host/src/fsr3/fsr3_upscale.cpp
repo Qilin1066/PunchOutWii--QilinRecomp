@@ -19,10 +19,12 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include "../fsr_constants.hpp"
+#include "qilin/host/compute_limits.hpp"
 #include "fsr3_spirv_types.hpp"
 
 // Vulkan structures are zero-initialised by naming only their sType
@@ -317,6 +319,7 @@ struct State {
     Fsr3UpscaleDevice dev;
     VkPhysicalDeviceMemoryProperties memory{};
     int available = -1;  // not asked yet
+    std::string lacks;   // why not
     VkSampler point = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     Variant variants[2];  // display range, HDR
     // The constant blocks, kRing × kCbBlocks, and the Lanczos table to copy in.
@@ -729,9 +732,13 @@ void fsr3_upscale_init(const Fsr3UpscaleDevice& device) {
     vkGetPhysicalDeviceMemoryProperties(device.gpu, &g.memory);
 }
 
-bool fsr3_upscale_available() {
-    if (g.available >= 0) return g.available == 1;
+bool fsr3_upscale_available(std::string* why) {
+    if (g.available >= 0) {
+        if (why && g.available == 0) *why = g.lacks;
+        return g.available == 1;
+    }
     bool ok = g.dev.device && g.dev.storage_without_format;
+    g.lacks = "this device can't use storage images without a format";
     for (uint32_t i = 0; ok && i < kResCount; ++i) {
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(g.dev.gpu, kRes[i].format, &fp);
@@ -739,10 +746,25 @@ bool fsr3_upscale_available() {
         if (kRes[i].size != Size::Lut) need |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
         if (kRes[i].format == VK_FORMAT_R32_UINT) need |= VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT;
         ok = (fp.optimalTilingFeatures & need) == need;
+        if (!ok) g.lacks = "format " + std::to_string(int(kRes[i].format)) + " can't be a storage image";
     }
+    // The passes against the device's compute limits: past them a driver may crash or draw nothing.
+    if (ok) {
+        const ComputeLimits has = compute_limits(g.dev.gpu);
+        for (const auto& passes : kPasses)
+            for (const PassCode& p : passes) {
+                const auto images = std::count_if(p.bindings.begin(), p.bindings.end(), [](const Fsr3Binding& b) { return b.kind == fsr3::FSR3_STORAGE_IMAGE; });
+                const std::string lacks = ok ? compute_lacks(p.code, uint32_t(images), has.limits, has.subgroup) : std::string{};
+                if (!lacks.empty()) ok = false, g.lacks = "this device has " + lacks;
+            }
+    }
+    if (ok) g.lacks.clear();
+    if (why) *why = g.lacks;
     g.available = ok ? 1 : 0;
     return ok;
 }
+
+bool fsr3_upscale_prepare() { return fsr3_upscale_available() && make_shared() && make_variant(false); }
 
 bool fsr3_upscale_record(VkCommandBuffer cmd, const Fsr3UpscaleInput& in) {
     if (!fsr3_upscale_available() || !in.render_w || !in.render_h || !in.out_w || !in.out_h) return false;
@@ -839,8 +861,7 @@ bool fsr3_upscale_record(VkCommandBuffer cmd, const Fsr3UpscaleInput& in) {
     const uint32_t shading_y = (uint32_t(float(in.render_h) * 0.5f) + kRegion - 1) / kRegion;
 
     if (reset) {
-        clear(cmd, r[odd ? kAccumulation2 : kAccumulation1], 0.0f);
-        clear(cmd, r[kSpdMips], 0.0f);
+        if (!first) clear(cmd, r[odd ? kAccumulation2 : kAccumulation1], 0.0f);
         clear(cmd, r[kFrameInfo], -1.0f, 1.0f);
     }
     clear(cmd, r[kReconstructedDepth], 1.0f);  // the farthest depth, as float bits

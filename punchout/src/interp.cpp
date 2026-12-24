@@ -155,16 +155,111 @@ void matrix_of(const float q[4], const float s[3], const float t[3], float m[12]
 
 }  // namespace
 
-void blend_matrix(const float a[12], const float b[12], float t, float out[12]) {
-    const PoseParts pa = parts_of(a), pb = parts_of(b);
-    if (!pa.rigid || !pb.rigid) {
-        for (int i = 0; i < 12; ++i) out[i] = a[i] + (b[i] - a[i]) * t;
+namespace {
+
+// A sheared matrix's 3x3 as a rotation and a stretch (the polar decomposition, by Newton's
+// iteration to the nearest rotation): m = r * first = last * r, both stretches symmetric.
+// A mirrored matrix's mirror goes into the stretches. False: flat, or not finite.
+struct Polar {
+    float q[4], first[9], last[9];
+    bool mirrored;
+};
+bool polar_of(const float m[12], Polar& p) {
+    double a[9], r[9], size = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) a[3 * i + j] = double(m[4 * i + j]), size = std::max(size, std::fabs(a[3 * i + j]));
+    if (!(size > 1e-12) || !std::isfinite(size)) return false;
+    for (int i = 0; i < 9; ++i) r[i] = a[i] / size;
+    for (int step = 0;; ++step) {
+        // (The cofactors over the determinant are the inverse's transpose.)
+        const double c[9] = {r[4] * r[8] - r[5] * r[7], r[5] * r[6] - r[3] * r[8], r[3] * r[7] - r[4] * r[6],
+                             r[2] * r[7] - r[1] * r[8], r[0] * r[8] - r[2] * r[6], r[1] * r[6] - r[0] * r[7],
+                             r[1] * r[5] - r[2] * r[4], r[2] * r[3] - r[0] * r[5], r[0] * r[4] - r[1] * r[3]};
+        const double det = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+        if (!(std::fabs(det) > 1e-6) || step == 24) return false;
+        const double grow = 1.0 / std::cbrt(std::fabs(det));  // (a rotation has a determinant of 1: fewer steps)
+        double change = 0;
+        for (int i = 0; i < 9; ++i) {
+            const double next = 0.5 * (r[i] * grow + c[i] / (det * grow));
+            change = std::max(change, std::fabs(next - r[i])), r[i] = next;
+        }
+        if (change < 1e-9) {
+            p.mirrored = det < 0;
+            break;
+        }
+    }
+    float turn[9];
+    for (int i = 0; i < 9; ++i) {
+        if (p.mirrored) r[i] = -r[i];
+        turn[i] = float(r[i]);
+    }
+    quaternion_of(turn, p.q);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            p.first[3 * i + j] = float(r[i] * a[j] + r[3 + i] * a[3 + j] + r[6 + i] * a[6 + j]);
+            p.last[3 * i + j] = float(a[3 * i] * r[3 * j] + a[3 * i + 1] * r[3 * j + 1] + a[3 * i + 2] * r[3 * j + 2]);
+        }
+    return true;
+}
+
+}  // namespace
+
+void motion_of(const float a[12], const float b[12], Motion& o) {
+    std::memcpy(o.m[0], a, sizeof o.m[0]), std::memcpy(o.m[1], b, sizeof o.m[1]);
+    const PoseParts parts[2] = {parts_of(a), parts_of(b)};
+    if (parts[0].rigid && parts[1].rigid) {
+        o.kind = Motion::Kind::axes;
+        for (int k = 0; k < 2; ++k) std::memcpy(o.q[k], parts[k].q, sizeof o.q[k]), std::memcpy(o.s[k], parts[k].s, sizeof parts[k].s);
         return;
     }
-    float q[4], s[3], tr[3];
-    slerp(pa.q, pb.q, t, q);
-    for (int i = 0; i < 3; ++i) s[i] = pa.s[i] + (pb.s[i] - pa.s[i]) * t, tr[i] = pa.t[i] + (pb.t[i] - pa.t[i]) * t;
-    matrix_of(q, s, tr, out);
+    // A shear: a scale with a turn on both sides of it. (Mario Kart: Double Dash's wheels are such,
+    // a spin and a slight lean inside a kart's own scale. Blended entry by entry they shrank to under
+    // half their size in the middle of a turn of 125 degrees.)
+    Polar p[2]{};
+    if (!polar_of(a, p[0]) || !polar_of(b, p[1]) || p[0].mirrored != p[1].mirrored) {
+        o.kind = Motion::Kind::entries;
+        return;
+    }
+    // What turns is inside the scale (a wheel) or outside it (a tumbling stretched model): on
+    // its side the stretch is the same in both frames, on the other it turns too.
+    float first = 0, last = 0;
+    for (int i = 0; i < 9; ++i) {
+        const float f = p[1].first[i] - p[0].first[i], l = p[1].last[i] - p[0].last[i];
+        first += f * f, last += l * l;
+    }
+    o.kind = first < last ? Motion::Kind::stretch_first : Motion::Kind::stretch_last;
+    for (int k = 0; k < 2; ++k)
+        std::memcpy(o.q[k], p[k].q, sizeof o.q[k]), std::memcpy(o.s[k], first < last ? p[k].first : p[k].last, sizeof o.s[k]);
+}
+
+void motion_at(const Motion& o, float t, float out[12]) {
+    if (o.kind == Motion::Kind::entries) {
+        for (int i = 0; i < 12; ++i) out[i] = o.m[0][i] + (o.m[1][i] - o.m[0][i]) * t;
+        return;
+    }
+    float q[4], s[9], tr[3];
+    slerp(o.q[0], o.q[1], t, q);
+    for (int i = 0; i < 3; ++i) tr[i] = o.m[0][4 * i + 3] + (o.m[1][4 * i + 3] - o.m[0][4 * i + 3]) * t;
+    const int scales = o.kind == Motion::Kind::axes ? 3 : 9;
+    for (int i = 0; i < scales; ++i) s[i] = o.s[0][i] + (o.s[1][i] - o.s[0][i]) * t;
+    if (o.kind == Motion::Kind::axes) {
+        matrix_of(q, s, tr, out);
+        return;
+    }
+    float r[9];
+    rotation_of(q, r);
+    const float* const x = o.kind == Motion::Kind::stretch_first ? r : s;
+    const float* const y = o.kind == Motion::Kind::stretch_first ? s : r;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) out[4 * i + j] = x[3 * i] * y[j] + x[3 * i + 1] * y[3 + j] + x[3 * i + 2] * y[6 + j];
+        out[4 * i + 3] = tr[i];
+    }
+}
+
+void blend_matrix(const float a[12], const float b[12], float t, float out[12]) {
+    Motion o{};
+    motion_of(a, b, o);
+    motion_at(o, t, out);
 }
 
 // ---- PUNCHOUT_INTERP_LOG=<file>: what pairing finds, every 600 frames (ten seconds): how many
@@ -284,10 +379,9 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
     // the step before is a frame or more older, and its rule would let a cut through.
     if (last_step_.size() != views || prev.serial != stepped_serial_) last_step_.assign(views, -1.0f);
     const auto from_parts = [](const PoseParts& p, Pose& o) {
-        std::memcpy(o.q, p.q, sizeof o.q), std::memcpy(o.s, p.s, sizeof o.s), std::memcpy(o.t, p.t, sizeof o.t);
-        o.rigid = p.rigid;
+        std::memcpy(o.q, p.q, sizeof o.q), std::memcpy(o.t, p.t, sizeof o.t);
     };
-    bool any = false;
+    bool any = false, stirred = false;
     for (size_t v = 0; v < views; ++v) {
         ViewPair& vp = views_[v];
         const gx::View& a = prev.views[v], &b = cur.views[v];
@@ -296,6 +390,7 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
         std::memcpy(vp.projection[0], a.projection, 24), std::memcpy(vp.projection[1], b.projection, 24);
         const PoseParts pa = parts_of(a.m), pb = parts_of(b.m);
         from_parts(pa, vp.from), from_parts(pb, vp.to);
+        stirred |= std::memcmp(a.m, b.m, sizeof a.m) != 0 || std::memcmp(a.projection, b.projection, sizeof a.projection) != 0;
         float eye_a[12];
         invert_rigid(a.m, eye_a);
         for (int i = 0; i < 3; ++i) vp.from.t[i] = eye_a[4 * i + 3], vp.to.t[i] = vp.inverse[4 * i + 3];  // the eyes, not the translations
@@ -366,7 +461,7 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
             Prepared& pr = prepared_[cur_keys_[i].index];
             float m1[12];
             multiply(vp.inverse, l1.mv, m1);  // the model's own matrix: the view taken off
-            std::memcpy(pr.to.m, m1, sizeof m1);
+            std::memcpy(pr.motion.m[1], m1, sizeof m1);
             pr.how = 2;
             const gx::Load* l0 = same ? &prev.loads[prev_keys_[p + (i - c)].index] : nullptr;
             if (l0 && l0->view == l1.view) {
@@ -383,8 +478,8 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
                     ++counts_.jumped;
                     if (g_probe) ++g_probe->jumped, ++g_probe->tags[l1.tag].jumped;
                 } else {
-                    from_parts(parts_of(m0), pr.from), from_parts(parts_of(m1), pr.to);
-                    std::memcpy(pr.from.m, m0, sizeof m0);
+                    motion_of(m0, m1, pr.motion);
+                    stirred |= std::memcmp(l0->mv, l1.mv, sizeof l1.mv) != 0;
                     std::memcpy(pr.mv0, l0->mv, sizeof pr.mv0);
                     pr.prev = prev_keys_[p + (i - c)].index;
                     pr.how = 1;
@@ -400,7 +495,15 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
     pair_textures(prev, cur);
     if (g_probe) g_probe->textures += counts_.textures, g_probe->texture_snaps += counts_.texture_snaps;
     // Nothing to move (a movie, a menu: flat drawing only): the picture between would be the frame.
-    return counts_.paired + counts_.alone > 0;
+    if (counts_.paired + counts_.alone == 0) return false;
+    // Nothing moved (a paused scene, a still menu over a 3D backdrop, a held results screen): every
+    // camera, projection and paired matrix as the frame before had them and no texture scrolling.
+    // Each picture between would be the frame drawn again, bit for bit, at a whole frame's GPU cost.
+    if (!stirred && tex_.empty()) {  // (a load that jumped is drawn where the newer frame has it)
+        counts_.still = true;
+        return false;
+    }
+    return true;
 }
 
 // A texture matrix whose translation moves by more than a quarter of the texture in a tick has
@@ -526,14 +629,9 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
         const float* view = view_at + 24 * cur.loads[i].view;
         float model[12];
         if (pr.how == 2) {
-            std::memcpy(model, pr.to.m, sizeof model);
-        } else if (!pr.from.rigid || !pr.to.rigid) {
-            for (int k = 0; k < 12; ++k) model[k] = pr.from.m[k] + (pr.to.m[k] - pr.from.m[k]) * t;
+            std::memcpy(model, pr.motion.m[1], sizeof model);
         } else {
-            float q[4], s[3], tr[3];
-            slerp(pr.from.q, pr.to.q, t, q);
-            for (int k = 0; k < 3; ++k) s[k] = pr.from.s[k] + (pr.to.s[k] - pr.from.s[k]) * t, tr[k] = pr.from.t[k] + (pr.to.t[k] - pr.from.t[k]) * t;
-            matrix_of(q, s, tr, model);
+            motion_at(pr.motion, t, model);
         }
         multiply(view, model, blended_.data() + 12 * i);
     }

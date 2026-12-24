@@ -66,6 +66,7 @@ struct Kit {
     std::filesystem::path files_base, files;
     // From kit/game.txt.
     std::string game;          // toycommander: the data folder's and the tags' name
+    std::string save_env;      // BEATTHEBEAT_SAVE_DIR: the game's own name for its data folder's variable (optional)
     std::string title;         // Toy Commander
     std::string exe;           // ToyCommander.exe (ToyCommander on Linux and macOS)
     std::string boot;          // 1GUTH.BIN: what the recompiler reads, for the progress line (may be empty)
@@ -90,6 +91,10 @@ struct Kit {
     // input_inside (input = folder or either): paths the game folder holds, "sys/main.dol": a file
     // or folder chosen inside it (sys, sys/main.dol) stands for the folder (input_folder_for).
     std::vector<std::string> input_inside;
+    // input_parent (input = folder): the folder of files several of the game's sets share ("apb" for an
+    // arcade board's clones), beside the chosen folder or around it: its own files (not its folders')
+    // count as the input's too, so a changed one is asked about and built again.
+    std::string input_parent;
     // build_time: how long the first build takes, as the README says it ("about 10 minutes on a fast
     // 8-core PC, half an hour or more on a slower one"), shown while it builds.
     std::string build_time;
@@ -113,6 +118,13 @@ struct Kit {
     // identify_images = 1 (with extract_disc_images): identify reads a disc image too, so a wrong
     // one, or a file that is none, is said before it is hashed and unpacked (refused_image).
     bool identify_images = false;
+    // restarts = 1: exit status 5 is the game asking to be started again, and QILIN_LAUNCHED=1 in its
+    // environment says that the launcher will.
+    bool restarts = false;
+    // companion (Windows): a PowerShell script in the kit, opened in a console of its own by the button
+    // companion_label names (another program's game that comes with the download).
+    std::string companion, companion_label;
+    std::string texture_packs;    // where the game reads the player's texture packs, relative to its data folder
     bool saves_commands = false;   // saves_commands = 1: the game has --list-saves, --export-saves, --import-saves and --restore-saves
     std::string run_options;       // run_options: the More page's switches for the game's options (parse_run_options)
     std::string run_once;          // run_once: the same, each a button that starts the game with it once
@@ -187,6 +199,13 @@ std::expected<Kit, std::string> load_kit(const std::filesystem::path& launcher, 
 
 // One launcher per folder at a time: false if another already has it.
 bool claim_folder(const Kit& kit);
+
+// input_parent's folder for the chosen one: around it by that name, or beside it. Empty: none.
+std::filesystem::path input_parent_folder(std::string_view name, const std::filesystem::path& input);
+
+// game.txt's companion: whether this download has it (Windows only), and its console opened, or why not.
+bool has_companion(const Kit& kit);
+std::expected<void, std::string> open_companion(const Kit& kit);
 
 // The launcher's own path.
 std::filesystem::path own_path();

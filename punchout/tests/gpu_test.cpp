@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <functional>
 #include <span>
 #include <string>
@@ -413,6 +414,20 @@ int writers(rt::Cpu& c, const std::filesystem::path& folder) {
                             *rt::guest_ptr(buffer) == 0xC0 && *rt::guest_ptr(buffer + 63) == 0xC0 + 63 && call("NANDClose", {info}) == 0;
         check(reread, "a first write in place on the save thread: the same descriptor's read straight after reads what it wrote");
         check(punchout::save_backups(folder / "save").size() == kept_before + 1, "  (the save before that write is in the history)");
+        // The game leaving or restarting straight after a safe close: the save thread's work is waited for
+        // (before_exit), where the program's end cut it short and the save was lost. Last: no save may begin after it.
+        for (uint32_t i = 0; i < 64; ++i) rt::poke8(buffer + i, uint8_t(0x30 + i));
+        const bool closed = call("NANDPrivateSafeOpenAsync", {path, info, 3, buffer + 0x100, 32, 0, block}) == 0 &&
+                            call("NANDWrite", {info, buffer, 64}) == 64 && call("NANDSafeCloseAsync", {info, 0, block}) == 0;
+        punchout::before_exit();
+        std::string on_disk;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(folder / "save" / "nand" / "title"))
+            if (entry.path().filename() == "watch.dat") {
+                std::ifstream in(entry.path(), std::ios::binary);
+                on_disk.assign(std::istreambuf_iterator<char>(in), {});
+            }
+        check(closed && on_disk.size() >= 64 && uint8_t(on_disk[0]) == 0x30 && uint8_t(on_disk[63]) == 0x30 + 63,
+              "a safe close and then the program's end: the new save is on the disk");
     }
     std::printf("watch: %llu writes to watched pages caught\n", static_cast<unsigned long long>(gx::texture_watch_faults()));
     return 0;

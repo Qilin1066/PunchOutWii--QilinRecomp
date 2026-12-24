@@ -39,7 +39,7 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.texture_dump != b.texture_dump || a.texture_load != b.texture_load || a.texture_dump_mips != b.texture_dump_mips ||
         a.texture_preload != b.texture_preload || a.window_width != b.window_width || a.window_height != b.window_height ||
         a.window_x != b.window_x || a.window_y != b.window_y || a.window_maximized != b.window_maximized ||
-        a.pause_unfocused != b.pause_unfocused || a.hide_cursor != b.hide_cursor || a.pause_on_disconnect != b.pause_on_disconnect ||
+        a.pause_unfocused != b.pause_unfocused || a.hide_cursor != b.hide_cursor || a.pause_on_disconnect != b.pause_on_disconnect || a.pause_asleep != b.pause_asleep ||
         a.stick_as_cross != b.stick_as_cross || a.pointer_speed != b.pointer_speed || a.nunchuk != b.nunchuk || a.balance_board != b.balance_board)
         return false;
     for (unsigned c = 0; c < punchout::kControlCount; ++c) {
@@ -295,7 +295,7 @@ int main() {
         s.texture_dump = true, s.texture_load = false, s.lod_bias = -3, s.true_color = false;
         s.texture_dump_mips = true, s.texture_preload = true, s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40;
         s.window_maximized = true, s.pause_unfocused = true, s.hide_cursor = punchout::HideCursor::never;
-        s.pause_on_disconnect = false, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
+        s.pause_on_disconnect = false, s.pause_asleep = true, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
         for (unsigned c = 0; c < punchout::kControlCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
@@ -430,6 +430,35 @@ int main() {
         changed.look = qilin::host::Look::crt;
         check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt,
               "saving, then loading, keeps a change");
+        {
+            // Nothing changed: the file isn't written again. Edited meanwhile: the edit is kept beside it.
+            const auto file = dir / "punchout.ini", aside = dir / "punchout.ini.edited";
+            const auto long_ago = std::filesystem::last_write_time(file) - std::chrono::hours(24);
+            std::filesystem::last_write_time(file, long_ago);
+            const auto then = std::filesystem::last_write_time(file);
+            check(punchout::save_settings(dir, changed) && std::filesystem::last_write_time(file) == then, "settings that didn't change aren't written again");
+            {
+                std::ofstream edit(file, std::ios::app | std::ios::binary);
+                edit << "# my own line\n";
+            }
+            punchout::Settings next = changed;
+            next.volume = 61;
+            check(punchout::save_settings(dir, next) && std::filesystem::exists(aside), "an edit made while the game ran is kept as punchout.ini.edited");
+            std::ifstream in(aside, std::ios::binary);
+            const std::string kept((std::istreambuf_iterator<char>(in)), {});
+            check(kept.find("# my own line") != std::string::npos && punchout::load_settings(dir).volume == 61, "with the edit in it, and the new settings in the file");
+            std::filesystem::remove(aside);
+            next.volume = 62;
+            check(punchout::save_settings(dir, next) && !std::filesystem::exists(aside), "the game's own changes aren't taken for an edit");
+        }
+        {
+            punchout::Settings s2 = punchout::default_settings();
+            check(punchout::changed_settings(s2).empty(), "the defaults have nothing changed");
+            s2.volume = 40, s2.sound_device = "Alex's headphones";
+            const auto lines = punchout::changed_settings(s2);
+            check(lines.size() == 2 && lines[0] == "controls.sound_device = (set)" && lines[1] == "controls.volume = 40",
+                  "a report has the changed settings, and no device's own name");
+        }
         std::filesystem::remove_all(dir);
     }
     {
@@ -440,6 +469,7 @@ int main() {
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
         punchout::Settings changed = punchout::load_settings(dir);
+        check(changed.first_start && !punchout::load_settings(dir).first_start, "the first start is known, once");
         check(std::filesystem::exists(dir / "punchout.ini"), "the defaults are written in a Unicode-named folder");
         changed.look = qilin::host::Look::crt;
         check(punchout::save_settings(dir, changed) && punchout::load_settings(dir).look == qilin::host::Look::crt &&

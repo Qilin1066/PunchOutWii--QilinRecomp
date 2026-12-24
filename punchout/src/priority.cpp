@@ -31,7 +31,7 @@ namespace {
 // dwmapi.dll to start (both are always there on Windows 10 and 11).
 template <class F>
 F from_dll(const wchar_t* dll, const char* name) {
-    HMODULE m = LoadLibraryW(dll);
+    HMODULE m = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);  // (the system's, never one in the game's folder)
     return m ? reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(m, name))) : nullptr;
 }
 }  // namespace

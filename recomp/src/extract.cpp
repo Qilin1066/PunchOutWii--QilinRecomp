@@ -131,6 +131,10 @@ Result<std::vector<Item>> parse_fst(std::span<const uint8_t> fst, unsigned shift
     const uint32_t count = be32(fst.data() + 8);
     if (count == 0 || uint64_t{count} * 12 > fst.size()) return fail("its file system table is malformed (" + std::to_string(count) + " entries)");
     const std::span<const uint8_t> names = fst.subspan(size_t{count} * 12);
+    // A real disc's paths come to a few hundred kilobytes: a damaged table whose entries share one long
+    // name would have them take gigabytes.
+    constexpr size_t kMaxPathBytes = 4096, kMaxPathsBytes = 64u << 20;
+    size_t paths = 0;
     std::vector<Item> items;
     std::vector<std::pair<uint32_t, fs::path>> open{{count, fs::path()}};  // directories being walked: their end, their path
     std::vector<std::set<std::string>> seen(1);
@@ -152,6 +156,9 @@ Result<std::vector<Item>> parse_fst(std::span<const uint8_t> fst, unsigned shift
         Item item;
         item.directory = e[0] == 1;
         item.path = open.back().second / name;
+        const size_t path_bytes = item.path.native().size();
+        if (path_bytes > kMaxPathBytes || (paths += path_bytes) > kMaxPathsBytes)
+            return fail(std::format("its file system table's paths are too long (entry {}): it is damaged", i));
         if (item.directory) {
             const uint32_t next = be32(e + 8);
             if (next <= i || next > open.back().first || open.size() > 64)
@@ -294,6 +301,7 @@ Extracted extract_image(const fs::path& image, const fs::path& given_out) {
             return {};
         };
         volume = disc;
+        if (file.size() > (uint64_t{16} << 30)) return done(2, name + " is larger than any disc: it isn't a disc image this reads.");
         volume_size = std::max<uint64_t>(file.size(), 1'459'978'240);
     } else {
         return done(2, name + " isn't a disc image this reads (RVZ, WIA, GCZ, or a GameCube ISO).");

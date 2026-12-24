@@ -89,7 +89,11 @@ bool pure_function(uint32_t start, const FunctionInsns& insns, RegEffects& e, in
     const auto code = insns(start);
     if (code.empty()) return false;
     const uint32_t lo = code.front().first, hi = code.back().first;
+    // `written`: what is written on every path so far, whose later reads are the function's own. Only up
+    // to its first branch within itself: past it a write may be skipped (bc skip; li r3,0; skip: use r3
+    // reads the caller's r3), so later writes no longer hide reads.
     uint32_t written = 0, cr_written = 0;
+    bool branched = false;
     for (const auto& [a, in] : code) {
         RegEffects x;
         switch (in.op) {
@@ -101,7 +105,10 @@ bool pure_function(uint32_t start, const FunctionInsns& insns, RegEffects& e, in
                 if (in.lk() || (in.op == Op::bc && decrements_ctr(in))) return false;
                 if (in.op == Op::bc) e.cr_reads |= cr_tested(in) & ~cr_written;
                 const uint32_t t = in.branch_target(a);
-                if (t >= lo && t <= hi) continue;
+                if (t >= lo && t <= hi) {
+                    branched = true;
+                    continue;
+                }
                 if (in.op == Op::bc) return false;
                 if (!pure_function(t, insns, x, depth + 1)) return false;  // a tail call
                 break;
@@ -109,13 +116,15 @@ bool pure_function(uint32_t start, const FunctionInsns& insns, RegEffects& e, in
             default:
                 if (!simple_effects(in, x)) return false;
         }
+        // (Without a frame of its own, which simple_effects doesn't allow, its r1 slots are its caller's:
+        // a store there is one into the caller's frame, a load may read what the caller's last pass left.)
+        if (x.stack_load != RegEffects::kNone || x.stack_store != RegEffects::kNone) return false;
         e.reads |= x.reads & ~written;
-        written |= x.writes;
+        e.writes |= x.writes;
         e.cr_reads |= x.cr_reads & ~cr_written;
-        cr_written |= x.cr_writes;
+        e.cr_writes |= x.cr_writes;
+        if (!branched) written |= x.writes, cr_written |= x.cr_writes;
     }
-    e.writes |= written;
-    e.cr_writes |= cr_written;
     return true;
 }
 
@@ -198,6 +207,11 @@ bool poll_loop(std::span<const std::pair<uint32_t, Insn>> insns, uint32_t target
         if (st.fx.cr_reads & all_cr_writes & ~d.cr) return false;
         if (st.fx.stack_load != RegEffects::kNone && slots_stored.contains(st.fx.stack_load) && !d.slots.contains(st.fx.stack_load))
             return false;
+        // A load overlapping a slot stored at another displacement (a halfword of a stored word): the
+        // slots are known by displacement alone, so any such overlap is taken as carried.
+        if (st.fx.stack_load != RegEffects::kNone && !slots_stored.contains(st.fx.stack_load))
+            for (const int32_t stored : slots_stored)
+                if (st.fx.stack_load > stored - 4 && st.fx.stack_load < stored + 4) return false;
         d.regs |= st.fx.writes;
         d.cr |= st.fx.cr_writes;
         if (st.fx.stack_store != RegEffects::kNone) d.slots.insert(st.fx.stack_store);

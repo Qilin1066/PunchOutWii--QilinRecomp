@@ -97,6 +97,8 @@ public:
     // Waits for the end; the exit code (on Linux and macOS a death by a
     // signal is 128 + the signal, as shells report it).
     unsigned long wait();
+    // Waits up to a few hundredths of a second for it to end: Windows wakes at once when it does.
+    void wait_a_little();
     // After wait(): the most memory it (and what it started) used at once, in
     // bytes; 0 where the system didn't say. Windows: build tools only.
     std::uint64_t peak_memory() const;
@@ -115,6 +117,7 @@ private:
     void* job_ = nullptr;
 #else
     explicit Process(int pid) : pid_(pid) {}
+    void release();  // lets the child go: a build tool is ended, anything else reaped when it ends
     int pid_ = -1;
     bool done_ = false;
     unsigned long code_ = 0;
@@ -126,22 +129,31 @@ private:
 // peak_memory(), if wanted.
 std::expected<unsigned long, std::string> run(const Command& command, std::uint64_t* peak = nullptr);
 
-// Reap the child before returning, so the caller can remove its staging files.
-inline std::expected<unsigned long, std::string> run(const Command& command, const std::atomic<bool>* cancel) {
-    if (!cancel) return run(command, static_cast<std::uint64_t*>(nullptr));
-    if (cancel->load()) return std::unexpected("stopped");
+// Starts and waits, ending it as soon as `stop()` says so (looked at before it
+// starts, then many times a second): "stopped". The child is reaped before returning,
+// so the caller can remove its staging files. A tool started just after a
+// stop_build_tools() (its worker past its own check) is ended here too.
+template <class Stop>
+std::expected<unsigned long, std::string> run_until(const Command& command, Stop&& stop, std::uint64_t* peak = nullptr) {
+    if (stop()) return std::unexpected("stopped");
     auto process = Process::start(command);
     if (!process) return std::unexpected(process.error());
     while (process->running()) {
-        if (cancel->load()) {
+        if (stop()) {
             process->terminate();
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        process->wait_a_little();
     }
     const auto code = process->wait();
-    if (cancel->load()) return std::unexpected("stopped");
+    if (peak) *peak = process->peak_memory();
+    if (stop()) return std::unexpected("stopped");
     return code;
+}
+
+inline std::expected<unsigned long, std::string> run(const Command& command, const std::atomic<bool>* cancel) {
+    if (!cancel) return run(command, static_cast<std::uint64_t*>(nullptr));
+    return run_until(command, [cancel] { return cancel->load(); });
 }
 
 // Ends every build tool still running (closing the launcher does the same).

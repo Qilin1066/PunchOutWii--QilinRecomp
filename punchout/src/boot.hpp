@@ -32,10 +32,6 @@ void prepare_saves();
 // What to tell the player about the last save that couldn't be written (a full disk, a read-only
 // folder), once: empty if none since the last call (nand.cpp; the window's thread asks each frame).
 std::string take_save_warning();
-// Before the program ends from the window's thread (the window closed, Quit): waits up to 3 s for a
-// save the game's thread is writing to finish, then keeps any other from starting (nand.cpp).
-// False if it gave up waiting.
-bool finish_saves();
 
 // The disc's and the saves' disk work since the last call, for the five-second report (vi.cpp).
 // Reads (dvd.cpp): count, bytes, time from the ask to the bytes in memory (in all, and the worst),

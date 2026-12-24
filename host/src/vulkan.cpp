@@ -5,8 +5,11 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+
+#include "qilin/host/card_choice.hpp"
 
 #if defined(QILIN_IOS)
 #include "qilin/host/ios.hpp"
@@ -23,6 +26,22 @@ std::atomic<void (*)(const char*)> g_fatal{nullptr};
 }  // namespace
 
 void set_fatal_handler(void (*handler)(const char* message)) { g_fatal.store(handler, std::memory_order_release); }
+
+namespace {
+std::atomic<void (*)(const char*)> g_log{nullptr};
+}  // namespace
+
+void set_log_handler(void (*handler)(const char* line)) { g_log.store(handler, std::memory_order_release); }
+
+void note(const char* format, ...) {
+    char text[2048];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    if (const auto handler = g_log.load(std::memory_order_acquire)) handler(text);
+    else std::fprintf(stderr, "%s\n", text);
+}
 
 void die(const char* format, ...) {
     char text[2048];
@@ -81,7 +100,49 @@ void check(VkResult r, const char* what) {
     die("Vulkan: %s failed with %s (%d)%s", what, result_name(r), static_cast<int>(r), hint);
 }
 
+void wait_fence(VkDevice device, VkFence fence, const char* what) {
+    // In one-second waits, counted (not the clock: a PC asleep part way through isn't the GPU's time).
+    constexpr unsigned kSaid = 5, kGiveUp = 30;
+    for (unsigned waited = 0;; ++waited) {
+        const VkResult r = vkWaitForFences(device, 1, &fence, VK_TRUE, 1'000'000'000);
+        if (r == VK_SUCCESS) {
+            if (waited >= kSaid) note("Vulkan: the GPU finished %s after %u s", what, waited);
+            return;
+        }
+        if (r != VK_TIMEOUT) check(r, what);
+        if (waited + 1 == kSaid) note("Vulkan: the GPU hasn't finished %s in %u s (still waiting)", what, kSaid);
+        if (waited + 1 == kGiveUp)
+            die("Vulkan: the GPU hasn't finished %s in %u s: the graphics driver has hung, or a Vulkan layer of another "
+                "program's (an overlay or recorder: Steam's, OBS's, RivaTuner's...; the log lists them) holds the GPU. "
+                "Start the game again; if it happens again, close those programs or start the game with "
+                "QILIN_VULKAN_LAYERS=off, and update the graphics driver",
+                what, kGiveUp);
+    }
+}
+
 namespace {
+
+// Other programs' implicit layers: overlays, recorders and shader caches that load into every Vulkan program (by their
+// names' starts, any case), and the switches their makers give to keep them out of one (older loaders don't know
+// VK_LOADER_LAYERS_DISABLE). Steam's are in by Steam, OBS's and RivaTuner's by their installers, and so on.
+constexpr const char* kOverlayLayers[] = {
+    "VK_LAYER_VALVE_steam_overlay", "VK_LAYER_VALVE_steam_fossilize", "VK_LAYER_OBS_HOOK",        "VK_LAYER_RTSS",
+    "VK_LAYER_OW_OVERLAY",          "VK_LAYER_OW_OBS_HOOK",           "VK_LAYER_bandicam_helper", "VK_LAYER_reshade",
+    "VK_LAYER_EOS_Overlay",         "VK_LAYER_MANGOHUD_overlay",
+};
+constexpr const char* kOverlaySwitches[] = {
+    "DISABLE_VK_LAYER_VALVE_steam_overlay_1", "DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "DISABLE_VULKAN_OBS_CAPTURE",
+    "DISABLE_RTSS_LAYER", "DISABLE_MANGOHUD",
+};
+bool g_overlays_left_out = false;
+
+void set_environment(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value);  // (the C library's copy and the process's, which the loader reads)
+#else
+    setenv(name, value, 1);
+#endif
+}
 
 bool has_extension(std::span<const VkExtensionProperties> extensions, const char* name) {
     for (const auto& e : extensions)
@@ -95,6 +156,25 @@ std::vector<VkExtensionProperties> device_extensions(VkPhysicalDevice device) {
         return vkEnumerateDeviceExtensionProperties(device, nullptr, count, entries);
     }), "vkEnumerateDeviceExtensionProperties");
     return extensions;
+}
+
+// Why a device below 1.3 can't be used, for the message: its version, and which of what the
+// renderer takes from 1.3 the driver doesn't offer as an extension either.
+std::string older_than_1_3(VkPhysicalDevice device, uint32_t version) {
+    std::string why = "its driver has Vulkan " + std::to_string(VK_API_VERSION_MAJOR(version)) + "." +
+                      std::to_string(VK_API_VERSION_MINOR(version)) + "." + std::to_string(VK_API_VERSION_PATCH(version)) +
+                      ", older than 1.3";
+    std::vector<VkExtensionProperties> extensions;
+    if (detail::enumerate(extensions, [&](uint32_t* count, VkExtensionProperties* entries) {
+            return vkEnumerateDeviceExtensionProperties(device, nullptr, count, entries);
+        }) != VK_SUCCESS)
+        return why;
+    std::string missing;
+    for (const char* name : {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+                             VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME})
+        if (!has_extension(extensions, name)) missing += (missing.empty() ? "" : ", ") + std::string(name);
+    if (!missing.empty()) why += " and without " + missing;
+    return why;
 }
 
 // What the renderer requires beyond 1.3's mandatory features: each is in
@@ -115,6 +195,34 @@ std::string g_preferred;
 }  // namespace
 void Gpu::prefer(const std::string& name) { g_preferred = name; }
 
+bool Gpu::overlay_layer(const std::string& name) {
+    for (const char* start : kOverlayLayers) {
+        const size_t n = std::strlen(start);
+        if (name.size() < n) continue;
+        bool same = true;
+        for (size_t i = 0; i < n && same; ++i)
+            same = std::tolower(static_cast<unsigned char>(name[i])) == std::tolower(static_cast<unsigned char>(start[i]));
+        if (same) return true;
+    }
+    return false;
+}
+
+void Gpu::leave_out_overlays() {
+    // The loader's filter (1.3.234 and later): each name's start with a star after it, added to what is set already.
+    std::string filter;
+    if (const char* set = std::getenv("VK_LOADER_LAYERS_DISABLE"); set && *set) filter = set;
+    for (const char* start : kOverlayLayers) {
+        if (!filter.empty()) filter += ',';
+        filter += start;
+        filter += '*';
+    }
+    set_environment("VK_LOADER_LAYERS_DISABLE", filter.c_str());
+    for (const char* name : kOverlaySwitches) set_environment(name, "1");
+    g_overlays_left_out = true;
+}
+
+bool Gpu::overlays_left_out() { return g_overlays_left_out; }
+
 Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swapchain,
                 VkSurfaceKHR (*make_surface)(VkInstance, void*), void* surface_arg, VkSurfaceKHR* surface_out) {
 #if defined(QILIN_IOS)
@@ -127,6 +235,12 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         die("the Vulkan loader is older than 1.3: update your GPU driver");
 
     Gpu g;
+    // The layers the loader offers, for the log: another program's implicit layer comes into the game
+    // unasked, and one that misbehaves can stop it starting with nothing said.
+    std::vector<VkLayerProperties> layers;
+    if (detail::enumerate(layers, [](uint32_t* count, VkLayerProperties* entries) { return vkEnumerateInstanceLayerProperties(count, entries); }) == VK_SUCCESS)
+        for (const VkLayerProperties& l : layers)
+            g.layers.push_back(std::string(l.layerName) + " (" + l.description + (overlay_layer(l.layerName) ? "; another program's overlay or recorder" : "") + ")");
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "Punch-Out!! (PunchOutWii--QilinRecomp)";
     app.apiVersion = VK_API_VERSION_1_3;
@@ -177,17 +291,24 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     check(detail::enumerate(devices, [&](uint32_t* count, VkPhysicalDevice* entries) {
         return vkEnumeratePhysicalDevices(g.instance, count, entries);
     }), "vkEnumeratePhysicalDevices");
-    std::vector<VkExtensionProperties> selected_extensions;
-    std::string rejected;
-    int best_score = -1;
+    struct Candidate {
+        VkPhysicalDevice device;
+        uint32_t family;
+        VkPhysicalDeviceProperties properties;
+        std::vector<VkExtensionProperties> extensions;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<Card> cards;  // of each candidate
+    std::string rejected, preferred_why;  // (why the settings' device can't be used, if it's here)
     for (VkPhysicalDevice pd : devices) {
         VkPhysicalDeviceProperties p;
         vkGetPhysicalDeviceProperties(pd, &p);
         auto reject = [&](const char* why) {
             rejected += std::string("\n  ") + p.deviceName + ": " + why;
+            if (!g_preferred.empty() && g_preferred == p.deviceName) preferred_why = why;
         };
         if (p.apiVersion < VK_API_VERSION_1_3) {
-            reject("Vulkan older than 1.3");
+            reject(older_than_1_3(pd, p.apiVersion).c_str());
             continue;
         }
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -222,142 +343,187 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
             reject(surface ? "no queue for graphics, compute and presentation" : "no queue for graphics and compute");
             continue;
         }
-        g.usable.push_back(p.deviceName);
-        const int score = !g_preferred.empty() && g_preferred == p.deviceName           ? 10
-                          : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU   ? 3
-                          : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2
-                                                                                   : 1;
-        if (score > best_score) {
-            best_score = score;
-            g.physical = pd;
-            g.family = static_cast<uint32_t>(family);
-            g.properties = p;
-            selected_extensions.swap(candidate_extensions);
-        }
+        Card card;
+        card.name = p.deviceName;
+        VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
+        vkGetPhysicalDeviceProperties2(pd, &p2);
+        std::copy(std::begin(id.deviceUUID), std::end(id.deviceUUID), card.id.begin());
+        // (A software renderer last: llvmpipe or SwiftShader listed before a virtual machine's GPU was
+        // chosen, at a few frames a second.)
+        card.software = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+        card.score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? 4
+                     : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 3
+                     : card.software                                          ? 1
+                                                                              : 2;
+        cards.push_back(std::move(card));
+        candidates.push_back({pd, static_cast<uint32_t>(family), p, std::move(candidate_extensions)});
     }
-    if (!g.physical)
-        die("no GPU here has what the renderer needs (Vulkan 1.3 with dynamic rendering and synchronization2)%s",
-            rejected.empty() ? ": no Vulkan devices at all" : rejected.c_str());
-    g.name = g.properties.deviceName;
-    if (!want_swapchain) selected_extensions = device_extensions(g.physical);
-    if (!g_preferred.empty() && g.name != g_preferred)
-        std::fprintf(stderr, "the settings' graphics device \"%s\" isn't here: using %s\n", g_preferred.c_str(), g.name.c_str());
-    vkGetPhysicalDeviceMemoryProperties(g.physical, &g.memory);
+    label_cards(cards);
+    for (const Card& c : cards)
+        if (std::find(g.usable.begin(), g.usable.end(), c.label) == g.usable.end()) g.usable.push_back(c.label);
+    if (g_preferred.empty()) preferred_why.clear();
+    // The best one, or the settings'. One whose driver won't start is left out and the next is tried (a
+    // laptop with one broken driver still plays on the other): said here and in the menu.
+    static const int refuse = [] { const char* e = std::getenv("QILIN_REFUSE_DEVICES"); return e ? std::atoi(e) : 0; }();  // (tests: so many)
+    const Gpu bare = g;
+    for (int tries = 0;; ++tries) {
+        g = bare;
+        const int chosen = choose_card(cards, g_preferred);
+        if (chosen < 0)
+            die("no GPU here has what the renderer needs (Vulkan 1.3 with dynamic rendering and synchronization2)%s",
+                rejected.empty() ? ": no Vulkan devices at all" : rejected.c_str());
+        g.physical = candidates[size_t(chosen)].device;
+        g.family = candidates[size_t(chosen)].family;
+        g.properties = candidates[size_t(chosen)].properties;
+        std::vector<VkExtensionProperties> selected_extensions = candidates[size_t(chosen)].extensions;
+        g.name = cards[size_t(chosen)].label;
+        {
+            // The driver as its maker numbers it ("NVIDIA 566.36"), the Vulkan it gives, and the loader's.
+            VkPhysicalDeviceDriverProperties dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &dp};
+            vkGetPhysicalDeviceProperties2(g.physical, &p2);
+            const uint32_t api = g.properties.apiVersion, loader = volkGetInstanceVersion(), v = g.properties.driverVersion;
+            // The names are the driver's own (up to 256 bytes each): no fixed buffer to cut them short.
+            std::string text = dp.driverName[0] ? std::string(dp.driverName) : std::string("a driver");
+            if (dp.driverInfo[0]) text += std::string(" ") + dp.driverInfo;
+            char numbers[128];
+            std::snprintf(numbers, sizeof numbers, " (driver version %#x), Vulkan %u.%u.%u, loader %u.%u.%u", v, VK_API_VERSION_MAJOR(api),
+                          VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api), VK_API_VERSION_MAJOR(loader), VK_API_VERSION_MINOR(loader),
+                          VK_API_VERSION_PATCH(loader));
+            g.driver = text + numbers;
+        }
+        if (!want_swapchain) selected_extensions = device_extensions(g.physical);
+        if (!g_preferred.empty() && g.name != g_preferred) {
+            g.not_preferred = preferred_why.empty() ? "it isn't here" : "it is here but can't be used: " + preferred_why;
+            note("the settings' graphics device \"%s\": %s. Using %s", g_preferred.c_str(), g.not_preferred.c_str(), g.name.c_str());
+        }
+        if (cards[size_t(chosen)].software) note("Vulkan: %s is a software renderer (the processor draws): slow. The graphics card's own driver isn't installed, or lacks Vulkan 1.3", g.name.c_str());
+        vkGetPhysicalDeviceMemoryProperties(g.physical, &g.memory);
 
-    const float priority = 1.0f;
-    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qci.queueFamilyIndex = g.family;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &priority;
-    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    for (const auto& r : kRequired13) f13.*r.f13 = VK_TRUE;
-    // The shaders' discard is SPIR-V's demote to a helper invocation (glslang's for Vulkan 1.3): a
-    // feature every 1.3 device has, but one to enable (VUID-VkShaderModuleCreateInfo-pCode-08740).
-    {
-        VkPhysicalDeviceVulkan13Features has13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &has13};
-        vkGetPhysicalDeviceFeatures2(g.physical, &q);
-        f13.shaderDemoteToHelperInvocation = has13.shaderDemoteToHelperInvocation;
-    }
-    // Optional features: on where the device has them.
-    VkPhysicalDeviceFeatures have{};
-    vkGetPhysicalDeviceFeatures(g.physical, &have);
-    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
-    f2.features.logicOp = have.logicOp;
-    f2.features.wideLines = have.wideLines;
-    f2.features.largePoints = have.largePoints;
-    f2.features.samplerAnisotropy = have.samplerAnisotropy;
-    f2.features.shaderStorageImageReadWithoutFormat = have.shaderStorageImageReadWithoutFormat;
-    f2.features.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
-    f2.features.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
-    g.storage_without_format = have.shaderStorageImageReadWithoutFormat && have.shaderStorageImageWriteWithoutFormat;
-    if (have.samplerAnisotropy) g.max_anisotropy = g.properties.limits.maxSamplerAnisotropy;
-    g.logic_op = have.logicOp;
-    g.wide_lines = have.wideLines;
-    g.large_points = have.largePoints;
-    if (g.wide_lines) g.max_line_width = g.properties.limits.lineWidthRange[1];
-    if (g.large_points) g.max_point_size = g.properties.limits.pointSizeRange[1];
-    std::vector<const char*> dext;
-    if (want_swapchain) dext.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    // Optional: waiting for a frame to reach the screen (see Gpu::present_wait).
-    // QILIN_NO_PRESENT_WAIT=1 leaves it off (a driver that misbehaves with it).
-    // Optional: blend state set per draw (see Gpu::dynamic_blend).
-    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT feds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
-    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT feds2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
-    {
-        const char* off = std::getenv("QILIN_NO_DYNAMIC_BLEND");
-        if (!(off && *off && *off != '0') && has_extension(selected_extensions, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
-            const bool has2 = has_extension(selected_extensions, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
-            feds3.pNext = has2 ? &feds2 : nullptr;
-            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feds3};
+        const float priority = 1.0f;
+        VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        qci.queueFamilyIndex = g.family;
+        qci.queueCount = 1;
+        qci.pQueuePriorities = &priority;
+        VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        for (const auto& r : kRequired13) f13.*r.f13 = VK_TRUE;
+        // The shaders' discard is SPIR-V's demote to a helper invocation (glslang's for Vulkan 1.3): a
+        // feature every 1.3 device has, but one to enable (VUID-VkShaderModuleCreateInfo-pCode-08740).
+        {
+            VkPhysicalDeviceVulkan13Features has13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &has13};
             vkGetPhysicalDeviceFeatures2(g.physical, &q);
-            if (feds3.extendedDynamicState3ColorBlendEnable && feds3.extendedDynamicState3ColorBlendEquation &&
-                feds3.extendedDynamicState3ColorWriteMask) {
-                g.dynamic_blend = true;
-                g.dynamic_logic = g.logic_op && has2 && feds2.extendedDynamicState2LogicOp && feds3.extendedDynamicState3LogicOpEnable;
-                // Enable only what's used.
-                VkPhysicalDeviceExtendedDynamicState3FeaturesEXT on3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
-                on3.extendedDynamicState3ColorBlendEnable = on3.extendedDynamicState3ColorBlendEquation =
-                    on3.extendedDynamicState3ColorWriteMask = VK_TRUE;
-                on3.extendedDynamicState3LogicOpEnable = g.dynamic_logic;
-                feds3 = on3;
-                dext.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
-                if (g.dynamic_logic) {
-                    VkPhysicalDeviceExtendedDynamicState2FeaturesEXT on2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
-                    on2.extendedDynamicState2LogicOp = VK_TRUE;
-                    feds2 = on2;
-                    feds2.pNext = f13.pNext;
-                    feds3.pNext = &feds2;
-                    dext.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
-                } else {
-                    feds3.pNext = f13.pNext;
+            f13.shaderDemoteToHelperInvocation = has13.shaderDemoteToHelperInvocation;
+        }
+        // Optional features: on where the device has them.
+        VkPhysicalDeviceFeatures have{};
+        vkGetPhysicalDeviceFeatures(g.physical, &have);
+        VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
+        f2.features.logicOp = have.logicOp;
+        f2.features.wideLines = have.wideLines;
+        f2.features.largePoints = have.largePoints;
+        f2.features.samplerAnisotropy = have.samplerAnisotropy;
+        f2.features.shaderStorageImageReadWithoutFormat = have.shaderStorageImageReadWithoutFormat;
+        f2.features.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
+        f2.features.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
+        g.storage_without_format = have.shaderStorageImageReadWithoutFormat && have.shaderStorageImageWriteWithoutFormat;
+        if (have.samplerAnisotropy) g.max_anisotropy = g.properties.limits.maxSamplerAnisotropy;
+        g.logic_op = have.logicOp;
+        g.wide_lines = have.wideLines;
+        g.large_points = have.largePoints;
+        if (g.wide_lines) g.max_line_width = g.properties.limits.lineWidthRange[1];
+        if (g.large_points) g.max_point_size = g.properties.limits.pointSizeRange[1];
+        std::vector<const char*> dext;
+        if (want_swapchain) dext.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        // Optional: waiting for a frame to reach the screen (see Gpu::present_wait).
+        // QILIN_NO_PRESENT_WAIT=1 leaves it off (a driver that misbehaves with it).
+        // Optional: blend state set per draw (see Gpu::dynamic_blend).
+        VkPhysicalDeviceExtendedDynamicState3FeaturesEXT feds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+        VkPhysicalDeviceExtendedDynamicState2FeaturesEXT feds2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
+        {
+            const char* off = std::getenv("QILIN_NO_DYNAMIC_BLEND");
+            if (!(off && *off && *off != '0') && has_extension(selected_extensions, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
+                const bool has2 = has_extension(selected_extensions, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+                feds3.pNext = has2 ? &feds2 : nullptr;
+                VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feds3};
+                vkGetPhysicalDeviceFeatures2(g.physical, &q);
+                if (feds3.extendedDynamicState3ColorBlendEnable && feds3.extendedDynamicState3ColorBlendEquation &&
+                    feds3.extendedDynamicState3ColorWriteMask) {
+                    g.dynamic_blend = true;
+                    g.dynamic_logic = g.logic_op && has2 && feds2.extendedDynamicState2LogicOp && feds3.extendedDynamicState3LogicOpEnable;
+                    // Enable only what's used.
+                    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT on3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+                    on3.extendedDynamicState3ColorBlendEnable = on3.extendedDynamicState3ColorBlendEquation =
+                        on3.extendedDynamicState3ColorWriteMask = VK_TRUE;
+                    on3.extendedDynamicState3LogicOpEnable = g.dynamic_logic;
+                    feds3 = on3;
+                    dext.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+                    if (g.dynamic_logic) {
+                        VkPhysicalDeviceExtendedDynamicState2FeaturesEXT on2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT};
+                        on2.extendedDynamicState2LogicOp = VK_TRUE;
+                        feds2 = on2;
+                        feds2.pNext = f13.pNext;
+                        feds3.pNext = &feds2;
+                        dext.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+                    } else {
+                        feds3.pNext = f13.pNext;
+                    }
+                    f13.pNext = &feds3;
                 }
-                f13.pNext = &feds3;
             }
         }
-    }
-    VkPhysicalDevicePresentIdFeaturesKHR fid{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
-    VkPhysicalDevicePresentWaitFeaturesKHR fwait{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
-    {
-        const char* off = std::getenv("QILIN_NO_PRESENT_WAIT");
-        if (want_swapchain && !(off && *off && *off != '0') && has_extension(selected_extensions, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
-            has_extension(selected_extensions, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
-            fid.pNext = &fwait;
-            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fid};
+        VkPhysicalDevicePresentIdFeaturesKHR fid{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+        VkPhysicalDevicePresentWaitFeaturesKHR fwait{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
+        {
+            const char* off = std::getenv("QILIN_NO_PRESENT_WAIT");
+            if (want_swapchain && !(off && *off && *off != '0') && has_extension(selected_extensions, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                has_extension(selected_extensions, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+                fid.pNext = &fwait;
+                VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fid};
+                vkGetPhysicalDeviceFeatures2(g.physical, &q);
+                if (fid.presentId && fwait.presentWait) {
+                    g.present_wait = true;
+                    dext.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+                    dext.push_back(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+                    fwait.pNext = f13.pNext;
+                    f13.pNext = &fid;  // into the device's feature chain
+                }
+            }
+        }
+        // Optional: a fence for each present (see Gpu::present_fences).
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT fsm1{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+        if (surface_maintenance && has_extension(selected_extensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fsm1};
             vkGetPhysicalDeviceFeatures2(g.physical, &q);
-            if (fid.presentId && fwait.presentWait) {
-                g.present_wait = true;
-                dext.push_back(VK_KHR_PRESENT_ID_EXTENSION_NAME);
-                dext.push_back(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
-                fwait.pNext = f13.pNext;
-                f13.pNext = &fid;  // into the device's feature chain
+            if (fsm1.swapchainMaintenance1) {
+                g.present_fences = true;
+                dext.push_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+                fsm1.pNext = f13.pNext;
+                f13.pNext = &fsm1;
             }
         }
-    }
-    // Optional: a fence for each present (see Gpu::present_fences).
-    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT fsm1{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
-    if (surface_maintenance && has_extension(selected_extensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
-        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fsm1};
-        vkGetPhysicalDeviceFeatures2(g.physical, &q);
-        if (fsm1.swapchainMaintenance1) {
-            g.present_fences = true;
-            dext.push_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
-            fsm1.pNext = f13.pNext;
-            f13.pNext = &fsm1;
-        }
-    }
 #if defined(__APPLE__)
-    if (has_extension(selected_extensions, "VK_KHR_portability_subset")) dext.push_back("VK_KHR_portability_subset");
+        if (has_extension(selected_extensions, "VK_KHR_portability_subset")) dext.push_back("VK_KHR_portability_subset");
 #endif
-    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
-    dci.queueCreateInfoCount = 1;
-    dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = static_cast<uint32_t>(dext.size());
-    dci.ppEnabledExtensionNames = dext.data();
-    check(vkCreateDevice(g.physical, &dci, nullptr, &g.device), "vkCreateDevice");
-    volkLoadDevice(g.device);
-    vkGetDeviceQueue(g.device, g.family, 0, &g.queue);
-    return g;
+        VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2};
+        dci.queueCreateInfoCount = 1;
+        dci.pQueueCreateInfos = &qci;
+        dci.enabledExtensionCount = static_cast<uint32_t>(dext.size());
+        dci.ppEnabledExtensionNames = dext.data();
+        const VkResult made = tries < refuse ? VK_ERROR_INITIALIZATION_FAILED : vkCreateDevice(g.physical, &dci, nullptr, &g.device);
+        if (made != VK_SUCCESS) {
+            note("Vulkan: %s's driver won't start (vkCreateDevice: %s): it is left out", g.name.c_str(), result_name(made));
+            const std::string why = std::string("its driver won't start (") + result_name(made) + ")";
+            rejected += "\n  " + g.name + ": " + why;
+            if (g.name == g_preferred) preferred_why = why;
+            cards[size_t(chosen)].score = 0;
+            continue;
+        }
+        volkLoadDevice(g.device);
+        vkGetDeviceQueue(g.device, g.family, 0, &g.queue);
+        return g;
+    }
 }
 
 void Gpu::destroy() {
@@ -387,7 +553,9 @@ bool Gpu::pipeline_cache_fits(const void* data, size_t size) const {
            std::memcmp(h.uuid, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
 }
 
-Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
+namespace {
+constexpr VkMemoryPropertyFlags kCoherentHostMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+Buffer host_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, bool cached) {
     Buffer b;
     b.size = size;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -398,12 +566,23 @@ Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlag
     vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, kCoherentHostMemory);
+    if (cached) {
+        constexpr VkMemoryPropertyFlags want = kCoherentHostMemory | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        for (uint32_t i = 0; i < gpu.memory.memoryTypeCount; ++i)
+            if ((req.memoryTypeBits & (1u << i)) && (gpu.memory.memoryTypes[i].propertyFlags & want) == want) {
+                mai.memoryTypeIndex = i;
+                break;
+            }
+    }
     check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
     check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
     check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
     return b;
 }
+}  // namespace
+Buffer Buffer::host_visible(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) { return host_buffer(gpu, size, usage, false); }
+Buffer Buffer::host_readable(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) { return host_buffer(gpu, size, usage, true); }
 
 void Buffer::destroy(const Gpu& gpu) {
     if (buffer) vkDestroyBuffer(gpu.device, buffer, nullptr);
@@ -416,8 +595,12 @@ bool is_depth(VkFormat f) {
            f == VK_FORMAT_D16_UNORM_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
 }
 
-Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
-                    VkSampleCountFlagBits samples) {
+namespace {
+std::atomic<uint64_t> g_images_asked{0}, g_refuse_first{0}, g_refuse_last{0};
+bool no_memory(VkResult r) { return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS; }
+Image make_image(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
+                 VkSampleCountFlagBits samples, bool may_refuse) {
+    if (may_refuse && image_refused()) return {};
     Image im;
     im.format = format;
     im.width = width;
@@ -433,14 +616,29 @@ Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat fo
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = usage;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    check(vkCreateImage(gpu.device, &ici, nullptr, &im.image), "vkCreateImage");
+    if (const VkResult r = vkCreateImage(gpu.device, &ici, nullptr, &im.image); r != VK_SUCCESS) {
+        if (may_refuse && no_memory(r)) return {};
+        check(r, "vkCreateImage");
+    }
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(gpu.device, im.image, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    check(vkAllocateMemory(gpu.device, &mai, nullptr, &im.memory), "vkAllocateMemory");
+    if (const VkResult r = vkAllocateMemory(gpu.device, &mai, nullptr, &im.memory); r != VK_SUCCESS) {
+        if (may_refuse && no_memory(r)) {
+            vkDestroyImage(gpu.device, im.image, nullptr);
+            return {};
+        }
+        check(r, "vkAllocateMemory");
+    }
     check(vkBindImageMemory(gpu.device, im.image, im.memory, 0), "vkBindImageMemory");
+    // An image only copied to and from (FSR 3's shrunk scene) has no view: Vulkan allows one only on
+    // an image some view can be used for (VUID-VkImageViewCreateInfo-image-04441).
+    constexpr VkImageUsageFlags kViewed = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                          VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+                                          VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    if (!(usage & kViewed)) return im;
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = im.image;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -448,6 +646,33 @@ Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat fo
     vci.subresourceRange = {is_depth(format) ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT), 0, levels, 0, 1};
     check(vkCreateImageView(gpu.device, &vci, nullptr, &im.view), "vkCreateImageView");
     return im;
+}
+}  // namespace
+
+void set_refused_images(uint64_t first, uint64_t last) {
+    g_images_asked.store(0), g_refuse_first.store(first), g_refuse_last.store(last);
+}
+bool image_refused() {
+    static const bool asked = [] {
+        if (const char* e = std::getenv("QILIN_REFUSE_IMAGES"); e && *e) {
+            char* end = nullptr;
+            const uint64_t first = std::strtoull(e, &end, 10);
+            set_refused_images(first, end && *end == '-' ? std::strtoull(end + 1, nullptr, 10) : first);
+        }
+        return true;
+    }();
+    (void)asked;
+    const uint64_t n = g_images_asked.fetch_add(1, std::memory_order_relaxed) + 1, first = g_refuse_first.load(std::memory_order_relaxed);
+    return first && n >= first && n <= g_refuse_last.load(std::memory_order_relaxed);
+}
+
+Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
+                    VkSampleCountFlagBits samples) {
+    return make_image(gpu, width, height, format, usage, levels, samples, false);
+}
+Image Image::try_create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
+                        VkSampleCountFlagBits samples) {
+    return make_image(gpu, width, height, format, usage, levels, samples, true);
 }
 
 void Image::destroy(const Gpu& gpu) {
@@ -477,7 +702,7 @@ void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageL
 
 std::vector<uint8_t> read_image(const Gpu& gpu, const Image& image) {
     if (!image.image || image.width == 0 || image.height == 0) return {};
-    Buffer out = Buffer::host_visible(gpu, VkDeviceSize{image.width} * image.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    Buffer out = Buffer::host_readable(gpu, VkDeviceSize{image.width} * image.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     pci.queueFamilyIndex = gpu.family;
@@ -522,7 +747,7 @@ std::vector<uint8_t> read_image(const Gpu& gpu, const Image& image) {
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
     check(vkQueueSubmit2(gpu.queue, 1, &si, fence), "vkQueueSubmit2");
-    check(vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+    wait_fence(gpu.device, fence, "a picture's copy");
     const auto* bytes = static_cast<const uint8_t*>(out.mapped);
     std::vector<uint8_t> pixels(bytes, bytes + out.size);
     vkDestroyFence(gpu.device, fence, nullptr);

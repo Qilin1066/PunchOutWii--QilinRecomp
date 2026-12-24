@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -61,6 +62,18 @@ public:
 
     void put(const char* text, size_t length) {
         std::unique_lock l(lock_);
+        if (!started_ && !refused_) {
+            try {
+                std::thread([this] { loop(); }).detach();
+                started_ = true;
+            } catch (const std::system_error&) {
+                refused_ = true;  // no thread to be had: each line written by the thread that says it
+            }
+        }
+        if (refused_) {
+            if (std::FILE* f = stream()) std::fputs(text, f), std::fflush(f);
+            return;
+        }
         if (pending_.size() + length > most_) {
             if (!file_) {
                 ++dropped_;
@@ -71,10 +84,6 @@ public:
         }
         pending_.append(text, length);
         ++queued_;
-        if (!started_) {
-            started_ = true;
-            std::thread([this] { loop(); }).detach();
-        }
         l.unlock();
         work_.notify_one();
     }
@@ -127,7 +136,7 @@ private:
     std::string pending_;
     uint64_t queued_ = 0;  // lines queued in all (under lock_)
     size_t dropped_ = 0;   // lines the console was too far behind for (under lock_)
-    bool started_ = false;
+    bool started_ = false, refused_ = false;
     std::atomic<uint64_t> written_{0};  // queued_ as of the last write
 };
 // Never destroyed: their threads are detached and may be writing at exit.
@@ -411,6 +420,29 @@ uint32_t function_containing(uint32_t address) {
     return it == f.begin() ? 0 : std::prev(it)->address;
 }
 
+bool guest_address_of(const void* host, uint32_t& guest) {
+    if (!g || !g->memory.base()) return false;
+    const auto base = reinterpret_cast<uintptr_t>(g->memory.base()), at = reinterpret_cast<uintptr_t>(host);
+    if (at < base || at - base > uintptr_t{0xFFFFFFFFu}) return false;
+    guest = static_cast<uint32_t>(at - base);
+    return true;
+}
+
+uint32_t lifted_function_near(const void* host_code) {
+    if (!g || !host_code) return 0;
+    const auto pc = reinterpret_cast<uintptr_t>(host_code);
+    uintptr_t best = 0;
+    uint32_t address = 0;
+    // (A scan, not a search: the table is sorted by guest address, and the compiler placed the
+    // host functions in an order of its own. Once, at a crash.)
+    for (const FunctionEntry& e : g->program.functions) {
+        const auto fn = reinterpret_cast<uintptr_t>(e.fn);
+        if (fn <= pc && fn > best) best = fn, address = e.address;
+    }
+    // Further than a megabyte from any entry: not lifted code at all (the runtime, a library).
+    return best && pc - best < (uintptr_t{1} << 20) ? address : 0;
+}
+
 void flush_log() {
     g_console.drain(std::chrono::milliseconds(2000));
     g_file_sink.drain(std::chrono::milliseconds(2000));
@@ -426,6 +458,7 @@ void set_log_file(std::FILE* file) {
 void set_thread_cpu(Cpu* c) { tl_cpu = c; }
 Cpu* thread_cpu() { return tl_cpu; }
 void set_log_path(const char* path) { g_log_path = path ? path : ""; }
+const char* log_path() { return g_log_path.empty() ? nullptr : g_log_path.c_str(); }
 void set_build(const char* text) {
     std::snprintf(g_build_text, sizeof g_build_text, "%s (%s)", text, platform());
     g_build.store(g_build_text, std::memory_order_release);

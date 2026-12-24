@@ -829,14 +829,19 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
     };
     auto* s = new Start{fn, arg};
 #if defined(_WIN32)
-    HANDLE h = CreateThread(nullptr, kHostStack, [](LPVOID p) -> DWORD {
+    // (Refused, for want of memory say: asked again for two seconds, as rt::needed_thread.)
+    HANDLE h = nullptr;
+    for (int tries = 0; !h && tries <= 40; ++tries) {
+        if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        h = CreateThread(nullptr, kHostStack, [](LPVOID p) -> DWORD {
         std::unique_ptr<Start> st(static_cast<Start*>(p));
         set_this_thread_priority(Priority::high);  // the game's threads pace its frames
         rt::prepare_crash_stack();                 // lifted calls nest deep: an overflow is reported too
         st->fn(st->arg);
         return 0;
-    }, s, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (!h) rt::fatal(nullptr, "cannot start a host thread");
+        }, s, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    }
+    if (!h) rt::fatal(nullptr, "cannot start a host thread (error %lu): close other programs and try again", GetLastError());
     CloseHandle(h);
 #else
     pthread_attr_t a;
@@ -844,14 +849,18 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
     pthread_attr_setstacksize(&a, kHostStack);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_t id;
-    if (pthread_create(&id, &a, [](void* p) -> void* {
+    int refused = EAGAIN;
+    for (int tries = 0; refused == EAGAIN && tries <= 40; ++tries) {
+        if (tries) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        refused = pthread_create(&id, &a, [](void* p) -> void* {
             std::unique_ptr<Start> st(static_cast<Start*>(p));
             set_this_thread_priority(Priority::high);  // the game's threads pace its frames
             rt::prepare_crash_stack();                 // lifted calls nest deep: an overflow is reported too
             st->fn(st->arg);
             return nullptr;
-        }, s) != 0)
-        rt::fatal(nullptr, "cannot start a host thread");
+        }, s);
+    }
+    if (refused) rt::fatal(nullptr, "cannot start a host thread (%s): close other programs and try again", std::strerror(refused));
     pthread_attr_destroy(&a);
 #endif
 }

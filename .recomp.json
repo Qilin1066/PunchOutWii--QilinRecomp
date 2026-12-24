@@ -16,7 +16,8 @@
     "Windows",
     "Linux",
     "macOS",
-    "iOS"
+    "iOS",
+    "Android"
   ],
   "maintainers": [
     {
@@ -43,10 +44,11 @@
     }
   ],
   "help": [
-    "Raspberry Pi testing"
+    "Raspberry Pi testing",
+    "Android testing on a real phone"
   ],
   "tags": [
     "in-progress"
   ],
-  "notes": "The game runs and is playable, and has been play-tested by the maintainer. Bugs are still common, so feedback and bug reports are greatly appreciated. The Linux ARM64 download is for the Raspberry Pi. The Mac download can also build the game for an iPad (Play on iPad, with the player's own Apple ID; a controller is needed)."
+  "notes": "The game runs and is playable, and has been play-tested by the maintainer. Bugs are still common, so feedback and bug reports are greatly appreciated. The Linux ARM64 download is for the Raspberry Pi. The Mac download can also build the game for an iPad (Play on iPad, with the player's own Apple ID; a controller is needed). Android is experimental: each release has an APK that builds the game on the phone; it has not been tested on a real device by the maintainer."
 }

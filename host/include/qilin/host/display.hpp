@@ -87,6 +87,7 @@ public:
     void set_stick_as_cross(bool on);
     // The system's mouse cursor hidden over the window (or shown again).
     void set_cursor_hidden(bool hidden);
+    bool cursor_hidden() const;
     uint32_t pad_buttons(int place) const;
     // That controller's right stick (as right_stick, which is whichever controller's is pushed furthest).
     void pad_right_stick(int place, float& x, float& y) const;
@@ -166,6 +167,12 @@ public:
     // Called with every SDL event (an SDL_Event*) before the display's own
     // handling; true: taken, the display ignores it.
     void set_event_hook(std::function<bool(const void* sdl_event)> hook);
+    // What the game gets of a controller's buttons (its SDL id, its buttons as held): the settings menu
+    // keeps back the Back and Start that open it (menu_shortcut.hpp). The menu itself sees them all.
+    void set_pad_filter(std::function<uint32_t(uint32_t id, uint32_t buttons)> filter);
+    // Linux: controllers that are connected but that this account may not read, by name (looked for
+    // again at most every three seconds). None elsewhere.
+    const std::vector<std::string>& refused_pads();
     // Called while the window is being moved or resized where the system holds the message pump
     // meanwhile (Windows: poll doesn't return until the mouse is let go), about every 10 ms, to
     // keep drawing and presenting then. Never re-entered.
@@ -193,6 +200,17 @@ bool use_controller_db(const char* folder);
 // sRGB's colour space; 8 bits a channel where offered, else 10 or 16 (a display offering only those);
 // failing those, the first in sRGB's colour space, else the first. UNDEFINED if none is offered.
 VkSurfaceFormatKHR choose_surface_format(const std::vector<VkSurfaceFormatKHR>& formats);
+// The present mode for the settings, of those a surface offers (AV-Flipper's).
+VkPresentModeKHR present_mode(const std::vector<VkPresentModeKHR>& modes, bool vsync, bool variable_refresh);
+// A window of this size on a display with so much free (less the taskbar or the menu bar): at most nine
+// tenths of it, its shape kept, 320x240 at least. As asked where the free area isn't known. (Wii Sports'.)
+struct WindowSize {
+    uint32_t width, height;
+};
+WindowSize first_window(uint32_t width, uint32_t height, int free_w, int free_h);
+// The images' size for a window drawn unturned on a surface whose own size is the screen's other way
+// round (Android): the window's way round where the surface allows it.
+VkExtent2D turned_extent(VkExtent2D extent, int window_w, int window_h, VkSurfaceTransformFlagBitsKHR current, const VkExtent2D& most);
 
 // A controller's key (controllers() and the settings' choice), from `family` (its kind and serial,
 // or its name where it has none) and a number telling identical ones apart: the number it had when
