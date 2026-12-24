@@ -666,7 +666,7 @@ add_test(NAME qilin_seqtest COMMAND qilin_seqtest)
 # The runtime's floating-point helpers against exact rational arithmetic
 # (recomp/tests/fp/fp_check.py): rounding, the NI flush, round25, the single
 # multiply-add's one rounding, conversions, quantisation, and fres/frsqrte
-# (with hardware results for frsqrte). Built with this compiler and run on this
+# (with exact results from Andrew Church's tests). Built with this compiler and run on this
 # CPU, so each CI platform checks its own FPU's part in the results.
 add_executable(qilin_fp_eval recomp/tests/fp/fp_eval.cpp)
 target_link_libraries(qilin_fp_eval PRIVATE qilin_rt qilin_warnings)
@@ -964,6 +964,29 @@ target_include_directories(punchout_audio_dma_test PRIVATE punchout/src)
 target_link_libraries(punchout_audio_dma_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_audio_dma_test)
 add_test(NAME punchout_audio_dma_test COMMAND punchout_audio_dma_test)
+
+# The DSP's mailboxes, its ROM's loader and its control register (dsp.cpp), driven as the console's OS does.
+add_executable(punchout_dsp_control_test punchout/tests/dsp_control_test.cpp punchout/src/dsp.cpp)
+target_include_directories(punchout_dsp_control_test PRIVATE punchout/src)
+target_compile_definitions(punchout_dsp_control_test PRIVATE DSP_TEST_GAME=punchout)
+target_link_libraries(punchout_dsp_control_test PRIVATE qilin_rt qilin_warnings)
+qilin_tool(punchout_dsp_control_test)
+add_test(NAME punchout_dsp_control_test COMMAND punchout_dsp_control_test)
+# What must stop with a message that names it.
+foreach(refused "name=12345678" "parameter=80F3D002" "place=00000123" "data=00000456" "program=62 bytes at 00100000")
+    string(REGEX MATCH "^[a-z]+" what "${refused}")
+    string(REGEX REPLACE "^[a-z]+=" "" message "${refused}")
+    add_test(NAME punchout_dsp_control_test_${what} COMMAND punchout_dsp_control_test ${what})
+    set_tests_properties(punchout_dsp_control_test_${what} PROPERTIES PASS_REGULAR_EXPRESSION "${message}" FAIL_REGULAR_EXPRESSION "did not stop" TIMEOUT 30)
+endforeach()
+
+# The sound mixer (ax.cpp) on made-up sounds, with results worked out by hand. (The test has its own log(), fatal()
+# and user_folder(): only the headers of qilin_rt and qilin_host.)
+add_executable(punchout_ax_test punchout/tests/ax_test.cpp punchout/src/ax.cpp)
+target_include_directories(punchout_ax_test PRIVATE punchout/src runtime/include host/include)
+target_link_libraries(punchout_ax_test PRIVATE qilin_warnings)
+qilin_tool(punchout_ax_test)
+add_test(NAME punchout_ax_test COMMAND punchout_ax_test)
 
 # Android's touch controls: the overlay's buttons and stick as the player's controls, and the
 # Settings button, without Android (punchout/src/android_touch.cpp, touch.hpp).
