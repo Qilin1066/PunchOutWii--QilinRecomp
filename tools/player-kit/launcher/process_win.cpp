@@ -75,6 +75,7 @@ std::wstring quote_argument(std::wstring_view arg) {
 }
 
 Command for_system(Command command) { return command; }
+Command for_build(Command command) { return command; }
 
 std::string describe_command(const Command& command) {
     std::string text = narrow(quote_argument(command.exe.filename().wstring()));

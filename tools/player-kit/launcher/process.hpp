@@ -37,6 +37,7 @@ struct Command {
     bool build_tool = true;     // a build tool: killed with the launcher, or by stop_build_tools()
     bool low_priority = false;  // below normal, so the computer stays usable while it compiles
     std::vector<std::pair<std::string, std::string>> environment;  // set for it, on top of the launcher's own
+    bool kit_program = false;   // the download's own (for_build)
 };
 
 namespace detail {
@@ -72,6 +73,13 @@ inline Command tool(std::filesystem::path exe, std::vector<std::string> args, st
 // The command for a program of the system's own (curl, tar, Dolphin's tool), without
 // the libraries and the overlay Steam gives what it starts. Unchanged but on Linux.
 Command for_system(Command command);
+
+// The command for a program of the download's own (the recompiler, the compiler; never the
+// game). On Linux and macOS: without the libraries a frontend (a Flatpak, an AppImage, Steam)
+// put in place for itself (LD_LIBRARY_PATH, LD_PRELOAD), which the game does keep; with its
+// execute bit back where the program that unpacked the download dropped it; and zig with a
+// folder for its own cache where it couldn't write its usual one. Unchanged on Windows.
+Command for_build(Command command);
 
 // The command as one line for build.log, quoted as this system's shell would.
 std::string describe_command(const Command& command);

@@ -545,7 +545,7 @@ std::optional<std::uint64_t> files_size(const Kit& kit, const fs::path& image, c
     fs::create_directories(long_path(kit.user), ec);
     const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
     const fs::path answer = kit.user / ("image-size-" + std::to_string(tick) + ".tmp");
-    const auto code = run(tool(kit.qilin(), {"extract", show(path_for_tools(image)), "--size"}, kit.user, answer), cancel);
+    const auto code = run(for_build(tool(kit.qilin(), {"extract", show(path_for_tools(image)), "--size"}, kit.user, answer)), cancel);
     const auto text = read_file(answer, 4096);
     fs::remove(long_path(answer), ec);
     if (!code || *code != 0 || !text) return std::nullopt;
@@ -600,7 +600,7 @@ std::expected<fs::path, std::string> extract_disc_image(const Kit& kit, const fs
     if (!stage) return std::unexpected(stage.error());
     const RemoveStage cleanup{*stage};
     const fs::path staging = *stage / "output";
-    Command command = tool(kit.qilin(), {"extract", show(path_for_tools(info->path)), "--out", show(path_for_tools(staging, kDeepest))}, *discs, *stage / "extract.log");
+    Command command = for_build(tool(kit.qilin(), {"extract", show(path_for_tools(info->path)), "--out", show(path_for_tools(staging, kDeepest))}, *discs, *stage / "extract.log"));
     command.err = *stage / "extract-errors.log";
     std::expected<unsigned long, std::string> code;
     {
@@ -667,7 +667,7 @@ std::expected<fs::path, std::string> extract_natively(const Kit& kit, const fs::
     if (!stage) return std::unexpected(stage.error());
     const RemoveStage cleanup{*stage};
     const fs::path staging = *stage / "output";
-    Command command = tool(kit.qilin(), {"extract", show(path_for_tools(info->path)), "--out", show(path_for_tools(staging, kDeepest))}, *discs, *stage / "extract.log");
+    Command command = for_build(tool(kit.qilin(), {"extract", show(path_for_tools(info->path)), "--out", show(path_for_tools(staging, kDeepest))}, *discs, *stage / "extract.log"));
     command.err = *stage / "extract-errors.log";
     const auto code = run(command, cancel);
     if (stopped(cancel)) return stopped_message();

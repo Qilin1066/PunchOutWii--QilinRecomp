@@ -381,6 +381,10 @@ void test_kit() {
     CHECK(translocated_app("/private/var/folders/x/T/AppTranslocation/1-2/d/Toy.app") && !translocated_app("/Applications/Toy.app"));
     CHECK(app_on_disk_image("/Volumes/Toy/Toy.app") && !app_on_disk_image("/Applications/Toy.app"));
     CHECK(steam_libraries("/home/p/.local/share/Steam/ubuntu12_32/steam-runtime/lib:/usr/lib") && !steam_libraries("/nix/store/x/lib") && !steam_libraries(""));
+    CHECK(loader_variable("LD_LIBRARY_PATH=/app/lib") && loader_variable("LD_PRELOAD=") && !loader_variable("LD_LIBRARY_PATHS=x") &&
+          !loader_variable("SYSTEM_LD_LIBRARY_PATH=/x") && !loader_variable("PATH=/usr/bin:LD_PRELOAD=x"));
+    CHECK(zig_cache_folder("/told", "/xdg", "/home/p") == "/told" && zig_cache_folder("", "/xdg", "/home/p") == "/xdg/zig" &&
+          zig_cache_folder("", "", "/home/p") == "/home/p/.cache/zig" && zig_cache_folder("", "", "").empty());
     // game.txt's repo (update.cpp): owner/name only, nothing that changes the address.
     CHECK(github_repo("Qilin1066/ToyCommander--QilinRecomp"));
     CHECK(github_repo("a/b.c_d-e"));

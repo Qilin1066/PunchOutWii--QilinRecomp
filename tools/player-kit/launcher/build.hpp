@@ -47,7 +47,15 @@ struct BuildProgress {
     // Seconds until everything is compiled, once that can be told.
     std::optional<double> time_left() const;
     std::atomic<ShaderPreparation> shaders{ShaderPreparation::NotRequested};
+    std::string cause;  // once it has failed: what the tool that failed printed (error_lines), "" where none did. Not to be read before
 };
+
+// What a failed tool printed that says why: from its first line with an error on, at most
+// `most` lines, or its last ones where none says "error".
+std::string error_lines(std::string_view printed, std::size_t most = 12);
+// A failed build for a frontend or a terminal, which have no log to show: what the tool
+// printed, then in one line `error`, the first of those lines and where the log is.
+std::string failure_report(const Kit& kit, const std::string& error, const BuildProgress& progress);
 
 struct BuildOptions {
     bool check_input = true;                      // run game.txt's identify first

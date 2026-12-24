@@ -261,6 +261,22 @@ int main(int argc, char** argv) {
         fs::remove_all(kept, ec);
         fs::remove_all(other, ec);
     }
+    {
+        // A folder reached through a link (Bazzite's /home is one to /var/home), and one a link leads into.
+        const fs::path real = root / "var home" / "player";
+        std::error_code link_error;
+        fs::create_directories(real / "discs" / "game" / "disc");
+        fs::create_directory_symlink(root / "var home", root / "home", link_error);
+        if (!link_error) fs::create_directory_symlink(real / "discs" / "game", root / "a disc", link_error);
+        if (link_error) std::cout << "(no links can be made here: not checked)\n";
+        else
+            check(same_or_inside(root / "home" / "player" / "discs" / "game", real) && same_or_inside(real / "discs", root / "home" / "player") &&
+                      same_or_inside(root / "a disc" / "disc", real / "discs") && !same_or_inside(root / "home", real) &&
+                      !same_or_inside(root / "a disc", real / "disc"),
+                  "a folder under another name isn't recognised");
+        fs::remove(root / "home", link_error), fs::remove(root / "a disc", link_error);
+    }
+
     // The player's own folder for the big files: unpacked discs and the object cache move, saves never do.
     {
         const auto put = [&](const fs::path& p, const std::string& text) {

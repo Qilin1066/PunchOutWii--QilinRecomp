@@ -3,9 +3,13 @@
 // anything it starts end together.
 #include "process.hpp"
 
+#include "desktop_text.hpp"
+#include "platform.hpp"
+
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -51,7 +55,41 @@ bool g_no_more_tools = false;  // stop_build_tools(true) (g_mutex)
 std::mutex g_fork_mutex;  // pipe + its flags + fork, one worker at a time (start())
 #endif
 
+// Whether new files can be made in `folder`, or it can be made itself.
+bool can_write(std::filesystem::path folder) {
+    std::error_code ec;
+    while (!std::filesystem::exists(folder, ec)) {
+        if (ec || !folder.has_relative_path()) return false;
+        folder = folder.parent_path();
+    }
+    return access(folder.c_str(), W_OK | X_OK) == 0;
+}
+
+// Gives a program of the download its execute bit back, where it is this account's own plain
+// file and lacks it: some programs that unpack a download drop every file's mode.
+bool give_execute_bit(const char* program) {
+    struct stat st{};
+    if (lstat(program, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & S_IXUSR)) return false;
+    // (For those who may read it.)
+    const mode_t mode = (st.st_mode & 07777) | S_IXUSR | (st.st_mode & S_IRGRP ? S_IXGRP : 0) | (st.st_mode & S_IROTH ? S_IXOTH : 0);
+    return chmod(program, mode) == 0 && access(program, X_OK) == 0;
+}
+
 }  // namespace
+
+Command for_build(Command c) {
+    c.kit_program = true;
+    if (c.exe.filename() == "zig") {
+        // zig builds its C++ library into a cache in the home folder, and stops where there is none
+        // (no HOME) or it can't write there: then one beside the build's own files.
+        const std::filesystem::path usual = zig_cache_folder(environment("ZIG_GLOBAL_CACHE_DIR"), environment("XDG_CACHE_HOME"), environment("HOME"));
+        bool usable = !usual.empty();
+        for (const char* part : {"", "h", "o", "tmp", "z"})  // (root's, from a build with sudo)
+            usable = usable && can_write(c.cwd / usual / part);
+        if (!usable && !c.cwd.empty()) c.environment.emplace_back("ZIG_GLOBAL_CACHE_DIR", (c.cwd / "zig-cache").string());
+    }
+    return c;
+}
 
 std::string describe_command(const Command& command) {
     std::string text = shell_quote(command.exe.filename().string());
@@ -84,6 +122,7 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     std::vector<std::string> env_text;
     for (char** e = environ; e && *e; ++e) {
         const std::string_view entry(*e);
+        if (command.kit_program && loader_variable(entry)) continue;
         bool replaced = false;
         for (const auto& [name, value] : command.environment)
             if (entry.size() > name.size() && entry.starts_with(name) && entry[name.size()] == '=') replaced = true;
@@ -99,8 +138,14 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     {
         std::filesystem::path program = command.exe;
         if (program.is_relative() && !command.cwd.empty()) program = command.cwd / program;
-        if (access(program.c_str(), X_OK) != 0) {
+        if (access(program.c_str(), X_OK) != 0 && !(command.kit_program && errno == EACCES && give_execute_bit(program.c_str()))) {
+            access(program.c_str(), X_OK);
             const int e = errno;
+            if (command.kit_program && e == EACCES) {
+                if (const std::string note = programs_off_note(program.parent_path()); !note.empty()) return std::unexpected(note);
+                return std::unexpected("can't start " + command.exe.filename().string() + ": " + std::strerror(e) +
+                                       "; it isn't marked as a program, and that couldn't be changed: unpack the download again, as yourself, into your home folder");
+            }
             return std::unexpected("can't start " + command.exe.filename().string() + ": " + std::strerror(e));
         }
     }

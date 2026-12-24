@@ -195,10 +195,11 @@ InputCheck check_input(const Kit& kit, const fs::path& input) {
     const fs::path logs = kit.work / "logs";
     fs::create_directories(logs, ec);
     if (ec) return fail("Can't make the folder " + show(logs) + ": " + ec.message() + ".");
+    if (const std::string note = programs_off_note(kit.kit); !note.empty()) return fail(note);
     const auto words = expand_command(kit, kit.identify, input);
     if (!words)
         return fail(show(kit.game_file().lexically_relative(kit.top)) + "'s identify can't be used (" + words.error() + "). Unpack the download again.");
-    Command c = tool(from_utf8(words->front()), {words->begin() + 1, words->end()}, kit.work, logs / "identify.json");
+    Command c = for_build(tool(from_utf8(words->front()), {words->begin() + 1, words->end()}, kit.work, logs / "identify.json"));
     if (c.exe.is_relative()) c.exe = kit.kit / c.exe;
     // A definite answer (the build, or another one) for the same input, unchanged, and the same
     // recompiler is used again: identify can read a whole ROM set or disc (seconds at every start).
@@ -366,7 +367,7 @@ std::expected<std::vector<LibraryDisc>, std::string> scan_library(const Kit& kit
     fs::create_directories(logs, ec);
     if (ec) return std::unexpected("Can't make " + show(logs) + " (" + ec.message() + ").");
 
-    Command command = tool(kit.qilin(), {"library", show(root), "--json"}, kit.work, logs / "library.json");
+    Command command = for_build(tool(kit.qilin(), {"library", show(root), "--json"}, kit.work, logs / "library.json"));
     command.err = logs / "library-errors.txt";
     const auto code = run(command);
     if (!code) return std::unexpected("The disc scan couldn't start (" + code.error() + ").");

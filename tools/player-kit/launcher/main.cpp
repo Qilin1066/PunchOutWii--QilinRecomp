@@ -484,7 +484,11 @@ int recomplauncher_main(bool prepare, int argc, char** argv) {
                 std::printf("progress %.3f %s\n", static_cast<double>(status.second), one_protocol_line(status.first).c_str());
                 std::fflush(stdout);
             }
-            if (const auto result = build.get(); !result) return fail(result.error());
+            if (const auto result = build.get(); !result) {
+                const std::string report = failure_report(kit, result.error() + missing_files_note(kit), progress);
+                keep_failed_build(kit);
+                return fail(report);
+            }
         }
 
         if (const auto saved = write_file(kit.disc_file(), input_path); !saved) return fail(saved.error());
@@ -565,7 +569,11 @@ int setup_main(const std::string& chosen, const std::string& wanted, const std::
         std::fflush(stdout);
         last = now;
     }
-    if (const auto built = build.get(); !built) return fail(built.error() + missing_files_note(kit));
+    if (const auto built = build.get(); !built) {
+        const std::string report = failure_report(kit, built.error() + missing_files_note(kit), progress);
+        keep_failed_build(kit);
+        return fail(report);
+    }
     std::printf("%s is built, in %s: %s\n", kit.title.c_str(), duration_text(progress.seconds).c_str(), show(kit.game_exe()).c_str());
     return 0;
 }
@@ -579,7 +587,7 @@ struct Game {
     std::string notice;               // what the last disc check or step said
     bool notice_good = false;         // a download of several: shown in green, not as a warning
     std::string failure;              // BuildFailed's or GameFailed's text
-    std::string errors;               // GameFailed: the end of run-errors.log; BuildFailed: of build.log
+    std::string errors;               // GameFailed: the end of run-errors.log; BuildFailed: what the failed tool said, else of build.log
     std::string disc_warning;         // the unpacked disc isn't whole any more
     bool paused = false;              // BuildFailed: the player stopped the build, which goes on from there
     std::optional<fs::path> lost;     // NeedDisc: the remembered disc, which isn't there (its drive is unplugged)
@@ -1557,7 +1565,8 @@ private:
             std::string missing, last_lines;
             if (!built && !cancel_) {
                 missing = missing_files_note(kit);
-                last_lines = tail(kit.build_log(), 12);
+                // What the tool that failed said: the log's end can be the other compilers'.
+                last_lines = build_.cause.empty() ? tail(kit.build_log(), 12) : build_.cause;
                 keep_failed_build(kit);
             }
             post([this, index, built, missing, last_lines, slow = *vulkan, took = last_build_time(kit)] {

@@ -89,6 +89,10 @@ bool on_network(const std::filesystem::path& path);
 // Whether two folders that are there are on the same drive.
 bool same_drive(const std::filesystem::path& a, const std::filesystem::path& b);
 
+// Why no program can be started from `folder` (or the nearest one above it that is there): its
+// drive is mounted with that turned off (noexec). "" where it can; Linux and macOS only.
+std::string programs_off_note(const std::filesystem::path& folder);
+
 // Milliseconds the computer was awake: a build that slept half the night in
 // the middle took no longer for it (Windows' steady_clock counts the sleep).
 std::int64_t awake_ms();

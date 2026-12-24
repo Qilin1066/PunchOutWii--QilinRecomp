@@ -735,6 +735,15 @@
   "Supprimé, mais son dossier était un lien vers {0} : ce qui a été construit s'y trouve encore, à vous de le supprimer.",
   "Eliminado, pero su carpeta era un enlace a {0}: lo creado sigue allí, y puedes borrarlo tú.",
   "Rimosso, ma la sua cartella era un collegamento a {0}: ciò che è stato costruito è ancora lì, da eliminare a mano."}},
+// A drive that starts no programs.
+{"No program can be started from the folder {0}: its drive is mounted with that turned off (noexec).",
+ {"Aus dem Ordner {0} kann kein Programm gestartet werden: Sein Laufwerk ist so eingebunden (noexec).", "Aucun programme ne peut être lancé depuis le dossier {0} : son disque est monté ainsi (noexec).",
+  "No se puede iniciar ningún programa desde la carpeta {0}: su unidad está montada así (noexec).", "Nessun programma può essere avviato dalla cartella {0}: la sua unità è montata così (noexec)."}},
+{"Move it to another drive, your home folder for example, or mount the drive without noexec, then try again.",
+ {"Den Ordner auf ein anderes Laufwerk verschieben, etwa in den eigenen Benutzerordner, oder das Laufwerk ohne noexec einbinden, dann noch einmal versuchen.",
+  "Déplacez-le sur un autre disque, dans votre dossier personnel par exemple, ou montez le disque sans noexec, puis réessayez.",
+  "Muévela a otra unidad, por ejemplo a tu carpeta personal, o monta la unidad sin noexec, y vuelve a intentarlo.",
+  "Spostala su un'altra unità, ad esempio nella tua cartella personale, o monta l'unità senza noexec, poi riprova."}},
 // Another folder for the big files.
 {"Unpacked discs and compiled files are kept in {0}.",
  {"Entpackte Discs und kompilierte Dateien liegen in {0}.", "Les disques extraits et les fichiers compilés sont gardés dans {0}.",

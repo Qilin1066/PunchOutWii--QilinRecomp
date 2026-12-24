@@ -56,13 +56,19 @@ bool same_or_inside(const fs::path& path, const fs::path& folder) {
     const std::string inner = text(path), outer = text(folder);
     if (outer.empty()) return false;
     if (inner.starts_with(outer) && (inner.size() == outer.size() || inner[outer.size()] == '/')) return true;
-    fs::path at = fs::absolute(path, ec).lexically_normal();
+    const fs::path named = fs::absolute(path, ec).lexically_normal();
     if (ec || !fs::exists(long_path(folder), ec)) return false;
-    for (;; at = at.parent_path()) {
-        std::error_code same;
-        if (fs::equivalent(long_path(at), long_path(folder), same) && !same) return true;
-        if (!at.has_relative_path() || at == at.parent_path()) return false;
-    }
+    const auto below = [&](fs::path at) {
+        for (;; at = at.parent_path()) {
+            std::error_code same;
+            if (fs::equivalent(long_path(at), long_path(folder), same) && !same) return true;
+            if (!at.has_relative_path() || at == at.parent_path()) return false;
+        }
+    };
+    if (below(named)) return true;
+    // A link on the way that leads into the folder from outside it: by where it really is.
+    const fs::path real = fs::weakly_canonical(long_path(named), ec);
+    return !ec && below(plain_path(real));
 }
 
 namespace {

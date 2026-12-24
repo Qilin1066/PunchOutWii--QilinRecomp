@@ -11,6 +11,7 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/statvfs.h>
 #include <sys/vfs.h>
 #endif
 #if defined(__APPLE__)
@@ -222,6 +223,22 @@ bool on_network(const fs::path& path) {
         default: return false;
     }
 #endif
+}
+
+std::string programs_off_note(const fs::path& folder) {
+    std::error_code ec;
+    fs::path at = fs::absolute(folder, ec);
+    while (!fs::exists(at, ec) && at.has_relative_path()) at = at.parent_path();
+#if defined(__APPLE__)
+    struct statfs s{};
+    const bool off = ::statfs(at.c_str(), &s) == 0 && (s.f_flags & MNT_NOEXEC);
+#else
+    struct statvfs s{};
+    const bool off = ::statvfs(at.c_str(), &s) == 0 && (s.f_flag & ST_NOEXEC);
+#endif
+    if (!off) return {};
+    return "No program can be started from the folder " + show(folder) +
+           ": its drive is mounted with that turned off (noexec). Move it to another drive, your home folder for example, or mount the drive without noexec, then try again.";
 }
 
 bool same_drive(const fs::path& a, const fs::path& b) {

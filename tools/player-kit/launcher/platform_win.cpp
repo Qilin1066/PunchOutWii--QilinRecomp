@@ -278,6 +278,8 @@ bool on_network(const fs::path& path) {
     return !ec && GetDriveTypeW(plain_path(root).c_str()) == DRIVE_REMOTE;
 }
 
+std::string programs_off_note(const fs::path&) { return {}; }
+
 bool same_drive(const fs::path& a, const fs::path& b) {
     // (Not by the letter: a folder can be another drive's mount point.)
     const auto volume = [](const fs::path& path) {

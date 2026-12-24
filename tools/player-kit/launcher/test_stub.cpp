@@ -346,6 +346,10 @@ int main(int argc, char** argv) {
             fs::create_directories(target.parent_path());
             std::ofstream object(target, std::ios::binary);
             if (std::getenv("QILIN_STUB_EMPTY_COMPILE")) return 0;
+            if (std::getenv("QILIN_STUB_COMPILE_ERROR")) {  // as clang says it, and what follows
+                std::fprintf(stderr, "a note first\ngen/a.cpp:3:5: error: use of undeclared identifier 'x'\n    3 | x;\n1 error generated.\n");
+                return 1;
+            }
             if (std::getenv("QILIN_STUB_OUT_OF_MEMORY")) {  // each file's first compile, as LLVM says it
                 const fs::path asked = native(output + ".asked");
                 if (!fs::exists(asked)) {
