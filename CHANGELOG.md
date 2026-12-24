@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Pictures between frames: a model stretched at an angle to its own axes keeps its size as it turns. Its matrix was blended number by number, which shrinks what turns between two of the game's frames (by 1% at 16 degrees, by half at 120); it is now split into a rotation and a stretch, as in Mario Kart: Double Dash, where players saw it on the karts' wheels. Not seen in this game here.
 - The mouse cursor stays hidden while playing with the frame times or a message on the screen: it was shown again at every picture. When hidden for being still, it is shown while another window has the focus.
 - F9's capture no longer holds the picture up: the frames were made into PNGs one at a time between captured frames (up to a few hundred ms each at 1080p) and the archive written and synced on the thread that presents. They are now encoded and written on a file thread of its own, and the banner saying where the capture went comes when it is done. The ways out (closing the window, the game powering off or restarting, a fatal error) wait for it.
 - Pressing F3 or F11 (or Alt+Enter) in play, and closing the settings menu, no longer stall the picture while the settings file is synced to the disk: it is written on the same file thread, in the order asked, so the newest settings are the ones kept, and a failed write is still said on screen. The window's size and place, kept when the window closes, are written after any save still queued, not over it.
