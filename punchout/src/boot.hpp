@@ -43,9 +43,12 @@ bool finish_saves();
 // (nand.cpp): the disk jobs (closes, first writes in place, descriptors let go), their time in all
 // and the worst; bytes are those of first writes, the only ones a job carries.
 // The disc's ask-to-in time is also split: waiting behind the reads asked before (queue_ns), the
-// drive's own (drive_ns), and from the drive's end to the bytes in guest memory (deliver_ns).
+// drive's own (drive_ns, of which opening files open_ns), and from the drive's end to the bytes in
+// guest memory (deliver_ns). The disc's files opened (opens; reopens: of the file closed last), and
+// the reads that went ahead of one waiting, by priority (ahead).
 struct DiskStats {
     uint64_t count = 0, bytes = 0, total_ns = 0, worst_ns = 0, drive_ns = 0, waited = 0, queue_ns = 0, deliver_ns = 0;
+    uint64_t open_ns = 0, opens = 0, reopens = 0, ahead = 0;
 };
 DiskStats take_disc_stats();
 DiskStats take_save_stats();

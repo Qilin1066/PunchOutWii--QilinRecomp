@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     folder = fs::absolute(argv[1]).lexically_normal();
     if (folder.parent_path() != fs::current_path() || !folder.filename().string().starts_with("dvd-fst-")) return 2;
     fs::create_directories(folder / "sys");
-    struct Cleanup { ~Cleanup() { std::error_code ec; fs::remove_all(folder,ec); } } cleanup;
+    struct Cleanup { ~Cleanup() { punchout::g_open_files.close_all(); std::error_code ec; fs::remove_all(folder,ec); } } cleanup;
     using Bytes = std::vector<uint8_t>;
     const auto put = [](Bytes& data, size_t at, uint32_t value) {
         for (unsigned k = 0; k < 4; ++k) data[at+k] = uint8_t(value >> (24-8*k));
@@ -272,5 +272,67 @@ int main(int argc, char** argv) {
         }
     }
     folder = original_folder;
+
+    // The drive's queue, as the SDK's: a read goes behind the one the drive is running (the first)
+    // and every one waiting of its priority or a higher one, ahead of those of a lower one.
+    {
+        using Prios = std::deque<uint32_t>;
+        const auto place = [](const Prios& q, uint32_t prio) { return punchout::drive_order_place(q, prio, [](uint32_t p) { return p; }); };
+        Prios q;
+        const auto ask = [&](uint32_t prio) { q.insert(q.begin() + static_cast<std::ptrdiff_t>(place(q, prio)), prio); };
+        ask(3), ask(2), ask(3), ask(1), ask(2), ask(0);  // the first 3 is running when the others come
+        if (q != Prios{3, 0, 1, 2, 2, 3} || place(Prios{}, 0) != 0 || place(Prios{2}, 0) != 1) {
+            std::fprintf(stderr, "FAIL the drive's queue is not in the SDK's order (the running read, then by priority, then as asked):");
+            for (const uint32_t p : q) std::fprintf(stderr, " %u", p);
+            std::fprintf(stderr, "\n");
+            ++failures;
+        }
+    }
+    // The drive's files kept open: a file read again is taken from them, not opened again; two
+    // readers of one file at once each have one; past eight the least recently used is closed; a
+    // failed read's is dropped; all are closed on the idle close's close_all.
+    {
+        punchout::g_open_files.close_all();
+        uint64_t opens = 0, reopens = 0;
+        punchout::g_open_files.take_counts(opens, reopens);
+        std::vector<fs::path> paths;
+        for (int k = 0; k < 10; ++k) {
+            paths.push_back(folder / ("keep" + std::to_string(k) + ".dat"));
+            std::ofstream(paths.back(), std::ios::binary).write("KEEP", 4);
+        }
+        bool opened = false, ok = true;
+        FILE* first = punchout::g_open_files.take(paths[0], opened);
+        ok = ok && first && opened;
+        FILE* second = punchout::g_open_files.take(paths[0], opened);  // (another reader of it meanwhile)
+        ok = ok && second && opened && second != first;
+        punchout::g_open_files.give_back(paths[0], first, false);
+        punchout::g_open_files.give_back(paths[0], second, false);
+        for (int k = 0; k < 3; ++k) {
+            FILE* again = punchout::g_open_files.take(paths[0], opened);
+            ok = ok && again && !opened;
+            punchout::g_open_files.give_back(paths[0], again, false);
+        }
+        for (int k = 1; k < 10; ++k) {
+            FILE* f = punchout::g_open_files.take(paths[size_t(k)], opened);
+            ok = ok && f && opened;
+            punchout::g_open_files.give_back(paths[size_t(k)], f, false);
+        }
+        const size_t kept = punchout::g_open_files.size();
+        FILE* failed = punchout::g_open_files.take(paths[9], opened);
+        ok = ok && failed && !opened;
+        punchout::g_open_files.give_back(paths[9], failed, true);
+        FILE* afresh = punchout::g_open_files.take(paths[9], opened);
+        ok = ok && afresh && opened;
+        punchout::g_open_files.give_back(paths[9], afresh, false);
+        punchout::g_open_files.take_counts(opens, reopens);
+        punchout::g_open_files.close_all();
+        if (!ok || kept != punchout::OpenFiles::kMost || opens != 12 || reopens != 1 || punchout::g_open_files.size() != 0) {
+            std::fprintf(stderr, "FAIL the drive's open files: %s, %zu kept (8 wanted), %llu opens (12 wanted), %llu of the file closed last (1 wanted)\n",
+                         ok ? "taken as they should be" : "not taken as they should be", kept, static_cast<unsigned long long>(opens),
+                         static_cast<unsigned long long>(reopens));
+            ++failures;
+        }
+        for (const fs::path& p : paths) fs::remove(p);
+    }
     return failures ? 1 : 0;
 }
