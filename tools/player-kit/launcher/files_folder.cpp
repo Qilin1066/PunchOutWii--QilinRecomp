@@ -53,7 +53,9 @@ std::expected<void, std::string> copy_file_checked(const fs::path& from, const f
     if (in.bad() || !in.eof()) return std::unexpected("can't read " + show(from));
     out.close();
     if (!out) return std::unexpected("can't write " + show(to));
-    settle_on_disk(to, 0, cancel);
+    const Settling settled = settle_on_disk(to, 0, cancel);
+    if (settled.writing.valid()) settled.writing.wait();  // (stopped: the copy is removed next, which needs it closed)
+    if (!settled.failed.empty()) return std::unexpected("can't write " + show(to) + ": " + settled.failed);
     const auto back = sha256_file(to, cancel);
     if (is_stopped(cancel)) return std::unexpected(std::string(kFilesMoveStopped));
     if (!back) return std::unexpected(back.error());
