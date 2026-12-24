@@ -40,6 +40,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -547,6 +548,11 @@ struct Renderer::Impl {
     host::Fsr3UpscaleInput fsr3_last{};  // what this frame's scene was upscaled with
     bool fsr3_did = false;               // this frame's scene was upscaled
 
+    // A frame's main-thread costs, for the log when one takes long (render).
+    struct FrameCost {
+        uint64_t images = 0, image_ns = 0, upload_bytes = 0, upload_ns = 0, wait_ns = 0;
+    } frame_cost;
+    unsigned slow_frames_said = 0;
     // An image of this size and use: a spare one if there is one.
     Image obtain(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
         for (size_t i = 0; i < spares.size(); ++i) {
@@ -559,7 +565,125 @@ struct Renderer::Impl {
             }
         }
         gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
-        return Image::create(gpu, w, h, kColor, usage, levels);
+        const uint64_t t0 = gx::now_ns();
+        Image made = usage == kUploaded ? create_pooled(w, h, levels) : Image::create(gpu, w, h, kColor, usage, levels);
+        frame_cost.images++, frame_cost.image_ns += gx::now_ns() - t0;
+        return made;
+    }
+
+    // The game's textures' memory, in blocks of 64 MB shared by many images. Each image had an
+    // allocation of its own (vkAllocateMemory), about half a millisecond each on this PC's driver:
+    // the first frame of a fight made 120 of them in 62 ms, a 67 ms frame. An image of more than
+    // 4 MB still gets its own, and so does one when a block can't be had.
+    static constexpr VkDeviceSize kBlockSize = VkDeviceSize(64) << 20, kPooledMost = VkDeviceSize(4) << 20;
+    struct Block {
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        uint32_t type = 0;
+        VkDeviceSize used = 0;
+        std::map<VkDeviceSize, VkDeviceSize> free;  // offset -> size, merged with neighbours
+    };
+    std::vector<Block> blocks;
+    struct Placed {
+        size_t block;
+        VkDeviceSize offset, size;
+    };
+    std::unordered_map<VkImage, Placed> placed;  // the images in blocks
+    // A range of `size` aligned to `align` in block b, or false.
+    bool take(size_t b, VkDeviceSize size, VkDeviceSize align, Placed& out) {
+        Block& k = blocks[b];
+        if (kBlockSize - k.used < size) return false;
+        for (auto it = k.free.begin(); it != k.free.end(); ++it) {
+            const VkDeviceSize first = it->first, start = (first + align - 1) / align * align, end = first + it->second;
+            if (start + size > end) continue;
+            k.free.erase(it);
+            if (start > first) k.free[first] = start - first;
+            if (end > start + size) k.free[start + size] = end - (start + size);
+            k.used += size;
+            out = {b, start, size};
+            return true;
+        }
+        return false;
+    }
+    // A range in a block of memory type `type` (a new block if none has room), or false.
+    bool place(uint32_t type, VkDeviceSize size, VkDeviceSize align, Placed& out) {
+        size_t empty = blocks.size();
+        for (size_t b = 0; b < blocks.size(); ++b) {
+            if (!blocks[b].memory) empty = b;
+            else if (blocks[b].type == type && take(b, size, align, out)) return true;
+        }
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = kBlockSize;
+        mai.memoryTypeIndex = type;
+        VkDeviceMemory memory;
+        if (vkAllocateMemory(gpu.device, &mai, nullptr, &memory) != VK_SUCCESS) return false;
+        if (empty == blocks.size()) blocks.emplace_back();
+        blocks[empty] = Block{memory, type, 0, {{0, kBlockSize}}};
+        return take(empty, size, align, out);
+    }
+    void unplace(const Placed& p) {
+        Block& k = blocks[p.block];
+        k.used -= p.size;
+        auto it = k.free.emplace(p.offset, p.size).first;
+        if (const auto next = std::next(it); next != k.free.end() && it->first + it->second == next->first) {
+            it->second += next->second;
+            k.free.erase(next);
+        }
+        if (it != k.free.begin())
+            if (const auto prev = std::prev(it); prev->first + prev->second == it->first) {
+                prev->second += it->second;
+                k.free.erase(it);
+            }
+        // An empty block goes back, unless it is the last of its type (the next scene would make it again).
+        if (k.used == 0) {
+            size_t of_type = 0;
+            for (const Block& o : blocks) of_type += o.memory && o.type == k.type;
+            if (of_type > 1) {
+                vkFreeMemory(gpu.device, k.memory, nullptr);
+                k = Block{};
+            }
+        }
+    }
+    Image create_pooled(uint32_t w, uint32_t h, uint32_t levels) {
+        Image im;
+        im.format = kColor, im.width = w, im.height = h, im.levels = levels;
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = kColor;
+        ici.extent = {w, h, 1};
+        ici.mipLevels = levels;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = kUploaded;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        check(vkCreateImage(gpu.device, &ici, nullptr, &im.image), "vkCreateImage");
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(gpu.device, im.image, &req);
+        Placed where{};
+        if (req.size > kPooledMost || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
+                                             std::max<VkDeviceSize>(req.alignment, 1), where)) {
+            vkDestroyImage(gpu.device, im.image, nullptr);
+            return Image::create(gpu, w, h, kColor, kUploaded, levels);
+        }
+        check(vkBindImageMemory(gpu.device, im.image, blocks[where.block].memory, where.offset), "vkBindImageMemory");
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = im.image;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = kColor;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+        check(vkCreateImageView(gpu.device, &vci, nullptr, &im.view), "vkCreateImageView");
+        placed[im.image] = where;
+        return im;
+    }
+    // Any image of the renderer's: in a block, or with memory of its own.
+    void destroy_image(Image& im) {
+        const auto it = im.image ? placed.find(im.image) : placed.end();
+        if (it == placed.end()) return im.destroy(gpu);
+        vkDestroyImageView(gpu.device, im.view, nullptr);
+        vkDestroyImage(gpu.device, im.image, nullptr);
+        unplace(it->second);
+        placed.erase(it);
+        im = {};
     }
     // A frame's garbage, its fence passed: spare now. Old spares go.
     void recycle(Slot& s) {
@@ -574,13 +698,13 @@ struct Renderer::Impl {
         s.garbage.clear();
         std::erase_if(spares, [this](Spare& sp) {
             if (frames - sp.since <= kSpareFrames || sp.image.image == shown) return false;
-            sp.image.destroy(gpu);
+            destroy_image(sp.image);
             return true;
         });
         while (spares.size() > cap) {  // the oldest first
             const auto age = [this](const Spare& sp) { return sp.image.image == shown ? UINT64_MAX : sp.since; };  // (the shown one stays)
             auto oldest = std::min_element(spares.begin(), spares.end(), [&](const Spare& a, const Spare& b) { return age(a) < age(b); });
-            oldest->image.destroy(gpu);
+            destroy_image(oldest->image);
             *oldest = spares.back();
             spares.pop_back();
         }
@@ -1026,6 +1150,69 @@ struct Renderer::Impl {
         return key_size == sizeof(gx::PipelineKey) && words == gx::kShapeWords;
     }
 
+    // The ubershader's pipelines a draw can't do without, built before the first frame (and again
+    // for a new multisample count): each is a separate driver compile, 60-70 ms with the driver's
+    // cache empty, and one after another the 18 took 1.1-1.3 s. Built side by side on up to
+    // `uber_threads` threads (build_gx is thread-safe; the pipeline cache is internally synchronised).
+    // PUNCHOUT_UBER_THREADS=n sets how many (1: one after another, as before).
+    unsigned uber_threads(size_t jobs) const {
+        const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+        unsigned n = std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
+        if (const auto w = rt::env_integer<int>("PUNCHOUT_UBER_THREADS")) n = static_cast<unsigned>(std::clamp(*w, 1, 16));
+        return static_cast<unsigned>(std::min<size_t>(n, std::max<size_t>(jobs, 1)));
+    }
+    // Runs make(i) for i < n on up to uber_threads(n) threads (the calling thread one of them).
+    template <class F>
+    void in_parallel(size_t n, const F& make) {
+        const unsigned threads = uber_threads(n);
+        if (threads <= 1) {
+            for (size_t i = 0; i < n; ++i) make(i);
+            return;
+        }
+        std::atomic<size_t> next{0};
+        const auto work = [&] {
+            for (size_t i; (i = next.fetch_add(1)) < n;) make(i);
+        };
+        std::vector<std::thread> helpers;
+        for (unsigned t = 1; t < threads; ++t) helpers.emplace_back(work);
+        work();
+        for (std::thread& t : helpers) t.join();
+    }
+    // The ubershader's pipelines for `keys`, and with them the fixed pipelines a frame can't do
+    // without that were made the first time one was needed, on the drawing thread: the clears of
+    // colour only or alpha only (each with and without depth) and the copy shader's, at one sample
+    // and at `n_samples`. With the driver's cache empty each was a 60-90 ms frame the first time
+    // a scene cleared that way.
+    std::vector<VkPipeline> build_ubers(const std::vector<gx::PipelineKey>& keys, uint32_t n_samples) {
+        std::vector<VkPipeline> out(keys.size(), VK_NULL_HANDLE);
+        struct Fixed {
+            VkPipeline* to;
+            unsigned clear_mask;  // 0: the copy shader's
+            uint32_t samples_here;
+            VkPipeline made;
+        };
+        std::vector<Fixed> fixed;
+        for (unsigned mask : {7u, 8u})
+            for (bool depth : {false, true}) {
+                VkPipeline& p = clear_pipelines[mask | (depth ? 16u : 0u) | n_samples << 8];
+                if (!p) fixed.push_back({&p, mask, n_samples, VK_NULL_HANDLE});
+            }
+        for (uint32_t n : {1u, n_samples}) {
+            VkPipeline& p = copy_pipelines[n];
+            if (!p && (fixed.empty() || fixed.back().to != &p)) fixed.push_back({&p, 0, n, VK_NULL_HANDLE});
+        }
+        in_parallel(keys.size() + fixed.size(), [&](size_t i) {
+            if (i < keys.size()) {
+                out[i] = build_gx(keys[i], nullptr, n_samples);
+                return;
+            }
+            Fixed& f = fixed[i - keys.size()];
+            f.made = f.clear_mask ? make_clear_pipeline(f.clear_mask, f.samples_here) : make_copy_pipeline(f.samples_here);
+        });
+        for (Fixed& f : fixed) *f.to = f.made;
+        return out;
+    }
+
     // Start-up: the workers, then everything remembered queued for them (the
     // ubershader's pipelines first: draws need them; then the shapes).
     void start_warmup() {
@@ -1074,10 +1261,14 @@ struct Renderer::Impl {
         // one): a dozen or so, milliseconds each from the driver's cache after
         // the first run. The specialised ones go to the workers.
         const auto t0 = std::chrono::steady_clock::now();
-        for (const Job& j : uber) pipelines[{j.key.k, j.key.samples}] = build_gx(j.key.k, nullptr, j.key.samples);
+        std::vector<gx::PipelineKey> uber_keys;
+        for (const Job& j : uber) uber_keys.push_back(j.key.k);
+        const std::vector<VkPipeline> built = build_ubers(uber_keys, samples);
+        for (size_t i = 0; i < built.size(); ++i) pipelines[{uber_keys[i], samples}] = built[i];
         if (!uber.empty())
-            rt::log("pipelines: the ubershader's %llu built in %.0f ms before the first frame", static_cast<unsigned long long>(uber.size()),
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            rt::log("pipelines: the ubershader's %llu built in %.0f ms before the first frame (%u at once)",
+                    static_cast<unsigned long long>(uber.size()),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), uber_threads(uber_keys.size()));
         {
             std::lock_guard lock(spec_lock);
             spec_queue.insert(spec_queue.end(), spec.begin(), spec.end());
@@ -1364,13 +1555,31 @@ struct Renderer::Impl {
         for (auto& [k, p] : specialized) vkDestroyPipeline(gpu.device, p, nullptr);
         vkDestroyPipelineCache(gpu.device, pipeline_cache, nullptr);
     }
-    VkPipeline clear_pipeline(unsigned mask, bool depth) {  // (into the EFB: its samples)
-        auto& p = clear_pipelines[mask | (depth ? 16u : 0u) | samples << 8];
-        if (p) return p;
+    VkPipeline make_clear_pipeline(unsigned mask, uint32_t n) {  // (thread-safe; the depth test and write are dynamic)
         VkPipelineColorBlendAttachmentState b{};
         b.colorWriteMask = mask;
-        p = make_pipeline(fs_vert, clear_frag, clear_layout, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, b, true, true, -1, false, nullptr,
-                          false, false, samples);
+        return make_pipeline(fs_vert, clear_frag, clear_layout, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, b, true, true, -1, false, nullptr,
+                             false, false, n);
+    }
+    VkPipeline make_copy_pipeline(uint32_t n) {  // (thread-safe)
+        VkPipelineColorBlendAttachmentState b{};
+        b.colorWriteMask = 0xF;
+        return make_pipeline(fs_vert, copy_frag, copy_layout, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, b, false, false, -1, false, nullptr,
+                             false, false, n);
+    }
+    // A pipeline made on the drawing thread (none should be: build_ubers makes them first), timed and said.
+    template <class F>
+    VkPipeline made_while_drawing(const char* what, const F& make) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const VkPipeline p = make();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++stalls, stall_ms += ms;
+        if (stalls <= 64) rt::log("pipelines: %s compiled on the drawing thread in %.0f ms", what, ms);
+        return p;
+    }
+    VkPipeline clear_pipeline(unsigned mask, bool depth) {  // (into the EFB: its samples)
+        auto& p = clear_pipelines[mask | (depth ? 16u : 0u) | samples << 8];
+        if (!p) p = made_while_drawing("a clear's pipeline", [&] { return make_clear_pipeline(mask, samples); });
         return p;
     }
 
@@ -1483,6 +1692,7 @@ struct Renderer::Impl {
             s.staging_quiet = 0;
         }
         if (!total) return;
+        const uint64_t u0 = gx::now_ns();
         ensure(s.staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         VkDeviceSize at = 0;
         for (auto& t : list) {
@@ -1506,6 +1716,7 @@ struct Renderer::Impl {
             if (old != textures.end()) s.garbage.push_back(old->second);
             textures[t.id] = {im, kUploaded, 0, t.lod_shift};
         }
+        frame_cost.upload_bytes += total, frame_cost.upload_ns += gx::now_ns() - u0;  // (with the images it made)
     }
 
     VkDescriptorPool descriptor_pool() const {
@@ -1585,12 +1796,7 @@ struct Renderer::Impl {
     // The copy shader bound to read `ii` (inside the copy's rendering, into `n` samples a pixel).
     void bind_copy(VkCommandBuffer cmd, Slot& s, const VkDescriptorImageInfo& ii, uint32_t n = 1) {
         VkPipeline& copy_pipeline = copy_pipelines[n];
-        if (!copy_pipeline) {
-            VkPipelineColorBlendAttachmentState b{};
-            b.colorWriteMask = 0xF;
-            copy_pipeline = make_pipeline(fs_vert, copy_frag, copy_layout, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, b, false, false, -1, false,
-                                          nullptr, false, false, n);
-        }
+        if (!copy_pipeline) copy_pipeline = made_while_drawing("the copy shader's pipeline", [&] { return make_copy_pipeline(n); });
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copy_pipeline);
         VkDescriptorSet set = allocate(s, copy_set_layout);
         VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -1867,12 +2073,12 @@ struct Renderer::Impl {
         for (const SpecKey& k : requested)
             if (k.samples != samples) spec.push_back({k.k, k.shape, samples});
         const auto t0 = std::chrono::steady_clock::now();
-        unsigned built = 0;
+        std::vector<gx::PipelineKey> to_build;
         for (const gx::PipelineKey& k : uber)
-            if (uber_requested.insert({k, samples}).second) {
-                VkPipeline& p = pipelines[{k, samples}];
-                if (!p) p = build_gx(k, nullptr, samples), ++built;
-            }
+            if (uber_requested.insert({k, samples}).second && !pipelines[{k, samples}]) to_build.push_back(k);
+        const std::vector<VkPipeline> made = build_ubers(to_build, samples);
+        for (size_t i = 0; i < made.size(); ++i) pipelines[{to_build[i], samples}] = made[i];
+        const unsigned built = static_cast<unsigned>(made.size());
         std::erase_if(spec, [this](const SpecKey& k) { return !requested.insert(k).second; });
         rt::log("pipelines: %u of the ubershader's built again for %ux multisampling in %.0f ms, %zu specialised queued", built, samples,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), spec.size());
@@ -1905,7 +2111,24 @@ struct Renderer::Impl {
         }
     }
 
+    // A frame that took the drawing thread 50 ms or more (three retraces) is said, with where the
+    // time went: images made, textures copied in, the GPU waited for, pipelines compiled here.
     void render(gx::Frame& f) {
+        frame_cost = {};
+        const uint64_t t0 = gx::now_ns();
+        const double stall_before = stall_ms;
+        render_frame(f);
+        const double ms = double(gx::now_ns() - t0) / 1e6;
+        if (ms >= 50.0 && slow_frames_said < 32) {
+            ++slow_frames_said;
+            const FrameCost& c = frame_cost;
+            rt::log("render: a frame took %.0f ms to draw: %llu images made (%.1f ms), %llu KB of textures copied in (%.1f ms, with those "
+                    "images), %.1f ms waiting for the GPU, %.1f ms compiling pipelines here; %zu draws, %zu copies",
+                    ms, static_cast<unsigned long long>(c.images), double(c.image_ns) / 1e6, static_cast<unsigned long long>(c.upload_bytes >> 10),
+                    double(c.upload_ns) / 1e6, double(c.wait_ns) / 1e6, stall_ms - stall_before, f.draws.size(), f.copies.size());
+        }
+    }
+    void render_frame(gx::Frame& f) {
         apply_msaa();
         if (!keep_replay) discard_held();  // returning to frames as they come ends the history
         collect_specialized();
@@ -1920,6 +2143,7 @@ struct Renderer::Impl {
         const uint64_t w0 = gx::now_ns();  // the GPU finishing the frame slot_count() frames back
         check(vkWaitForFences(gpu.device, 1, &s.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         gx::recorder_stats().gpu_wait_ns.fetch_add(gx::now_ns() - w0, std::memory_order_relaxed);
+        frame_cost.wait_ns += gx::now_ns() - w0;
         if (timed[slot]) {  // the frame this slot drew last: done (its fence passed)
             uint64_t t[2];
             if (vkGetQueryPoolResults(gpu.device, timestamps, slot * 2, 2, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) ==
@@ -2988,7 +3212,7 @@ struct Renderer::Impl {
         if (motion_prev) gx::recycle_frame(std::move(motion_prev));
         for (Slot* each : {&slots[0], &slots[1], &slots[2], &between[0], &between[1]}) {
             Slot& s = *each;
-            for (Spare& g : s.garbage) g.image.destroy(gpu);
+            for (Spare& g : s.garbage) destroy_image(g.image);
             s.vertices.destroy(gpu);
             s.indices.destroy(gpu);
             s.states.destroy(gpu);
@@ -2999,10 +3223,13 @@ struct Renderer::Impl {
             vkDestroyFence(gpu.device, s.fence, nullptr);
             vkDestroyCommandPool(gpu.device, s.pool, nullptr);
         }
-        for (auto& [k, t] : textures) t.image.destroy(gpu);
+        for (auto& [k, t] : textures) destroy_image(t.image);
         if (efb_depth_sampler) vkDestroySampler(gpu.device, efb_depth_sampler, nullptr);
-        for (Spare& sp : spares) sp.image.destroy(gpu);
-        for (auto& [k, x] : xfbs) x.destroy(gpu);
+        for (Spare& sp : spares) destroy_image(sp.image);
+        for (auto& [k, x] : xfbs) destroy_image(x);
+        for (Block& k : blocks)
+            if (k.memory) vkFreeMemory(gpu.device, k.memory, nullptr);
+        blocks.clear(), placed.clear();
         stop_specialization();
         for (auto& [k, p] : pipelines) vkDestroyPipeline(gpu.device, p, nullptr);
         for (auto& [k, p] : clear_pipelines) vkDestroyPipeline(gpu.device, p, nullptr);

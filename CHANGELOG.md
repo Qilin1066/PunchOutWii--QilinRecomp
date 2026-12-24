@@ -11,6 +11,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Start-up: the pipelines a frame can't do without are built side by side (`PUNCHOUT_UBER_THREADS`), with the clears of colour or alpha alone and the copy shader's, which were made the first time a scene needed one, on the drawing thread; with an empty driver cache the first frame came after 1.4 s, now 0.8-1.1 s.
+- Picture: the game's textures share large blocks of graphics memory instead of each having its own allocation: the first frame of a fight made 120 of them in 62 ms (a 67 ms frame), and no longer hitches.
+- GX shaders: an indirect stage asking for the level of detail of its unwarped coordinate (GXSetTevIndirect's utc_lod) gets it; an indirect scale of 41 or more adds nothing, where scales of 49 and more shifted by their amount less 32; the GX shaders are valid SPIR-V again (local arrays had a stride, which Vulkan allows only in blocks).
+- Diagnostics: the log says how long the first frame took after the start, and names any frame that took the drawing thread 50 ms or more with where the time went.
 - Loading: the disc is read by three threads at once (`PUNCHOUT_DVD_WORKERS`, 1 for one), its answers still given in the order the game asked: in a scene's load most of a read's wait was spent behind the reads asked before it. The disc's files stay open while reads follow one another, instead of being opened again for each. The five-second report's disc line splits each read's wait into its parts.
 - First start: the save folder and the starter Miis are made ready while the window opens, not inside the game's first save call, which held the game for over a tenth of a second before the health and safety screen.
 - Window: the game, its pictures and its sound go on while the window is moved or resized on Windows; before, they stood still until the mouse was let go.

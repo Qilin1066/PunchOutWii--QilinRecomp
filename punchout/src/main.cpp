@@ -183,6 +183,15 @@ struct VblankSteer {
     uint64_t last = 0, frames = 0, late = 0, slack_count = 0;
     double slack_sum = 0, target = 0;
 } g_vbl;
+// The start, for the log's "first frame drawn" (how long a player looks at nothing).
+std::chrono::steady_clock::time_point g_started = std::chrono::steady_clock::now();
+void first_frame_drawn() {
+    static bool said = false;
+    if (said) return;
+    said = true;
+    qilin::rt::log("the first frame drawn %.0f ms after the start",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_started).count());
+}
 void steer_to_vblank() {
     uint64_t vblank = 0, period = 0;
     if (!g_display_locked || !punchout::display_vblank(vblank, period)) return;
@@ -1537,11 +1546,13 @@ int main(int argc, char** argv) {
                     if (f->captured) rt::log("PUNCHOUT_DFF: no picture of the captured frame while pictures between frames are on (frame_rate)");
                     renderer->render_held(std::move(f));
                     punchout::latency::frame_drawn(drawn_serial);
+                    first_frame_drawn();
                     arrived_ns = clock_ns(), frame_came = true;
                     continue;
                 }
                 renderer->render(*f);
                 punchout::latency::frame_drawn(drawn_serial);
+                first_frame_drawn();
                 if (hashes && display) {  // PUNCHOUT_PICTURE_HASHES: each frame's own picture (its last copy to an XFB)
                     const punchout::gx::Copy* last_copy = nullptr;
                     for (const auto& c : f->copies)
