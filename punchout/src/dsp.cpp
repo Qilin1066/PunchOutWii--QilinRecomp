@@ -10,9 +10,7 @@
 //   any flag is set with its enable.
 //   30/32 audio DMA source, 36 bit 15 enable and bits 0-14 its length in
 //   32-byte blocks, 3A blocks left.
-// The DSP's own program is not run: Wii titles boot one of a few AX
-// microcode versions through the ROM's task loader, and ax.cpp does what
-// that microcode does, from the mails it receives.
+// The DSP's own program is not run: ax.cpp does what it does, from the mails.
 //
 // The audio DMA plays 32-byte blocks (8 stereo samples, right then left,
 // big-endian) at the AI's DMA rate (on the Wii exactly 32 kHz or 48 kHz: 54 MHz
@@ -29,9 +27,9 @@
 // 6 DMA rate: 1 32 kHz, 0 48 kHz), 04 volume, 08 sample counter, 0C
 // interrupt timing.
 //
-// After Dolphin's DSP.cpp, AudioInterface.cpp, DSPHLE.cpp, MailHandler.cpp,
-// UCodes.cpp, ROM.cpp and INIT.cpp: the register map and mail protocol are
-// facts taken from there; no code is.
+// The mailboxes, the ROM's loader and the control register were written anew
+// on 24 December 2026 (docs/prior-art.md, section 8). The rest of the register
+// map is facts from Dolphin's DSP.cpp and AudioInterface.cpp; no code is.
 #include <algorithm>
 #include <deque>
 #include <utility>
@@ -49,26 +47,37 @@ using rt::Cpu;
 namespace {
 
 constexpr uint16_t kReset = 1u << 0, kHalt = 1u << 2, kAid = 1u << 3, kAram = 1u << 5, kDspFlag = 1u << 7;
-constexpr uint16_t kInitCode = 1u << 10, kInit = 1u << 11;
 constexpr uint16_t kFlags = kAid | kAram | kDspFlag;
-constexpr uint16_t kMicrocodeBits = 0x0C07;  // reset, assert, halt, init code, init: the DSP's side
 
 AudioStats g_stats;
 AudioSink g_sink = nullptr;
 void* g_sink_user = nullptr;
 
-// The DSP's side.
-enum class Microcode { Rom, Init, Ax };
-Microcode g_ucode = Microcode::Rom;
-uint16_t g_dsp_bits = kHalt | kInit;  // control as the microcode keeps it
-uint64_t g_init_code_clear = 0;      // time base at which the init code bit reads clear
-bool g_halted = true;
-std::deque<std::pair<uint32_t, bool>> g_mail;  // to the CPU; .second: interrupt once read
-uint32_t g_last_mail = 0;
-uint32_t g_cpu_mail = 0;  // the CPU's mailbox
-
-// The ROM's task loader: parameter mails, then the boot.
-uint32_t g_rom_param = 0, g_rom_iram = 0, g_rom_length = 0;
+// The DSP's side. Its own program is not run: this file is the ROM's loader (what the CPU sees of
+// it, after libogc's dsp.c and system.c) and the mailboxes, and ax.cpp is the microcode it boots.
+enum class DspProgram { Rom, Init, Ax };  // the ROM's loader, the OS's 128-byte test program, AX
+constexpr uint32_t kRomGreeting = 0x8071FEEDu, kInitGreeting = 0x80544348u;  // the first mail of each of the first two
+constexpr uint16_t kInitCode = 1u << 10, kInit = 1u << 11;
+struct DspMail {
+    uint32_t mail;
+    bool interrupt;  // the CPU's DSP interrupt comes with it, once the mail before it has been read
+};
+DspProgram g_dsp_program = DspProgram::Rom;
+std::deque<DspMail> g_dsp_mails{{kRomGreeting, false}};
+uint32_t g_dsp_mail_read = 0;             // the last mail read, bit 31 clear: what the mailbox shows without a new one
+uint32_t g_cpu_mail = 0;                  // the CPU's mailbox as written
+uint16_t g_dsp_bits = kHalt | kInit;      // control bits 0-2, 10 and 11, as after power-on
+// How long the init code bit reads set. The OS and libogc only wait for it to clear, with no bound
+// either way, so any short time does: a microsecond, long enough for the set bit to be seen.
+constexpr uint64_t kInitCodeTicks = kTimerHz / 1000000;
+uint64_t g_init_code_end = 0;  // the time base at which it clears
+// What the ROM's loader has been told of the image to boot.
+struct Loader {
+    uint32_t parameter = 0;  // the name mailed last, whose value comes next; 0: a name comes next
+    uint32_t image = 0;      // in main memory
+    uint32_t bytes = 0;
+};
+Loader g_loader;
 
 // The CPU's side.
 uint16_t g_control = 0;
@@ -177,98 +186,100 @@ void raise_flag(uint16_t flag) {
     update_line();
 }
 
-// --- the microcode's side ---
+// --- the DSP's mailboxes, its ROM's loader and its control bits ---
 
-void set_microcode(Microcode m) {
-    g_mail.clear();
-    g_ucode = m;
-    if (m == Microcode::Rom) {
-        g_rom_param = 0;
-        dsp::push_mail(0x8071FEED, false);
-    } else if (m == Microcode::Init) {
-        dsp::push_mail(0x80544348, false);
+void queue_dsp_mail(uint32_t mail, bool interrupt) {
+    g_dsp_mails.push_back({mail | 0x80000000u, interrupt});
+    if (interrupt && g_dsp_mails.size() == 1) raise_flag(kDspFlag);
+}
+// The mailbox as the CPU sees it: bit 31 is set while a mail waits. A halted DSP sends nothing (the
+// OS checks that none waits after a reset), so what is queued shows once it runs.
+bool dsp_mail_waits() { return !(g_dsp_bits & kHalt) && !g_dsp_mails.empty(); }
+uint32_t dsp_mailbox() { return dsp_mail_waits() ? g_dsp_mails.front().mail : g_dsp_mail_read; }
+uint16_t read_dsp_mail_low() {  // (reading the low half takes the mail)
+    const uint32_t mail = dsp_mailbox();
+    if (dsp_mail_waits()) {
+        ++g_stats.mails_out;
+        g_dsp_mail_read = mail & 0x7FFFFFFFu;
+        g_dsp_mails.pop_front();
+        if (!g_dsp_mails.empty() && g_dsp_mails.front().interrupt) raise_flag(kDspFlag);
     }
+    return static_cast<uint16_t>(mail);
 }
 
-uint32_t ector_hash(const uint8_t* p, uint32_t n) {
+// Another program takes over: nothing of the one before stays, its mails neither.
+void set_dsp_program(DspProgram program) {
+    g_dsp_program = program;
+    g_dsp_mails.clear();
+    g_dsp_mail_read = 0;
+    g_loader = {};
+    if (program == DspProgram::Rom) queue_dsp_mail(kRomGreeting, false);  // (no interrupt: the CPU polls for it)
+    if (program == DspProgram::Init) queue_dsp_mail(kInitGreeting, false);
+}
+
+// A microcode's hash, as ax::known has them: xor each byte in, rotate left 3.
+uint32_t microcode_hash(const uint8_t* p, uint32_t bytes) {
     uint32_t h = 0;
-    for (uint32_t i = 0; i < n; ++i) {
+    for (uint32_t i = 0; i < bytes; ++i) {
         h ^= p[i];
         h = (h << 3) | (h >> 29);
     }
     return h;
 }
 
+// A mail to the ROM's loader. They come in pairs, a parameter's name and then its value (libogc's
+// dsp.c sends these five, the start address last); the loader takes each at once.
 void rom_mail(Cpu& c, uint32_t mail) {
-    if (g_rom_param == 0) {
-        if ((mail & 0xFFFF0000u) == 0x80F30000u) g_rom_param = mail;
-        else dsp::push_mail(0xFEEE0000u | (mail & 0xFFFF), false);
+    if (!g_loader.parameter) {
+        if ((mail & 0xFFFF0000u) != 0x80F30000u) rt::fatal(&c, "the DSP's loader was sent mail %08X: not the name of a parameter", mail);
+        g_loader.parameter = mail;
         return;
     }
-    const uint32_t param = std::exchange(g_rom_param, 0);
-    switch (param) {
-        case 0x80F3A001: g_rom_iram = mail; break;           // microcode in main memory
-        case 0x80F3A002: g_rom_length = mail & 0xFFFF; break;  // its length in bytes
-        case 0x80F3B002:                                      // data memory to load: AX needs none
-            if (mail & 0xFFFF) rt::fatal(&c, "a DSP task asks for %u bytes of data memory: not handled", mail & 0xFFFF);
-            break;
-        case 0x80F3C002: break;  // where it goes in instruction memory
-        case 0x80F3D001: {       // its start: boot it
-            const uint32_t crc = ector_hash(dsp::physical(&c, g_rom_iram, g_rom_length), g_rom_length);
-            g_stats.ucode_crc = crc;
-            if (!ax::known(crc))
-                rt::fatal(&c, "the DSP was given a microcode this doesn't know (hash %08X, %u bytes at %08X)", crc, g_rom_length, g_rom_iram);
-            rt::log("dsp: AX microcode %08X booted", crc);
-            g_mail.clear();
-            g_ucode = Microcode::Ax;
-            ax::start(crc);
-            break;
-        }
-        default: rt::fatal(&c, "the DSP's boot loader got parameter %08X: not known", param);
+    switch (const uint32_t name = std::exchange(g_loader.parameter, 0)) {
+        case 0x80F3A001u: g_loader.image = mail; return;
+        case 0x80F3A002u: g_loader.bytes = mail & 0xFFFF; return;
+        case 0x80F3C002u:  // (libogc always sends 0 for these two)
+            if (mail) rt::fatal(&c, "the DSP's loader was told to put a microcode at %08X in instruction memory: only 0 is handled", mail);
+            return;
+        case 0x80F3B002u:
+            if (mail) rt::fatal(&c, "the DSP's loader was told to load %08X bytes of data memory: only 0 is handled", mail);
+            return;
+        case 0x80F3D001u: break;
+        default: rt::fatal(&c, "the DSP's loader was sent parameter %08X (value %08X): not known", name, mail);
     }
+    const Loader image = g_loader;
+    const uint32_t hash = microcode_hash(dsp::physical(&c, image.image, image.bytes), image.bytes);
+    if (!ax::known(hash))
+        rt::fatal(&c, "the game starts DSP microcode %08X (%u bytes at %08X): not an AX version known here", hash, image.bytes, image.image);
+    g_stats.ucode_crc = hash;
+    rt::log("dsp: AX microcode %08X starts at %04X", hash, mail & 0xFFFF);
+    set_dsp_program(DspProgram::Ax);
+    ax::start(hash);  // (it sends the microcode's first mail)
 }
-
 void mail_to_dsp(Cpu& c, uint32_t mail) {
     ++g_stats.mails_in;
-    switch (g_ucode) {
-        case Microcode::Rom: rom_mail(c, mail); break;
-        case Microcode::Init: break;
-        case Microcode::Ax: ax::mail(c, mail); break;
+    switch (g_dsp_program) {
+        case DspProgram::Rom: rom_mail(c, mail); break;
+        case DspProgram::Init: break;  // (the test program listens to nothing)
+        case DspProgram::Ax: ax::mail(c, mail); break;
     }
 }
 
-uint16_t read_mail_high() {
-    if (!g_halted && !g_mail.empty()) g_last_mail = g_mail.front().first;
-    return static_cast<uint16_t>(g_last_mail >> 16);
-}
-uint16_t read_mail_low() {
-    if (!g_halted && !g_mail.empty()) {
-        g_last_mail = g_mail.front().first;
-        const bool interrupt = g_mail.front().second;
-        g_mail.pop_front();
-        if (interrupt) raise_flag(kDspFlag);
-    }
-    g_last_mail &= ~0x80000000u;
-    return static_cast<uint16_t>(g_last_mail);
-}
-
-uint16_t microcode_control_write(uint16_t v) {
-    if ((g_dsp_bits ^ v) & kHalt) g_halted = (v & kHalt) != 0;
-    if (v & kReset) {
-        set_microcode(Microcode::Rom);
-        v &= ~kReset;
-    }
-    if ((g_dsp_bits & kInit) && !(v & kInit)) {
-        set_microcode(Microcode::Init);
-        v |= kInitCode;
-        g_init_code_clear = time_base() + 130;
-    }
-    g_dsp_bits = v;
-    return v;
-}
-uint16_t microcode_control_read() {
-    if ((g_dsp_bits & kInitCode) && time_base() >= g_init_code_clear) g_dsp_bits &= ~kInitCode;
+// The DSP's own bits of the control register. Reset reads 0: it is over at once.
+uint16_t read_dsp_bits() {
+    if ((g_dsp_bits & kInitCode) && time_base() >= g_init_code_end) g_dsp_bits &= static_cast<uint16_t>(~kInitCode);
     return g_dsp_bits;
+}
+void write_dsp_bits(uint16_t v) {
+    const bool init_falls = (g_dsp_bits & kInit) && !(v & kInit);
+    if (v & kReset) set_dsp_program(DspProgram::Rom);
+    // (Bit 1, the interrupt to the DSP, only reads as written: AX is not sent one.)
+    g_dsp_bits = v & (kInitCode | kInit | kHalt | 1u << 1);
+    if (init_falls) {  // the OS's test program starts; only its greeting matters
+        set_dsp_program(DspProgram::Init);
+        g_dsp_bits |= kInitCode;
+    }
+    if (g_dsp_bits & kInitCode) g_init_code_end = time_base() + kInitCodeTicks;
 }
 
 // --- audio DMA ---
@@ -380,11 +391,11 @@ uint64_t deadline() {
 
 uint16_t dsp_read16(Cpu& c, uint32_t off) {
     switch (off) {
-        case 0x00: return static_cast<uint16_t>(g_cpu_mail >> 16);
+        case 0x00: return static_cast<uint16_t>(g_cpu_mail >> 16) & 0x7FFF;  // (a mail is taken at once: bit 15 never shows)
         case 0x02: return static_cast<uint16_t>(g_cpu_mail);
-        case 0x04: return read_mail_high();
-        case 0x06: return read_mail_low();
-        case 0x0A: return (g_control & ~kMicrocodeBits) | (microcode_control_read() & kMicrocodeBits);
+        case 0x04: return static_cast<uint16_t>(dsp_mailbox() >> 16);
+        case 0x06: return read_dsp_mail_low();
+        case 0x0A: return g_control | read_dsp_bits();
         case 0x30: return static_cast<uint16_t>(g_dma_source >> 16);
         case 0x32: return static_cast<uint16_t>(g_dma_source);
         case 0x36: return g_dma_control;
@@ -401,11 +412,10 @@ uint16_t dsp_read16(Cpu& c, uint32_t off) {
 }
 void dsp_write16(Cpu& c, uint32_t off, uint16_t v) {
     switch (off) {
-        case 0x00: g_cpu_mail = (g_cpu_mail & 0xFFFF) | (uint32_t(v) << 16); return;
+        case 0x00: g_cpu_mail = (g_cpu_mail & 0xFFFF) | (uint32_t{v} << 16); return;
         case 0x02:
             g_cpu_mail = (g_cpu_mail & 0xFFFF0000u) | v;
             mail_to_dsp(c, g_cpu_mail);
-            g_cpu_mail &= 0x7FFFFFFFu;
             return;
         case 0x04: case 0x06: {
             // The mailbox from the DSP is the DSP's to write: the CPU's stores to it go nowhere and the
@@ -419,14 +429,13 @@ void dsp_write16(Cpu& c, uint32_t off, uint16_t v) {
             static bool said_top = false;
             if ((v & 0xF000) && !std::exchange(said_top, true)) rt::log("dsp: DSP control written with %04X: its top four bits do nothing", v);
             v &= 0x0FFF;
-            const uint16_t ucode = microcode_control_write(v) & kMicrocodeBits;
-            if (v & kReset) {
+            // A flag written 1 is cleared; the enables are as written.
+            g_control = static_cast<uint16_t>((v & (kFlags << 1)) | (g_control & kFlags & ~v));
+            if (v & kReset) {  // (a reset stops the audio DMA as well)
                 stop_dma();
                 g_dma_control = 0;
             }
-            uint16_t ctrl = (g_control & 0x0200) | ucode | (v & 0x0150);  // keep ARAM busy; the enables from the write
-            ctrl |= g_control & kFlags & ~v;                               // a 1 clears a flag
-            g_control = ctrl;
+            write_dsp_bits(v);
             update_line();
             return;
         }
@@ -534,15 +543,8 @@ void ai_write(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
 }  // namespace
 
 namespace dsp {
-void push_mail(uint32_t mail, bool interrupt) {
-    ++g_stats.mails_out;
-    if (interrupt) {
-        if (g_mail.empty()) raise_flag(kDspFlag);
-        else g_mail.back().second = true;  // (the mail just before this one: front() put it on the oldest, early, and lost one of two)
-    }
-    g_mail.emplace_back(mail, false);
-}
-void reset_to_rom() { set_microcode(Microcode::Rom); }
+void push_mail(uint32_t mail, bool interrupt) { queue_dsp_mail(mail, interrupt); }
+void reset_to_rom() { set_dsp_program(DspProgram::Rom); }
 uint8_t* physical(Cpu* c, uint32_t address, uint32_t size) {
     const uint32_t a = address & 0x1FFFFFFFu;  // the DSP's DMA ignores the cached/uncached segment bits
     const uint32_t end = a + size;
@@ -557,7 +559,6 @@ void init_audio() {
     map_mmio({0xCC005000u, 0xCC005200u, "the DSP", dsp_read, dsp_write});
     map_mmio({0xCD006C00u, 0xCD006C20u, "the audio interface", ai_read, ai_write});
     add_timer_source(poll, deadline);
-    set_microcode(Microcode::Rom);
 }
 void dsp_interrupt_enables(uint32_t os_mask) {
     uint16_t enables = 0;
