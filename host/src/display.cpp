@@ -1516,6 +1516,7 @@ void Display::set_input_thresholds(unsigned stick, unsigned trigger, unsigned po
     impl_->pointer_deadzone = std::min(pointer, 95u);
 }
 void Display::set_stick_as_cross(bool on) { impl_->stick_as_cross = on; }
+bool Display::cursor_hidden() const { return impl_->cursor_hidden; }
 void Display::set_cursor_hidden(bool hidden) {
     Impl& d = *impl_;
     if (!d.window || hidden == d.cursor_hidden) return;

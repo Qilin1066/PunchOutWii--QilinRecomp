@@ -87,6 +87,7 @@ public:
     void set_stick_as_cross(bool on);
     // The system's mouse cursor hidden over the window (or shown again).
     void set_cursor_hidden(bool hidden);
+    bool cursor_hidden() const;
     uint32_t pad_buttons(int place) const;
     // That controller's right stick (as right_stick, which is whichever controller's is pushed furthest).
     void pad_right_stick(int place, float& x, float& y) const;

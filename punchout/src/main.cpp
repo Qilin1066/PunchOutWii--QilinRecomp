@@ -1483,7 +1483,7 @@ int main(int argc, char** argv) {
         if (display && display->sdl_window()) {
             const bool idle = std::chrono::steady_clock::now() - mouse_moved_at > std::chrono::seconds(2);
             display->set_cursor_hidden(settings.hide_cursor == punchout::HideCursor::always ||
-                                       (settings.hide_cursor == punchout::HideCursor::idle && idle));
+                                       (settings.hide_cursor == punchout::HideCursor::idle && idle && display->focused()));
         }
         if (renderer) renderer->set_anisotropy(settings.anisotropy);  // the menu's, once it's closed (unchanged: nothing to do)
         if (renderer) renderer->set_lod_bias(float(settings.lod_bias) / 4.0f);
