@@ -38,6 +38,8 @@ bool reads(const Bytes& file, std::string& why) {
     for (uint64_t at = 0, step = std::max<uint64_t>(size / 7, 1); at < size; at += step) {
         const size_t n = size_t(std::min<uint64_t>(part.size(), size - at));
         if (auto r = image->read_disc(at, std::span(part).first(n)); !r) {
+            // (A Wii partition's encrypted data isn't in a WIA or an RVZ: read_partition reads it, below.)
+            if (r.error().find("keeps only decrypted") != std::string::npos) continue;
             why = r.error();
             return false;
         }

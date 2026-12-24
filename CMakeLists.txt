@@ -433,7 +433,8 @@ if(QILIN_HOST)
     set_tests_properties(punchout_render_test_scaled_copy PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
     # Images the graphics card has no memory for: a lower resolution, not the end of the game.
     add_test(NAME punchout_render_test_short_of_memory COMMAND punchout_render_test --short-of-memory)
-    set_tests_properties(punchout_render_test_short_of_memory PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    add_test(NAME punchout_render_test_short_of_memory_copies COMMAND punchout_render_test --short-of-memory-copies)
+    set_tests_properties(punchout_render_test_short_of_memory punchout_render_test_short_of_memory_copies PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     add_test(NAME punchout_render_test_fsr3 COMMAND punchout_render_test --fsr3-test)
     set_tests_properties(punchout_render_test_fsr3 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     # The same checks on each pixel shader path: the ubershader alone, and

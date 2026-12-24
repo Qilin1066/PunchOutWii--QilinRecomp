@@ -647,7 +647,8 @@ void fsr3_release(host::Gpu& gpu) {
 
 // --short-of-memory: images the graphics card refuses memory for (host::set_refused_images) end nothing:
 // a lower internal resolution, multisampling off, a smaller picture, each said once.
-void short_of_memory(host::Gpu& gpu) {
+// (`copies`: the frame buffer's picture alone, in a process of its own: the recorder's textures belong to one renderer.)
+void short_of_memory(host::Gpu& gpu, bool copies) {
     const auto drawn = [](Target& t, Gx& g, uint8_t r) {
         quad(g, 0, 0, 640, 528, -0.5f, r, 40, 90);
         const auto px = t.finish(g);
@@ -655,7 +656,7 @@ void short_of_memory(host::Gpu& gpu) {
         const uint8_t* middle = &px[(size_t(image->height / 2) * image->width + image->width / 2) * 4];
         return std::pair(near(middle, r, 40, 90), image->width);
     };
-    {
+    if (!copies) {
         host::set_refused_images(1, 2);  // (the colour image at 3x, then the one at 2x)
         Target t(gpu, 3);
         host::set_refused_images(0, 0);
@@ -669,8 +670,7 @@ void short_of_memory(host::Gpu& gpu) {
         const bool still = drawn(t, g, 90).first;
         host::set_refused_images(0, 0);
         check(still && t.renderer.msaa() == 1, "no memory for multisampling: off, and drawn");
-    }
-    {
+    } else {
         Target t(gpu, 2);
         Gx g;
         g.setup();
@@ -3105,8 +3105,8 @@ int main(int argc, char** argv) {
         gpu.destroy();
         return g_failures ? 1 : 0;
     }
-    if (argc >= 2 && std::strcmp(argv[1], "--short-of-memory") == 0) {
-        short_of_memory(gpu);
+    if (argc >= 2 && (std::strcmp(argv[1], "--short-of-memory") == 0 || std::strcmp(argv[1], "--short-of-memory-copies") == 0)) {
+        short_of_memory(gpu, std::strcmp(argv[1], "--short-of-memory-copies") == 0);
         gpu.destroy();
         return g_failures ? 1 : 0;
     }

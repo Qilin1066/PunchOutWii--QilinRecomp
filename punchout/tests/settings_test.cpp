@@ -444,8 +444,11 @@ int main() {
             punchout::Settings next = changed;
             next.volume = 61;
             check(punchout::save_settings(dir, next) && std::filesystem::exists(aside), "an edit made while the game ran is kept as punchout.ini.edited");
-            std::ifstream in(aside, std::ios::binary);
-            const std::string kept((std::istreambuf_iterator<char>(in)), {});
+            std::string kept;
+            {
+                std::ifstream in(aside, std::ios::binary);  // (closed before it is removed: Windows)
+                kept.assign(std::istreambuf_iterator<char>(in), {});
+            }
             check(kept.find("# my own line") != std::string::npos && punchout::load_settings(dir).volume == 61, "with the edit in it, and the new settings in the file");
             std::filesystem::remove(aside);
             next.volume = 62;

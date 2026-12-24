@@ -2516,7 +2516,10 @@ void test_fp_record() {
     f = 0;
     CHECK(fp::compare(f, snan, 1.0, false) == 1 && f == 0xA1000000u);
     f = 0;
-    CHECK(fp::compare_s(f, 1.0f, fp::ffrom(0x7F800001u), false) == 1 && f == 0xA1000000u);  // (a float's signalling NaN too)
+    // A float's signalling NaN too. (Read at run time, as the game's are: MSVC 19.52, given the constant,
+    // works the compare out itself with the NaN made quiet.)
+    volatile uint32_t signalling = 0x7F800001u;
+    CHECK(fp::compare_s(f, 1.0f, fp::ffrom(signalling), false) == 1 && f == 0xA1000000u);
 
     // The lifter: no longer outside the slice; operands copied first, then CR1 from the helper.
     const auto one = [](uint32_t w) {
