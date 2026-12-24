@@ -80,8 +80,15 @@ frame rate. F9: captures the next pictures for a bug report, with the log and
 the settings, in one file in captures (in the folder below). Send it.
 
 Settings, saves and the game's log are kept in %LOCALAPPDATA%\qilin\@GAME@,
-with the folder you chose and the build's cache of compiled files
-(build-cache).
+with the folder you chose, the build's cache of compiled files (build-cache,
+up to 2 GB) and, if you chose a disc image, the unpacked disc (discs).
+
+The big files can go to another folder or drive: More, Room on the disk,
+"Keep them in another folder..." (D:\Games, say).
+That moves the unpacked disc and build-cache, now and from then on, into a
+"QilinRecomp files" folder there, copied and checked before the old ones go.
+Your saves and settings stay where they are. The game itself is built in
+this folder (work), so unpack the download on the drive you want it on.
 
 
 What's in here

@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <string>
@@ -36,6 +37,7 @@ struct Command {
     bool build_tool = true;     // a build tool: killed with the launcher, or by stop_build_tools()
     bool low_priority = false;  // below normal, so the computer stays usable while it compiles
     std::vector<std::pair<std::string, std::string>> environment;  // set for it, on top of the launcher's own
+    bool kit_program = false;   // the download's own (for_build)
 };
 
 namespace detail {
@@ -68,6 +70,17 @@ inline Command tool(std::filesystem::path exe, std::vector<std::string> args, st
     return c;
 }
 
+// The command for a program of the system's own (curl, tar, Dolphin's tool), without
+// the libraries and the overlay Steam gives what it starts. Unchanged but on Linux.
+Command for_system(Command command);
+
+// The command for a program of the download's own (the recompiler, the compiler; never the
+// game). On Linux and macOS: without the libraries a frontend (a Flatpak, an AppImage, Steam)
+// put in place for itself (LD_LIBRARY_PATH, LD_PRELOAD), which the game does keep; with its
+// execute bit back where the program that unpacked the download dropped it; and zig with a
+// folder for its own cache where it couldn't write its usual one. Unchanged on Windows.
+Command for_build(Command command);
+
 // The command as one line for build.log, quoted as this system's shell would.
 std::string describe_command(const Command& command);
 
@@ -84,8 +97,15 @@ public:
     // Waits for the end; the exit code (on Linux and macOS a death by a
     // signal is 128 + the signal, as shells report it).
     unsigned long wait();
+    // After wait(): the most memory it (and what it started) used at once, in
+    // bytes; 0 where the system didn't say. Windows: build tools only.
+    std::uint64_t peak_memory() const;
     // Ends it now (and, for a build tool, what it started).
     void terminate();
+#if !defined(_WIN32)
+    // Asks it to end by itself (SIGTERM): the game closes as from its window, its saves settled.
+    void ask_to_end();
+#endif
 
 private:
 #if defined(_WIN32)
@@ -98,15 +118,17 @@ private:
     int pid_ = -1;
     bool done_ = false;
     unsigned long code_ = 0;
+    std::uint64_t peak_ = 0;
 #endif
 };
 
-// Starts and waits: the exit code, or why it couldn't start.
-std::expected<unsigned long, std::string> run(const Command& command);
+// Starts and waits: the exit code, or why it couldn't start. `peak`: its
+// peak_memory(), if wanted.
+std::expected<unsigned long, std::string> run(const Command& command, std::uint64_t* peak = nullptr);
 
 // Reap the child before returning, so the caller can remove its staging files.
 inline std::expected<unsigned long, std::string> run(const Command& command, const std::atomic<bool>* cancel) {
-    if (!cancel) return run(command);
+    if (!cancel) return run(command, static_cast<std::uint64_t*>(nullptr));
     if (cancel->load()) return std::unexpected("stopped");
     auto process = Process::start(command);
     if (!process) return std::unexpected(process.error());
@@ -123,20 +145,11 @@ inline std::expected<unsigned long, std::string> run(const Command& command, con
 }
 
 // Ends every build tool still running (closing the launcher does the same).
-void stop_build_tools();
+// `for_good`: the launcher is closing, so none that is started after this runs either.
+void stop_build_tools(bool for_good = false);
 
 // "exit code 1"; a crash: "exit code 0xC0000005" (Windows), "signal 11"
 // (Linux, macOS).
 std::string describe_exit(unsigned long code);
-// POSIX: a process ended by a signal waits as kSignalled | the signal (above any exit status);
-// as a shell reports it, 128 + the signal (shell_status).
-inline constexpr unsigned long kSignalled = 0x100;
-inline int shell_status(unsigned long code) {
-#if defined(_WIN32)
-    return static_cast<int>(code);
-#else
-    return (code & kSignalled) ? 128 + static_cast<int>(code & 0xFF) : static_cast<int>(code);
-#endif
-}
 
 }  // namespace qilin::launcher

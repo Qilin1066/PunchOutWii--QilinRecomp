@@ -8,10 +8,15 @@
 #include <fstream>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <thread>
 #if defined(_WIN32)
 #include <io.h>
 #include <process.h>
@@ -77,7 +82,7 @@ std::expected<std::vector<std::string>, std::string> expand_command(const Kit& k
     const auto lookup = [&](std::string_view name) -> std::optional<std::string> {
         if (name == "qilin") return show(kit.qilin());
         if (name == "kit") return show(kit.kit);
-        if (name == "input") return show(input);
+        if (name == "input") return show(path_for_tools(input));
         if (name == "gen") return show(kit.work / "gen");
         if (name == "work") return show(kit.work);
         if (name.starts_with("tool:")) {
@@ -205,6 +210,8 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
                                               {"prepare_shaders", false, &k.prepare_shaders},
                                               {"library_scan", false, &k.library_scan},
                                               {"crash_report", false, &k.crash_report},
+                                              {"identify_images", false, &k.identify_images},
+                                              {"saves_commands", false, &k.saves_commands},
                                               {"ios", true, &k.ios}})
         if (!flag(key, fallback, *into)) return bad("says " + std::string(key) + " = " + get(key) + " (0 or 1)");
     k.crash_captures = portable_relative_path(get("crash_captures"));
@@ -222,6 +229,7 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
     else return bad("says input = " + input + " (file, folder or either)");
     if (k.extract_disc_images && k.input != InputKind::Either) return bad("has extract_disc_images = 1, which needs input = either");
     if (k.input != InputKind::Folder) k.input_extensions = split_extensions(get("input_extensions", kDefaultExtensions));
+    if (k.identify_images && !k.extract_disc_images) return bad("has identify_images = 1, which needs extract_disc_images = 1");
     k.input_noun = get("input_noun", k.input == InputKind::Folder ? "game folder" : "disc");
     k.build_time = get("build_time", "a few minutes, up to 15 on a slower computer");
     if (k.input_noun.empty()) return bad("has an empty input_noun");
@@ -260,6 +268,10 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
         }
     if (k.steps.empty()) k.steps.push_back(std::string(kDefaultStep));
     k.run_args = get("run_args", "{input}");
+    k.run_options = get("run_options");
+    k.run_once = get("run_once");
+    for (const auto& [key, text] : {std::pair<std::string_view, const std::string*>{"run_options", &k.run_options}, {"run_once", &k.run_once}})
+        if (const auto options = parse_run_options(*text); !options) return bad("has a " + std::string(key) + " that " + options.error());
     // `old_files = Play Ghoulies.bat; work/kit.ninja` and `old_input_file =
     // work/disc-folder.txt`: ';'-separated, relative to the download folder.
     // Toy Commander's own (the .bat, play.ps1's work/disc.txt) are tidy.cpp's
@@ -315,6 +327,9 @@ std::expected<Kit, std::string> make_kit(const fs::path& launcher, const Layout&
             k.user = base / "qilin" / from_utf8(k.game);
         }
     }
+    // Where the big files are, if the player chose a folder for them (files_folder.hpp).
+    if (const auto chosen = read_file(k.user / "launcher-files-folder.txt", 64 * 1024))
+        if (const fs::path base = from_utf8(trim(*chosen)); base.is_absolute()) k.keep_files_in(base);
     if (layout.app_bundle) k.work = k.user / "work";
     else k.work = definition.empty() ? k.top / "work" : k.top / "work" / from_utf8(k.game);
 
@@ -344,6 +359,13 @@ std::expected<std::vector<Kit>, std::string> prepare_data_folders(std::vector<Ki
         std::error_code ec;
         fs::create_directories(long_path(kit.user), ec);
         if (ec) return std::unexpected("Can't make the folder " + show(kit.user) + ": " + ec.message());
+#if !defined(_WIN32)
+        // (claim_folder would fail, which is said as "already open".)
+        const int why = access(kit.user.c_str(), W_OK | X_OK) == 0 ? 0 : errno;
+        if (why)
+            return std::unexpected("Can't write in the folder " + show(kit.user) + ": " + std::generic_category().message(why) +
+                                   ". If the launcher was once started with sudo, the folder is root's: make it your account's again.");
+#endif
     }
     return kits;
 }
@@ -355,6 +377,20 @@ std::string game_key(std::string name) {
 }
 
 }  // namespace
+
+void Kit::keep_files_in(const fs::path& base) {
+    files_base = base;
+    files = base.empty() ? fs::path() : base / from_utf8(kFilesFolderName) / from_utf8(game);
+}
+
+std::expected<void, std::string> remember_files_folder(const Kit& kit, const fs::path& base) {
+    const fs::path record = kit.user / "launcher-files-folder.txt";
+    if (!base.empty()) return write_file(record, show(base));
+    std::error_code ec;
+    fs::remove(long_path(record), ec);
+    if (ec) return std::unexpected("can't remove " + show(record) + ": " + ec.message());
+    return {};
+}
 
 std::expected<std::vector<Kit>, std::string> load_kits(const fs::path& launcher) { return load_kits(launcher, {}); }
 
@@ -466,6 +502,79 @@ std::optional<fs::path> read_remembered_disc(const Kit& kit) {
     return path;
 }
 
+namespace {
+
+// One file onto the drive: "", or why the drive lost it. (One that another program
+// holds, or a drive that knows no such request, isn't a loss: it is written later.)
+std::string settle_file(const fs::path& at) {
+#if defined(_WIN32)
+    std::FILE* const file = _wfopen(at.c_str(), L"r+b");
+    if (!file) return errno == ENOENT ? system_message(2) : std::string();  // (there a moment ago)
+    std::string why;
+    if (_commit(_fileno(file)) != 0) {
+        // Write-protected, not ready, bad sectors, full, not there any more, a broken network: winerror.h's numbers.
+        const unsigned long error = _doserrno;
+        for (const unsigned long lost : {19ul, 21ul, 23ul, 27ul, 29ul, 31ul, 39ul, 55ul, 59ul, 64ul, 112ul, 433ul, 1006ul, 1117ul, 1167ul})
+            if (error == lost) why = system_message(error);
+    }
+#else
+    std::FILE* const file = std::fopen(at.c_str(), "rb");
+    if (!file) return errno == ENOENT || errno == EIO ? system_message(static_cast<unsigned long>(errno)) : std::string();
+    std::string why;
+    if (fsync(fileno(file)) != 0) {
+        const int error = errno;
+        for (const int lost : {EIO, ENOSPC, EDQUOT, ENXIO, ENODEV, ESTALE, ETIMEDOUT})
+            if (error == lost) why = system_message(static_cast<unsigned long>(error));
+    }
+#endif
+    std::fclose(file);
+    return why;
+}
+
+}  // namespace
+
+Settling settle_on_disk(const fs::path& path, std::uintmax_t smallest, const std::atomic<bool>* cancel, std::atomic<std::uint64_t>* done) {
+    // The thread's own, as it may outlive this call.
+    struct Shared {
+        std::atomic<bool> stop{false};
+        std::atomic<std::uint64_t> done{0};
+        std::string failed;
+    };
+    const auto shared = std::make_shared<Shared>();
+    std::packaged_task<void()> work([shared, smallest, root = long_path(path)] {
+        std::error_code ec;
+        if (fs::is_regular_file(fs::symlink_status(root, ec))) {
+            shared->failed = settle_file(root);
+            return;
+        }
+        for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            if (shared->stop) return;
+            std::error_code entry;
+            if (!fs::is_regular_file(it->symlink_status(entry))) continue;
+            const auto size = it->file_size(entry);
+            if (entry || !size || size < smallest) continue;
+            shared->failed = settle_file(it->path());
+            if (!shared->failed.empty()) return;
+            shared->done += size;
+        }
+        if (ec) shared->failed = ec.message();
+    });
+    Settling out;
+    std::shared_future<void> working = work.get_future().share();
+    std::thread(std::move(work)).detach();
+    while (working.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+        if (done) *done = shared->done.load();
+        if (!cancel || !cancel->load()) continue;
+        shared->stop = true;
+        if (working.wait_for(std::chrono::milliseconds(300)) == std::future_status::ready) break;
+        out.writing = std::move(working);
+        return out;
+    }
+    if (done) *done = shared->done.load();
+    out.failed = std::move(shared->failed);
+    return out;
+}
+
 std::expected<void, std::string> write_file(const fs::path& path, std::string_view text) {
     // Match the runtime file store's exclusive temporary-file creation.
     static std::atomic<unsigned> serial{0};
@@ -488,18 +597,17 @@ std::expected<void, std::string> write_file(const fs::path& path, std::string_vi
         if (file || errno != EEXIST) break;
     }
     if (!file) return std::unexpected("can't open a temporary file for " + show(path));
-    bool written = text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
-    // On the disk before it takes the old one's name: a power cut or a crash just after the rename
-    // otherwise left an empty file (a delayed allocation) in place of the remembered disc or the
-    // settings, where the old one had been.
-    written = written && std::fflush(file) == 0;
+    const bool written = text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    // On the disk before it takes the old one's place, or a power cut can leave the name with nothing in it.
+    if (written && std::fflush(file) == 0) {
 #if defined(_WIN32)
-    written = written && _commit(_fileno(file)) == 0;
+        (void)_commit(_fileno(file));  // (where a drive can't, it is as good as it was)
 #elif defined(__APPLE__) && defined(F_FULLFSYNC)
-    written = written && (fcntl(fileno(file), F_FULLFSYNC) == 0 || fsync(fileno(file)) == 0);
+        if (fcntl(fileno(file), F_FULLFSYNC) != 0) (void)fsync(fileno(file));
 #else
-    written = written && fsync(fileno(file)) == 0;
+        (void)fsync(fileno(file));
 #endif
+    }
     if (std::fclose(file) != 0 || !written) {
         std::error_code ec;
         fs::remove(temporary, ec);
@@ -525,7 +633,7 @@ std::expected<void, std::string> write_file(const fs::path& path, std::string_vi
     return {};
 }
 
-std::expected<std::string, std::string> sha256_file(const fs::path& path, const std::atomic<bool>* cancel) {
+std::expected<std::string, std::string> sha256_file(const fs::path& path, const std::atomic<bool>* cancel, std::atomic<std::uint64_t>* read) {
     // In pieces: the compiler and the kit's library are hundreds of MB.
     const auto native = long_path(path);
     std::error_code ec;
@@ -539,6 +647,7 @@ std::expected<std::string, std::string> sha256_file(const fs::path& path, const 
         f.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto got = f.gcount();
         if (got > 0) h.add(std::span(reinterpret_cast<const std::uint8_t*>(buffer.data()), static_cast<std::size_t>(got)));
+        if (read && got > 0) *read += static_cast<std::uint64_t>(got);
     }
     if (f.bad() || !f.eof()) return std::unexpected("can't read " + show(path));
     return h.hex();

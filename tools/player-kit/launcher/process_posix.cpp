@@ -3,9 +3,13 @@
 // anything it starts end together.
 #include "process.hpp"
 
+#include "desktop_text.hpp"
+#include "platform.hpp"
+
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -46,11 +50,46 @@ std::set<int> g_tools;
 // Counts stop_build_tools() calls: a tool forked while one ran (before it was in g_tools) is
 // stopped as soon as it is added, as Windows' generation check does.
 std::atomic<unsigned> g_stops{0};
+bool g_no_more_tools = false;  // stop_build_tools(true) (g_mutex)
 #if !defined(__linux__)
 std::mutex g_fork_mutex;  // pipe + its flags + fork, one worker at a time (start())
 #endif
 
+// Whether new files can be made in `folder`, or it can be made itself.
+bool can_write(std::filesystem::path folder) {
+    std::error_code ec;
+    while (!std::filesystem::exists(folder, ec)) {
+        if (ec || !folder.has_relative_path()) return false;
+        folder = folder.parent_path();
+    }
+    return access(folder.c_str(), W_OK | X_OK) == 0;
+}
+
+// Gives a program of the download its execute bit back, where it is this account's own plain
+// file and lacks it: some programs that unpack a download drop every file's mode.
+bool give_execute_bit(const char* program) {
+    struct stat st{};
+    if (lstat(program, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & S_IXUSR)) return false;
+    // (For those who may read it.)
+    const mode_t mode = (st.st_mode & 07777) | S_IXUSR | (st.st_mode & S_IRGRP ? S_IXGRP : 0) | (st.st_mode & S_IROTH ? S_IXOTH : 0);
+    return chmod(program, mode) == 0 && access(program, X_OK) == 0;
+}
+
 }  // namespace
+
+Command for_build(Command c) {
+    c.kit_program = true;
+    if (c.exe.filename() == "zig") {
+        // zig builds its C++ library into a cache in the home folder, and stops where there is none
+        // (no HOME) or it can't write there: then one beside the build's own files.
+        const std::filesystem::path usual = zig_cache_folder(environment("ZIG_GLOBAL_CACHE_DIR"), environment("XDG_CACHE_HOME"), environment("HOME"));
+        bool usable = !usual.empty();
+        for (const char* part : {"", "h", "o", "tmp", "z"})  // (root's, from a build with sudo)
+            usable = usable && can_write(c.cwd / usual / part);
+        if (!usable && !c.cwd.empty()) c.environment.emplace_back("ZIG_GLOBAL_CACHE_DIR", (c.cwd / "zig-cache").string());
+    }
+    return c;
+}
 
 std::string describe_command(const Command& command) {
     std::string text = shell_quote(command.exe.filename().string());
@@ -58,11 +97,9 @@ std::string describe_command(const Command& command) {
     return text;
 }
 
-// A signal's end is kSignalled | the signal (exit_code), so a program's own exit(130) or exit(134)
-// isn't described as killed by SIGINT or SIGABRT.
 std::string describe_exit(unsigned long code) {
-    if (code & kSignalled) {
-        const int sig = static_cast<int>(code & ~kSignalled);
+    if (code > 128 && code < 128 + 65) {
+        const int sig = static_cast<int>(code - 128);
         const char* name = strsignal(sig);
         return "signal " + std::to_string(sig) + (name ? std::string(" (") + name + ")" : std::string());
     }
@@ -85,6 +122,7 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     std::vector<std::string> env_text;
     for (char** e = environ; e && *e; ++e) {
         const std::string_view entry(*e);
+        if (command.kit_program && loader_variable(entry)) continue;
         bool replaced = false;
         for (const auto& [name, value] : command.environment)
             if (entry.size() > name.size() && entry.starts_with(name) && entry[name.size()] == '=') replaced = true;
@@ -100,8 +138,14 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     {
         std::filesystem::path program = command.exe;
         if (program.is_relative() && !command.cwd.empty()) program = command.cwd / program;
-        if (access(program.c_str(), X_OK) != 0) {
+        if (access(program.c_str(), X_OK) != 0 && !(command.kit_program && errno == EACCES && give_execute_bit(program.c_str()))) {
+            access(program.c_str(), X_OK);
             const int e = errno;
+            if (command.kit_program && e == EACCES) {
+                if (const std::string note = programs_off_note(program.parent_path()); !note.empty()) return std::unexpected(note);
+                return std::unexpected("can't start " + command.exe.filename().string() + ": " + std::strerror(e) +
+                                       "; it isn't marked as a program, and that couldn't be changed: unpack the download again, as yourself, into your home folder");
+            }
             return std::unexpected("can't start " + command.exe.filename().string() + ": " + std::strerror(e));
         }
     }
@@ -155,6 +199,11 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     fcntl(report[1], F_SETFD, FD_CLOEXEC);
 #endif
 
+    // A launcher started by a program that ignores SIGCHLD does so too, and the system then drops
+    // each child's exit code: every tool that ran well would look failed (255).
+    struct sigaction child_ends {};
+    if (sigaction(SIGCHLD, nullptr, &child_ends) == 0 && child_ends.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);
+
     const pid_t parent = getpid();
     const unsigned stops = g_stops.load();
     const pid_t pid = fork();
@@ -198,7 +247,7 @@ std::expected<Process, std::string> Process::start(const Command& command) {
         setpgid(pid, pid);  // as the child does: whichever runs first
         const std::lock_guard lock(g_mutex);
         g_tools.insert(pid);
-        if (g_stops.load() != stops) kill(-pid, SIGKILL);  // stopped while it was being started
+        if (g_no_more_tools || g_stops.load() != stops) kill(-pid, SIGKILL);  // stopped while it was being started
     }
     int child_errno = 0;
     ssize_t got;
@@ -213,13 +262,14 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     return p;
 }
 
-Process::Process(Process&& other) noexcept : pid_(other.pid_), done_(other.done_), code_(other.code_) { other.pid_ = -1; }
+Process::Process(Process&& other) noexcept : pid_(other.pid_), done_(other.done_), code_(other.code_), peak_(other.peak_) { other.pid_ = -1; }
 
 Process& Process::operator=(Process&& other) noexcept {
     if (this != &other) {
         pid_ = other.pid_;
         done_ = other.done_;
         code_ = other.code_;
+        peak_ = other.peak_;
         other.pid_ = -1;
     }
     return *this;
@@ -231,8 +281,18 @@ namespace {
 
 unsigned long exit_code(int status) {
     if (WIFEXITED(status)) return static_cast<unsigned long>(WEXITSTATUS(status));
-    if (WIFSIGNALED(status)) return kSignalled | static_cast<unsigned long>(WTERMSIG(status));
+    if (WIFSIGNALED(status)) return 128ul + static_cast<unsigned long>(WTERMSIG(status));
     return 255;
+}
+
+// The largest of its own and its finished children's resident sizes (Linux: KiB, macOS: bytes).
+std::uint64_t peak_of(const rusage& used) {
+    const auto most = static_cast<std::uint64_t>(used.ru_maxrss > 0 ? used.ru_maxrss : 0);
+#if defined(__APPLE__)
+    return most;
+#else
+    return most * 1024;
+#endif
 }
 
 void forget_tool(int pid) {
@@ -246,11 +306,13 @@ bool Process::running() {
     if (pid_ < 0 || done_) return false;
     int status = 0;
     pid_t r;
-    do r = waitpid(pid_, &status, WNOHANG);
+    rusage used{};
+    do r = wait4(pid_, &status, WNOHANG, &used);
     while (r < 0 && errno == EINTR);  // a signal isn't its end (as wait() has it)
     if (r == 0) return true;
     done_ = true;
     code_ = r == pid_ ? exit_code(status) : 255;
+    if (r == pid_) peak_ = peak_of(used);
     forget_tool(pid_);
     return false;
 }
@@ -260,14 +322,18 @@ unsigned long Process::wait() {
     if (!done_) {
         int status = 0;
         pid_t r;
-        do r = waitpid(pid_, &status, 0);
+        rusage used{};
+        do r = wait4(pid_, &status, 0, &used);
         while (r < 0 && errno == EINTR);
         done_ = true;
         code_ = r == pid_ ? exit_code(status) : 255;
+        if (r == pid_) peak_ = peak_of(used);
         forget_tool(pid_);
     }
     return code_;
 }
+
+std::uint64_t Process::peak_memory() const { return peak_; }
 
 void Process::terminate() {
     if (pid_ < 0 || done_) return;
@@ -279,14 +345,21 @@ void Process::terminate() {
     kill(tool ? -pid_ : pid_, SIGKILL);
 }
 
-std::expected<unsigned long, std::string> run(const Command& command) {
-    auto p = Process::start(command);
-    if (!p) return std::unexpected(p.error());
-    return p->wait();
+void Process::ask_to_end() {
+    if (pid_ >= 0 && !done_) kill(pid_, SIGTERM);
 }
 
-void stop_build_tools() {
+std::expected<unsigned long, std::string> run(const Command& command, std::uint64_t* peak) {
+    auto p = Process::start(command);
+    if (!p) return std::unexpected(p.error());
+    const unsigned long code = p->wait();
+    if (peak) *peak = p->peak_memory();
+    return code;
+}
+
+void stop_build_tools(bool for_good) {
     const std::lock_guard lock(g_mutex);
+    g_no_more_tools = g_no_more_tools || for_good;
     ++g_stops;
     for (const int pid : g_tools) kill(-pid, SIGKILL);
 }
