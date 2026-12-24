@@ -28,6 +28,7 @@ using rt::Cpu;
 
 namespace punchout {
 void dsp_interrupt_enables(uint32_t) {}  // no DSP here
+bool finish_saves() { return true; }     // nor saves (nand.cpp)
 }  // namespace punchout
 
 namespace {
