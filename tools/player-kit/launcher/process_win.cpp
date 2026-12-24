@@ -1,5 +1,6 @@
 // Running programs without console windows, on Windows (process.hpp).
 #include "process.hpp"
+#include "kit_text.hpp"
 #include "platform.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -73,6 +74,8 @@ std::wstring quote_argument(std::wstring_view arg) {
     return out;
 }
 
+Command for_system(Command command) { return command; }
+
 std::string describe_command(const Command& command) {
     std::string text = narrow(quote_argument(command.exe.filename().wstring()));
     for (const std::string& a : command.args) text += " " + narrow(quote_argument(widen(a)));
@@ -102,6 +105,7 @@ struct Handle {
 
 std::mutex job_mutex;
 std::atomic<uint64_t> job_generation{0};
+bool no_more_tools = false;  // stop_build_tools(true) (job_mutex)
 std::set<HANDLE> build_jobs;
 
 std::expected<HANDLE, std::string> make_build_job() {
@@ -261,7 +265,8 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     if (!CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, flags, block->empty() ? nullptr : block->data(),
                         cwd.empty() ? nullptr : cwd.c_str(), &si.StartupInfo, &pi)) {
         const DWORD error = GetLastError();
-        return std::unexpected("can't start " + narrow(command.exe.filename().wstring()) + ": " + system_message(error));
+        const std::string_view refused = start_refusal(error);
+        return std::unexpected("can't start " + narrow(command.exe.filename().wstring()) + ": " + (refused.empty() ? system_message(error) : std::string(refused)));
     }
     Handle child(pi.hProcess), thread(pi.hThread);
     const auto failed = [&](std::string reason) -> std::expected<Process, std::string> {
@@ -273,7 +278,7 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     std::unique_lock lock(job_mutex, std::defer_lock);
     if (job.h) {
         lock.lock();
-        if (generation != job_generation.load()) return failed("the build was stopped");
+        if (no_more_tools || generation != job_generation.load()) return failed("the build was stopped");
         if (!AssignProcessToJobObject(job.h, child.h))
             return failed("can't put it in the build's job object: " + system_message(GetLastError()));
     }
@@ -328,19 +333,29 @@ unsigned long Process::wait() {
     return code;
 }
 
+std::uint64_t Process::peak_memory() const {
+    // The build tool's job: zig runs Clang as a child of its own, whose memory is the build's.
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    if (!job_ || !QueryInformationJobObject(job_, JobObjectExtendedLimitInformation, &limits, sizeof limits, nullptr)) return 0;
+    return limits.PeakJobMemoryUsed;
+}
+
 void Process::terminate() {
     if (job_) TerminateJobObject(job_, 1);
     else if (handle_) TerminateProcess(handle_, 1);
 }
 
-std::expected<unsigned long, std::string> run(const Command& command) {
+std::expected<unsigned long, std::string> run(const Command& command, std::uint64_t* peak) {
     auto p = Process::start(command);
     if (!p) return std::unexpected(p.error());
-    return p->wait();
+    const unsigned long code = p->wait();
+    if (peak) *peak = p->peak_memory();
+    return code;
 }
 
-void stop_build_tools() {
+void stop_build_tools(bool for_good) {
     const std::lock_guard lock(job_mutex);
+    no_more_tools = no_more_tools || for_good;
     ++job_generation;
     for (const auto job : build_jobs) TerminateJobObject(job, 1);
 }

@@ -21,8 +21,10 @@
 // (data/<game> beside the launcher with data_folder = beside),
 // ~/Library/Application Support/qilin/<game> on macOS,
 // ~/.local/share/qilin/<game> on Linux (or QILIN_SAVE_DIR). The launcher
-// keeps the chosen disc or folder there (launcher-disc.txt) and the
-// compiled objects' cache (build-cache/). Updates leave data/ alone.
+// keeps the chosen disc or folder there (launcher-disc.txt), the compiled
+// objects' cache (build-cache/) and unpacked discs (discs/); the last two are
+// in a folder of the player's instead if one was chosen (files_folder.hpp).
+// Updates leave data/ alone.
 //
 // Everything about the game is kit/game.txt's (ADOPTING.md lists its keys):
 // nothing in the launcher's code names a game.
@@ -58,6 +60,9 @@ struct Kit {
     std::filesystem::path work;      // top/work (macOS: in the data folder)
     std::filesystem::path launcher;  // this program
     std::filesystem::path user;      // the game's data folder (Windows, data_folder = beside: top/data/<game>)
+    // The folder the player chose for the big files (files_folder.hpp), and this
+    // game's in it; both empty: they are in the data folder.
+    std::filesystem::path files_base, files;
     // From kit/game.txt.
     std::string game;          // toycommander: the data folder's and the tags' name
     std::string title;         // Toy Commander
@@ -104,6 +109,12 @@ struct Kit {
     bool library_scan = false;     // library_scan = 1: "Scan a folder for discs" (qilin library) in a list
     bool crash_report = false;     // crash_report = 1: "Save crash report" when the game stops with an error
     std::string crash_captures;    // where the game keeps its captures (F9), relative to its data folder
+    // identify_images = 1 (with extract_disc_images): identify reads a disc image too, so a wrong
+    // one, or a file that is none, is said before it is hashed and unpacked (refused_image).
+    bool identify_images = false;
+    bool saves_commands = false;   // saves_commands = 1: the game has --list-saves, --export-saves, --import-saves and --restore-saves
+    std::string run_options;       // run_options: the More page's switches for the game's options (parse_run_options)
+    std::string run_once;          // run_once: the same, each a button that starts the game with it once
     bool ios = true;               // ios = 0: no "Play on iPad" for this game
     bool data_beside = false;      // data_folder = beside: Windows keeps data/<game> beside the launcher
     // Commands, as game.txt has them (placeholders and all; build.hpp runs them).
@@ -142,11 +153,15 @@ struct Kit {
     std::filesystem::path kit_tool(std::string_view name) const;
     std::filesystem::path build_log() const { return work / "build.log"; }
     std::filesystem::path disc_file() const { return user / "launcher-disc.txt"; }
-    std::filesystem::path cache() const { return user / "build-cache"; }
+    // Files that take gigabytes and can be made again: in the data folder, or where the player chose.
+    std::filesystem::path big_files() const { return files.empty() ? user : files; }
+    void keep_files_in(const std::filesystem::path& base);  // (empty: the data folder)
+    std::filesystem::path cache() const { return big_files() / "build-cache"; }
+    std::filesystem::path ios_cache() const { return big_files() / "build-cache-ios"; }  // "Play on iPad"'s own
     // The data folder the download's games share (a game's own, for a
-    // download of one game), and the unpacked disc images in it.
+    // download of one game), and the unpacked disc images (there, or where the player chose).
     std::filesystem::path shared_user() const { return one_of_several() ? user.parent_path() : user; }
-    std::filesystem::path discs() const { return shared_user() / "discs"; }
+    std::filesystem::path discs() const { return (one_of_several() ? big_files().parent_path() : big_files()) / "discs"; }
     // "Toy Commander (USA), MK-57020 version 1.022"
     std::string wanted() const;
     // "the disc" / "the game folder"
@@ -175,6 +190,11 @@ bool claim_folder(const Kit& kit);
 // The launcher's own path.
 std::filesystem::path own_path();
 
+// The folder made in the one the player chose for the big files, and what
+// remembers that one (empty: forgets it): the data folder's launcher-files-folder.txt.
+inline constexpr std::string_view kFilesFolderName = "QilinRecomp files";
+std::expected<void, std::string> remember_files_folder(const Kit& kit, const std::filesystem::path& base);
+
 // Small file helpers. Paths in messages are shown as the player knows them.
 std::string show(const std::filesystem::path& path);
 std::expected<std::string, std::string> read_file(const std::filesystem::path& path);
@@ -183,7 +203,14 @@ std::expected<std::string, std::string> read_file(const std::filesystem::path& p
 std::optional<std::filesystem::path> read_remembered_disc(const Kit& kit);
 // Written to a temporary file beside it, then renamed over it.
 std::expected<void, std::string> write_file(const std::filesystem::path& path, std::string_view text);
-std::expected<std::string, std::string> sha256_file(const std::filesystem::path& path, const std::atomic<bool>* cancel = nullptr);
+// A file, or a folder's files of at least `smallest` bytes, onto the drive itself
+// before a note that calls them whole is written: a power cut soon after can leave
+// the note, and files of the right length with nothing in them. Best effort (a
+// drive that can't, a file another program holds); ends early when `cancel` is set.
+void settle_on_disk(const std::filesystem::path& path, std::uintmax_t smallest = 0, const std::atomic<bool>* cancel = nullptr);
+// `read`: counts the bytes as they are read, for a bar.
+std::expected<std::string, std::string> sha256_file(const std::filesystem::path& path, const std::atomic<bool>* cancel = nullptr,
+                                                    std::atomic<std::uint64_t>* read = nullptr);
 // The last `lines` lines of a text file ("" if it's missing).
 std::string tail(const std::filesystem::path& path, int lines);
 

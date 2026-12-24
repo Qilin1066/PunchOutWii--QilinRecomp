@@ -46,6 +46,7 @@ std::set<int> g_tools;
 // Counts stop_build_tools() calls: a tool forked while one ran (before it was in g_tools) is
 // stopped as soon as it is added, as Windows' generation check does.
 std::atomic<unsigned> g_stops{0};
+bool g_no_more_tools = false;  // stop_build_tools(true) (g_mutex)
 #if !defined(__linux__)
 std::mutex g_fork_mutex;  // pipe + its flags + fork, one worker at a time (start())
 #endif
@@ -58,11 +59,9 @@ std::string describe_command(const Command& command) {
     return text;
 }
 
-// A signal's end is kSignalled | the signal (exit_code), so a program's own exit(130) or exit(134)
-// isn't described as killed by SIGINT or SIGABRT.
 std::string describe_exit(unsigned long code) {
-    if (code & kSignalled) {
-        const int sig = static_cast<int>(code & ~kSignalled);
+    if (code > 128 && code < 128 + 65) {
+        const int sig = static_cast<int>(code - 128);
         const char* name = strsignal(sig);
         return "signal " + std::to_string(sig) + (name ? std::string(" (") + name + ")" : std::string());
     }
@@ -155,6 +154,11 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     fcntl(report[1], F_SETFD, FD_CLOEXEC);
 #endif
 
+    // A launcher started by a program that ignores SIGCHLD does so too, and the system then drops
+    // each child's exit code: every tool that ran well would look failed (255).
+    struct sigaction child_ends {};
+    if (sigaction(SIGCHLD, nullptr, &child_ends) == 0 && child_ends.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);
+
     const pid_t parent = getpid();
     const unsigned stops = g_stops.load();
     const pid_t pid = fork();
@@ -198,7 +202,7 @@ std::expected<Process, std::string> Process::start(const Command& command) {
         setpgid(pid, pid);  // as the child does: whichever runs first
         const std::lock_guard lock(g_mutex);
         g_tools.insert(pid);
-        if (g_stops.load() != stops) kill(-pid, SIGKILL);  // stopped while it was being started
+        if (g_no_more_tools || g_stops.load() != stops) kill(-pid, SIGKILL);  // stopped while it was being started
     }
     int child_errno = 0;
     ssize_t got;
@@ -213,13 +217,14 @@ std::expected<Process, std::string> Process::start(const Command& command) {
     return p;
 }
 
-Process::Process(Process&& other) noexcept : pid_(other.pid_), done_(other.done_), code_(other.code_) { other.pid_ = -1; }
+Process::Process(Process&& other) noexcept : pid_(other.pid_), done_(other.done_), code_(other.code_), peak_(other.peak_) { other.pid_ = -1; }
 
 Process& Process::operator=(Process&& other) noexcept {
     if (this != &other) {
         pid_ = other.pid_;
         done_ = other.done_;
         code_ = other.code_;
+        peak_ = other.peak_;
         other.pid_ = -1;
     }
     return *this;
@@ -231,8 +236,18 @@ namespace {
 
 unsigned long exit_code(int status) {
     if (WIFEXITED(status)) return static_cast<unsigned long>(WEXITSTATUS(status));
-    if (WIFSIGNALED(status)) return kSignalled | static_cast<unsigned long>(WTERMSIG(status));
+    if (WIFSIGNALED(status)) return 128ul + static_cast<unsigned long>(WTERMSIG(status));
     return 255;
+}
+
+// The largest of its own and its finished children's resident sizes (Linux: KiB, macOS: bytes).
+std::uint64_t peak_of(const rusage& used) {
+    const auto most = static_cast<std::uint64_t>(used.ru_maxrss > 0 ? used.ru_maxrss : 0);
+#if defined(__APPLE__)
+    return most;
+#else
+    return most * 1024;
+#endif
 }
 
 void forget_tool(int pid) {
@@ -246,11 +261,13 @@ bool Process::running() {
     if (pid_ < 0 || done_) return false;
     int status = 0;
     pid_t r;
-    do r = waitpid(pid_, &status, WNOHANG);
+    rusage used{};
+    do r = wait4(pid_, &status, WNOHANG, &used);
     while (r < 0 && errno == EINTR);  // a signal isn't its end (as wait() has it)
     if (r == 0) return true;
     done_ = true;
     code_ = r == pid_ ? exit_code(status) : 255;
+    if (r == pid_) peak_ = peak_of(used);
     forget_tool(pid_);
     return false;
 }
@@ -260,14 +277,18 @@ unsigned long Process::wait() {
     if (!done_) {
         int status = 0;
         pid_t r;
-        do r = waitpid(pid_, &status, 0);
+        rusage used{};
+        do r = wait4(pid_, &status, 0, &used);
         while (r < 0 && errno == EINTR);
         done_ = true;
         code_ = r == pid_ ? exit_code(status) : 255;
+        if (r == pid_) peak_ = peak_of(used);
         forget_tool(pid_);
     }
     return code_;
 }
+
+std::uint64_t Process::peak_memory() const { return peak_; }
 
 void Process::terminate() {
     if (pid_ < 0 || done_) return;
@@ -279,14 +300,21 @@ void Process::terminate() {
     kill(tool ? -pid_ : pid_, SIGKILL);
 }
 
-std::expected<unsigned long, std::string> run(const Command& command) {
-    auto p = Process::start(command);
-    if (!p) return std::unexpected(p.error());
-    return p->wait();
+void Process::ask_to_end() {
+    if (pid_ >= 0 && !done_) kill(pid_, SIGTERM);
 }
 
-void stop_build_tools() {
+std::expected<unsigned long, std::string> run(const Command& command, std::uint64_t* peak) {
+    auto p = Process::start(command);
+    if (!p) return std::unexpected(p.error());
+    const unsigned long code = p->wait();
+    if (peak) *peak = p->peak_memory();
+    return code;
+}
+
+void stop_build_tools(bool for_good) {
     const std::lock_guard lock(g_mutex);
+    g_no_more_tools = g_no_more_tools || for_good;
     ++g_stops;
     for (const int pid : g_tools) kill(-pid, SIGKILL);
 }
