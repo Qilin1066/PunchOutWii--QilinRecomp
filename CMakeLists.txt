@@ -930,6 +930,14 @@ target_link_libraries(punchout_save_history_test PRIVATE qilin_rt qilin_warnings
 qilin_tool(punchout_save_history_test)
 add_test(NAME punchout_save_history_test COMMAND punchout_save_history_test)
 
+# The GPU command stream's scan (the display lists copied as called): in pieces as a byte at a time.
+add_executable(punchout_command_scan_test punchout/tests/command_scan_test.cpp)
+target_include_directories(punchout_command_scan_test PRIVATE punchout/src)
+target_link_libraries(punchout_command_scan_test PRIVATE qilin_warnings)
+qilin_tool(punchout_command_scan_test)
+add_test(NAME punchout_command_scan_test COMMAND punchout_command_scan_test)
+set_tests_properties(punchout_command_scan_test PROPERTIES TIMEOUT 30)
+
 add_executable(punchout_nand_test punchout/tests/nand_test.cpp punchout/src/nand.cpp punchout/src/mii_db.cpp punchout/src/save_history.cpp)
 target_include_directories(punchout_nand_test PRIVATE punchout/src host/include)
 target_link_libraries(punchout_nand_test PRIVATE qilin_rt qilin_dol qilin_warnings)
