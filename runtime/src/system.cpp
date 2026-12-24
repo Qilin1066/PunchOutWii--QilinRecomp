@@ -2,6 +2,7 @@
 // Runtime code: no std::format (macOS 10.15, see CMakeLists.txt).
 #include "qilin/rt/system.hpp"
 #include "qilin/rt/report.hpp"
+#include "qilin/rt/file_worker.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -483,6 +484,9 @@ void fatal(Cpu* c, const char* format, ...) {
     if (const char* build = g_build.load(std::memory_order_acquire)) emit("  build: %s\n", build);
     if (!g_log_path.empty()) emit("  this is in the log: %s\n", g_log_path.c_str());
     std::fflush(nullptr);
+    // The settings or a capture still being written (file_worker.hpp) end first; not for ever, as the
+    // disk may be what failed.
+    (void)wait_for_files(std::chrono::seconds(2));
     if (show) show(text);
     std::_Exit(70);  // EX_SOFTWARE; other guest threads may be parked: no static destructors
 }

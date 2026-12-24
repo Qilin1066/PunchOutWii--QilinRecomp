@@ -61,6 +61,7 @@
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/file_worker.hpp"
 #include "qilin/rt/options.hpp"
 #include "qilin/rt/report.hpp"
 #include "renderer.hpp"
@@ -1306,7 +1307,12 @@ int main(int argc, char** argv) {
             return true;
         };
         const auto keep_window = [&] {
-            if (follow_window() && !punchout::save_settings(data, settings)) rt::log("settings: the window's size and place not kept for the next start");
+            // (By the file worker, after any save the menu asked for first, which it would otherwise overwrite.)
+            if (follow_window())
+                qilin::rt::file_worker().post([settings_folder = data, settings_copy = settings] {
+                    if (!punchout::save_settings(settings_folder, settings_copy))
+                        qilin::rt::log("settings: the window's size and place not kept for the next start");
+                });
         };
         {
             static auto next_look = std::chrono::steady_clock::time_point{};
@@ -1401,10 +1407,14 @@ int main(int argc, char** argv) {
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
-            if (!punchout::save_settings(data, settings))
-                rt::log("settings: full screen not kept for the next start: %s %s", qilin::utf8_path(punchout::settings_file(data)).c_str(),
-                        settings.save_allowed ? "can't be written (a read-only or full folder?)"
-                                              : "is left as it was this run (it couldn't be read or backed up at the start)");
+            // (By the file worker: its sync held up this thread, which presents.)
+            qilin::rt::file_worker().post([settings_folder = data, settings_copy = settings] {
+                if (!punchout::save_settings(settings_folder, settings_copy))
+                    qilin::rt::log("settings: full screen not kept for the next start: %s %s",
+                                   qilin::utf8_path(punchout::settings_file(settings_folder)).c_str(),
+                                   settings_copy.save_allowed ? "can't be written (a read-only or full folder?)"
+                                                              : "is left as it was this run (it couldn't be read or backed up at the start)");
+            });
         }
         if (menu) {
 #if defined(QILIN_ANDROID)

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 
+#include "qilin/rt/file_worker.hpp"
 #include "qilin/rt/system.hpp"
 
 namespace punchout {
@@ -23,6 +24,7 @@ namespace punchout {
 inline void (*g_before_exit)() = nullptr;
 inline void before_exit() {
     if (g_before_exit) g_before_exit();
+    qilin::rt::wait_for_files();  // the settings, an F9 capture (file_worker.hpp)
 }
 
 // The refresh of the display the window is on, in Hz (0 when unknown or
