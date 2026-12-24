@@ -242,6 +242,7 @@ struct Texture {
     uint32_t width, height, levels;
     std::vector<uint8_t> rgba;  // RGBA8
     int8_t lod_shift = 0;  // a texture pack's replacement: its levels above the original's (texture.hpp), which the LOD range moves by
+    uint64_t made = 0;     // the renderer's image made for it ahead (set_texture_images), as its token; 0: none
 };
 
 // kConvert: the EFB's pixel format changed between RGB8 and RGBA6 (BP 0x43), and the
@@ -407,5 +408,15 @@ void wake_frame_waiter();
 void recycle_frame(std::unique_ptr<Frame> frame);
 // The renderer is there to take frames (else they're dropped: --headless).
 void set_rendering(bool on);
+// The renderer's images for new textures, made on the recording thread as a frame is handed over
+// (submit) rather than on the drawing thread as it is drawn; `drop` gives back those of a frame
+// that is never drawn (recycle_frame, or dropped with no renderer). Called under a lock that
+// set_texture_images(nullptr) also takes, so once it returns neither is called again.
+struct TextureImages {
+    void (*make)(void* owner, Texture& texture);
+    void (*drop)(void* owner, Texture& texture);
+    void* owner;
+};
+void set_texture_images(const TextureImages* hooks);
 
 }  // namespace punchout::gx

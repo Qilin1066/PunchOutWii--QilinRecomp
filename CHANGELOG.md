@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Picture: a new texture's image is made by the thread that records the game's frames, as it hands the frame over, instead of by the drawing thread while it draws the frame (`PUNCHOUT_TEXTURES_AHEAD=0` for the old way). The EFB copies and the copies to the frame buffer now share the large blocks of graphics memory the textures use (`PUNCHOUT_POOL_COPIES=0` to turn it off). The fight's first frame makes 122 images: 72 of them are now made before the frame is drawn; the worst frame of a 45-second practice route was 23 ms (38 ms the old way).
+- Start-up: the pipelines a frame can't do without are built while the game boots, not before it starts; the first frame waits only for what is left (`PUNCHOUT_UBER_AT_START=1` for the old way).
 - Start-up: the pipelines a frame can't do without are built side by side (`PUNCHOUT_UBER_THREADS`), with the clears of colour or alpha alone and the copy shader's, which were made the first time a scene needed one, on the drawing thread; with an empty driver cache the first frame came after 1.4 s, now 0.8-1.1 s.
 - Picture: the game's textures share large blocks of graphics memory instead of each having its own allocation: the first frame of a fight made 120 of them in 62 ms (a 67 ms frame), and no longer hitches.
 - GX shaders: an indirect stage asking for the level of detail of its unwarped coordinate (GXSetTevIndirect's utc_lod) gets it; an indirect scale of 41 or more adds nothing, where scales of 49 and more shifted by their amount less 32; the GX shaders are valid SPIR-V again (local arrays had a stride, which Vulkan allows only in blocks).

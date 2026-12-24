@@ -1207,9 +1207,35 @@ void set_rendering(bool on) {
     g_rendering = on;
 }
 
+// (Never destroyed, as g_queue_lock.)
+static std::mutex& g_images_lock = *new std::mutex;
+static TextureImages g_images{};
+
+void set_texture_images(const TextureImages* hooks) {
+    std::lock_guard l(g_images_lock);
+    g_images = hooks ? *hooks : TextureImages{};
+}
+static void drop_texture_images(Frame& frame) {
+    bool any = false;
+    for (const Texture& t : frame.textures) any |= t.made != 0;
+    if (!any) return;
+    std::lock_guard l(g_images_lock);
+    for (Texture& t : frame.textures)
+        if (t.made && g_images.drop) g_images.drop(g_images.owner, t);
+}
+
 void submit(std::unique_ptr<Frame> frame) {
+    if (!frame->textures.empty()) {
+        std::lock_guard l(g_images_lock);
+        if (g_images.make)
+            for (Texture& t : frame->textures) g_images.make(g_images.owner, t);
+    }
     std::unique_lock l(g_queue_lock);
-    if (!g_rendering) return;
+    if (!g_rendering) {
+        l.unlock();
+        drop_texture_images(*frame);
+        return;
+    }
     // Two frames ahead at most: the CPU waits, as it does on a full FIFO.
     const uint64_t t0 = now_ns();
     g_queue_cv.wait(l, [] { return g_queue.size() < 2 || !g_rendering; });
@@ -1222,6 +1248,7 @@ static std::vector<std::unique_ptr<Frame>> g_spare_frames;  // drawn, to reuse (
 
 void recycle_frame(std::unique_ptr<Frame> frame) {
     if (!frame) return;
+    drop_texture_images(*frame);
     frame->clear();
     std::lock_guard l(g_queue_lock);
     if (g_spare_frames.size() < 3) g_spare_frames.push_back(std::move(frame));

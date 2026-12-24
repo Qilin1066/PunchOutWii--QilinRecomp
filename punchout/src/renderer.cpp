@@ -555,27 +555,100 @@ struct Renderer::Impl {
     unsigned slow_frames_said = 0;
     // An image of this size and use: a spare one if there is one.
     Image obtain(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
+        if (Image found = spare(w, h, levels, usage, shown); found.image) return found;
+        gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t t0 = gx::now_ns();
+        Image made = pooled(usage) ? create_pooled(w, h, levels, usage) : Image::create(gpu, w, h, kColor, usage, levels);
+        frame_cost.images++, frame_cost.image_ns += gx::now_ns() - t0;
+        return made;
+    }
+    // Which images are placed in the shared blocks: the game's textures, and (unless
+    // PUNCHOUT_POOL_COPIES=0) the EFB copies and frame buffer copies, which are drawn into once
+    // and then only read. The EFB and its twins, drawn into all frame, keep memory of their own.
+    static_assert(kCopied == kXfb, "EFB copies and frame buffer copies share their spares and blocks");
+    static bool pooled(VkImageUsageFlags usage) {
+        static const bool copies = rt::env_integer<int>("PUNCHOUT_POOL_COPIES").value_or(1) != 0;
+        return usage == kUploaded || (copies && usage == kCopied);
+    }
+    // spares, blocks, placed and made_ahead: the drawing thread and the recorder's (make_ahead).
+    // Held only to look up or change them, never while an image is made.
+    std::recursive_mutex image_lock;
+    // A spare image of this size and use (not `not_this`), taken; or none.
+    Image spare(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage, VkImage not_this) {
+        std::lock_guard lock(image_lock);
         for (size_t i = 0; i < spares.size(); ++i) {
             const Image& im = spares[i].image;
-            if (spares[i].usage == usage && im.width == w && im.height == h && im.levels == levels && im.image != shown) {
+            if (spares[i].usage == usage && im.width == w && im.height == h && im.levels == levels && im.image != not_this) {
                 Image found = im;
                 spares[i] = spares.back();
                 spares.pop_back();
                 return found;
             }
         }
-        gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
-        const uint64_t t0 = gx::now_ns();
-        Image made = usage == kUploaded ? create_pooled(w, h, levels) : Image::create(gpu, w, h, kColor, usage, levels);
-        frame_cost.images++, frame_cost.image_ns += gx::now_ns() - t0;
-        return made;
+        return {};
     }
+
+    // The game's new textures' images, made on the recorder's thread when its frame ends
+    // (gx::set_texture_images) instead of on the drawing thread as the frame is drawn: a scene's
+    // first frame made 120 of them there. Taken by upload(); a frame never drawn gives its back.
+    std::unordered_map<uint64_t, Image> made_ahead;
+    uint64_t next_ahead = 0;
+    std::atomic<uint64_t> ahead_made{0}, ahead_used{0};
+    bool images_hooked = false;
+    static bool ahead_on() {
+        static const bool on = rt::env_integer<int>("PUNCHOUT_TEXTURES_AHEAD").value_or(1) != 0;
+        return on;
+    }
+    void make_ahead(gx::Texture& t) {
+        if (t.made || !t.width || !t.height || !t.levels) return;
+        Image im = spare(t.width, t.height, t.levels, kUploaded, VK_NULL_HANDLE);  // (a texture is never the picture shown)
+        if (!im.image) {
+            gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
+            gx::recorder_stats().images_ahead.fetch_add(1, std::memory_order_relaxed);
+            im = create_pooled(t.width, t.height, t.levels, kUploaded);
+        }
+        std::lock_guard lock(image_lock);
+        t.made = ++next_ahead;
+        made_ahead.emplace(t.made, im);
+        ahead_made.fetch_add(1, std::memory_order_relaxed);
+    }
+    // The image made ahead for `t`, or none (then obtain makes it).
+    Image take_ahead(gx::Texture& t) {
+        if (!t.made) return {};
+        std::lock_guard lock(image_lock);
+        Image im;
+        if (const auto it = made_ahead.find(t.made); it != made_ahead.end()) {
+            im = it->second;
+            made_ahead.erase(it);
+        }
+        t.made = 0;
+        if (im.image && (im.width != t.width || im.height != t.height || im.levels != t.levels)) {  // (never: the texture's own size)
+            destroy_image(im);
+            return {};
+        }
+        if (im.image) ahead_used.fetch_add(1, std::memory_order_relaxed);
+        return im;
+    }
+    // A frame not drawn: its textures' images made ahead are destroyed (never used by the GPU).
+    void drop_ahead(gx::Texture& t) {
+        if (!t.made) return;
+        std::lock_guard lock(image_lock);
+        if (const auto it = made_ahead.find(t.made); it != made_ahead.end()) {
+            destroy_image(it->second);
+            made_ahead.erase(it);
+        }
+        t.made = 0;
+    }
+    static void make_ahead_hook(void* self, gx::Texture& t) { static_cast<Impl*>(self)->make_ahead(t); }
+    static void drop_ahead_hook(void* self, gx::Texture& t) { static_cast<Impl*>(self)->drop_ahead(t); }
 
     // The game's textures' memory, in blocks of 64 MB shared by many images. Each image had an
     // allocation of its own (vkAllocateMemory), about half a millisecond each on this PC's driver:
     // the first frame of a fight made 120 of them in 62 ms, a 67 ms frame. An image of more than
     // 4 MB still gets its own, and so does one when a block can't be had.
-    static constexpr VkDeviceSize kBlockSize = VkDeviceSize(64) << 20, kPooledMost = VkDeviceSize(4) << 20;
+    // A copy (the EFB's at 3x: 1920x1584, 12 MB) up to 16 MB.
+    static constexpr VkDeviceSize kBlockSize = VkDeviceSize(64) << 20, kPooledMost = VkDeviceSize(4) << 20,
+                                  kPooledCopyMost = VkDeviceSize(16) << 20;
     struct Block {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint32_t type = 0;
@@ -643,7 +716,7 @@ struct Renderer::Impl {
             }
         }
     }
-    Image create_pooled(uint32_t w, uint32_t h, uint32_t levels) {
+    Image create_pooled(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
         Image im;
         im.format = kColor, im.width = w, im.height = h, im.levels = levels;
         VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -654,29 +727,34 @@ struct Renderer::Impl {
         ici.arrayLayers = 1;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = kUploaded;
+        ici.usage = usage;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         check(vkCreateImage(gpu.device, &ici, nullptr, &im.image), "vkCreateImage");
         VkMemoryRequirements req;
         vkGetImageMemoryRequirements(gpu.device, im.image, &req);
         Placed where{};
-        if (req.size > kPooledMost || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
+        std::unique_lock lock(image_lock);
+        if (req.size > (usage == kUploaded ? kPooledMost : kPooledCopyMost) || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
                                              std::max<VkDeviceSize>(req.alignment, 1), where)) {
+            lock.unlock();
             vkDestroyImage(gpu.device, im.image, nullptr);
-            return Image::create(gpu, w, h, kColor, kUploaded, levels);
+            return Image::create(gpu, w, h, kColor, usage, levels);
         }
-        check(vkBindImageMemory(gpu.device, im.image, blocks[where.block].memory, where.offset), "vkBindImageMemory");
+        placed[im.image] = where;
+        const VkDeviceMemory memory = blocks[where.block].memory;
+        lock.unlock();
+        check(vkBindImageMemory(gpu.device, im.image, memory, where.offset), "vkBindImageMemory");
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = im.image;
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vci.format = kColor;
         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
         check(vkCreateImageView(gpu.device, &vci, nullptr, &im.view), "vkCreateImageView");
-        placed[im.image] = where;
         return im;
     }
     // Any image of the renderer's: in a block, or with memory of its own.
     void destroy_image(Image& im) {
+        std::lock_guard lock(image_lock);
         const auto it = im.image ? placed.find(im.image) : placed.end();
         if (it == placed.end()) return im.destroy(gpu);
         vkDestroyImageView(gpu.device, im.view, nullptr);
@@ -691,6 +769,7 @@ struct Renderer::Impl {
         // ~75 EFB copies a frame, each replacing last frame's image; capping
         // below that destroyed images every frame only to make them again.
         const size_t cap = std::max(kMaxSpares, 2 * s.garbage.size());
+        std::lock_guard lock(image_lock);
         for (Spare& g : s.garbage) {
             g.since = frames;
             spares.push_back(g);
@@ -1260,20 +1339,57 @@ struct Renderer::Impl {
         // The ubershader's now, before the first frame (a draw can't do without
         // one): a dozen or so, milliseconds each from the driver's cache after
         // the first run. The specialised ones go to the workers.
-        const auto t0 = std::chrono::steady_clock::now();
+        // They used to be built here, in the constructor, so the game's boot (the menu, the guest's
+        // start, its first display lists: several hundred ms) only began once they were done. Now a
+        // thread builds them while the boot goes on, and the first frame waits for what is left
+        // (finish_boot_ubers). PUNCHOUT_UBER_AT_START=1: here, as before.
         std::vector<gx::PipelineKey> uber_keys;
         for (const Job& j : uber) uber_keys.push_back(j.key.k);
-        const std::vector<VkPipeline> built = build_ubers(uber_keys, samples);
-        for (size_t i = 0; i < built.size(); ++i) pipelines[{uber_keys[i], samples}] = built[i];
-        if (!uber.empty())
-            rt::log("pipelines: the ubershader's %llu built in %.0f ms before the first frame (%u at once)",
-                    static_cast<unsigned long long>(uber.size()),
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), uber_threads(uber_keys.size()));
-        {
-            std::lock_guard lock(spec_lock);
-            spec_queue.insert(spec_queue.end(), spec.begin(), spec.end());
+        boot_started = std::chrono::steady_clock::now();
+        auto build = [this, uber_keys, queued = std::move(spec)]() mutable {
+            boot_built = build_ubers(uber_keys, samples);
+            boot_keys = std::move(uber_keys);
+            boot_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boot_started).count();
+            {
+                std::lock_guard lock(spec_lock);
+                spec_queue.insert(spec_queue.end(), queued.begin(), queued.end());
+            }
+            spec_wake.notify_all();
+        };
+        // (build_ubers' map slots for the fixed pipelines are made here, on this thread: the boot
+        // thread then only writes through them, and the maps aren't touched until it is joined.)
+        for (unsigned mask : {7u, 8u})
+            for (bool depth : {false, true}) clear_pipelines[mask | (depth ? 16u : 0u) | samples << 8];
+        (void)copy_pipelines[1];
+        (void)copy_pipelines[samples];
+        if (rt::env_integer<int>("PUNCHOUT_UBER_AT_START").value_or(0) == 1) {
+            build();
+            finish_boot_ubers();
+        } else {
+            boot_ubers = std::thread(std::move(build));
         }
-        spec_wake.notify_all();
+    }
+    // The boot thread's ubershader pipelines, taken in (waited for if it hasn't finished): before
+    // the first frame, an MSAA change or the end. Main thread.
+    std::thread boot_ubers;
+    std::vector<gx::PipelineKey> boot_keys;
+    std::vector<VkPipeline> boot_built;
+    std::chrono::steady_clock::time_point boot_started;
+    double boot_ms = 0;
+    bool boot_taken = false;
+    void finish_boot_ubers() {
+        if (boot_taken) return;
+        const auto w0 = std::chrono::steady_clock::now();
+        const bool waited = boot_ubers.joinable();
+        if (waited) boot_ubers.join();
+        boot_taken = true;
+        if (boot_built.empty()) return;
+        for (size_t i = 0; i < boot_built.size(); ++i) pipelines[{boot_keys[i], samples}] = boot_built[i];
+        ++pipelines_version;
+        const double wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+        rt::log("pipelines: the ubershader's %zu built in %.0f ms (%u at once)%s, the first frame waited %.0f ms for them", boot_built.size(),
+                boot_ms, uber_threads(boot_built.size()), waited ? " while the game started" : "", wait_ms);
+        boot_built.clear(), boot_keys.clear();
     }
 
     // The pipeline for a draw: specialised if ready, else the ubershader's
@@ -1697,7 +1813,8 @@ struct Renderer::Impl {
         VkDeviceSize at = 0;
         for (auto& t : list) {
             std::memcpy(static_cast<uint8_t*>(s.staging.mapped) + at, t.rgba.data(), t.rgba.size());
-            Image im = obtain(t.width, t.height, t.levels, kUploaded);
+            Image im = take_ahead(t);
+            if (!im.image) im = obtain(t.width, t.height, t.levels, kUploaded);
             host::transition(cmd, im.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             std::vector<VkBufferImageCopy> regions;
             VkDeviceSize off = at;
@@ -2114,6 +2231,7 @@ struct Renderer::Impl {
     // A frame that took the drawing thread 50 ms or more (three retraces) is said, with where the
     // time went: images made, textures copied in, the GPU waited for, pipelines compiled here.
     void render(gx::Frame& f) {
+        finish_boot_ubers();  // (its wait said on its own, not as a slow frame)
         frame_cost = {};
         const uint64_t t0 = gx::now_ns();
         const double stall_before = stall_ms;
@@ -2129,6 +2247,7 @@ struct Renderer::Impl {
         }
     }
     void render_frame(gx::Frame& f) {
+        finish_boot_ubers();
         apply_msaa();
         if (!keep_replay) discard_held();  // returning to frames as they come ends the history
         collect_specialized();
@@ -2463,7 +2582,10 @@ struct Renderer::Impl {
             textures.erase(it);
         }
         gx::recorder_stats().gpu_textures.store(textures.size(), std::memory_order_relaxed);
-        gx::recorder_stats().gpu_spares.store(spares.size(), std::memory_order_relaxed);
+        {
+            std::lock_guard lock(image_lock);
+            gx::recorder_stats().gpu_spares.store(spares.size(), std::memory_order_relaxed);
+        }
         ++frames;
     }
 
@@ -2479,7 +2601,8 @@ struct Renderer::Impl {
         vkDeviceWaitIdle(gpu.device);
         host::fsr3_upscale_release();
         if (fg_ready == 1) host::fsr3_fg_release();
-        for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2], &fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
+        for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2]}) destroy_image(*x);  // (copies: in a block, or with memory of their own)
+        for (Image* x : {&fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
             if (x->image) x->destroy(gpu);
         // (Its motion image and the upscaler's output at the EFB's size, about 86 MB at 8x, were kept.)
         fsr3_inputs.release_images();
@@ -3192,14 +3315,16 @@ struct Renderer::Impl {
     }
 
     void destroy() {
+        if (images_hooked) gx::set_texture_images(nullptr);  // (waits for a make_ahead under way)
+        finish_boot_ubers();
         vkDeviceWaitIdle(gpu.device);
         destroy_samples(efb_ms, efb_depth_ms);
         destroy_samples(efb_ms_between, efb_depth_ms_between);
         if (efb_between.image) efb_between.destroy(gpu), efb_depth_between.destroy(gpu);
         if (start_color.image) start_color.destroy(gpu), start_depth.destroy(gpu);
-        for (Image& x : between_xfb)
-            if (x.image) x.destroy(gpu);
-        for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2], &fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
+        for (Image& x : between_xfb) destroy_image(x);  // (copies: in a block, or with memory of their own)
+        for (Image* x : {&fg_made[0], &fg_made[1], &fg_made[2]}) destroy_image(*x);
+        for (Image* x : {&fg_with_hud, &fg_out, &fsr3_color_small, &fsr3_depth_small})
             if (x->image) x->destroy(gpu);
         host::fsr3_fg_shutdown();
         host::fsr3_upscale_shutdown();
@@ -3227,6 +3352,8 @@ struct Renderer::Impl {
         if (efb_depth_sampler) vkDestroySampler(gpu.device, efb_depth_sampler, nullptr);
         for (Spare& sp : spares) destroy_image(sp.image);
         for (auto& [k, x] : xfbs) destroy_image(x);
+        for (auto& [k, im] : made_ahead) destroy_image(im);
+        made_ahead.clear();
         for (Block& k : blocks)
             if (k.memory) vkFreeMemory(gpu.device, k.memory, nullptr);
         blocks.clear(), placed.clear();
@@ -3257,6 +3384,11 @@ Renderer::Renderer(host::Gpu& gpu, unsigned scale, unsigned anisotropy, unsigned
     impl_->wanted_samples = msaa;  // (create keeps what the device has of it)
     impl_->create();
     impl_->set_anisotropy(anisotropy);
+    if (Impl::ahead_on()) {
+        const gx::TextureImages hooks{&Impl::make_ahead_hook, &Impl::drop_ahead_hook, impl_.get()};
+        gx::set_texture_images(&hooks);
+        impl_->images_hooked = true;
+    }
 }
 void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
 void Renderer::set_lod_bias(float bias) { impl_->set_lod_bias(bias); }
