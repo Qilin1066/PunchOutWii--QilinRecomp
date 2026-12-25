@@ -9,7 +9,8 @@
 # sets the oldest glibc the download runs on (CI builds on Ubuntu 22.04:
 # glibc 2.35), and finds the system's X11, Wayland and sound headers for
 # SDL3. Everything is compiled for the processor family's baseline
-# (-mcpu=baseline), not this computer's. Then lays out:
+# (-mcpu=baseline), not this computer's, and without debug information
+# (-g0: zig adds it otherwise). Then lays out:
 #   PunchOutWii--QilinRecomp/Play Punch-Out, README.txt, LICENSES/
 #   PunchOutWii--QilinRecomp/kit/  qilin, lib/libpunchout_kit.a, include/, plan.tsv, plans/<ID>[_<rev>].tsv,
 #                                  build-flags.txt, game.txt, files.txt, VERSION, icon.png,
@@ -47,18 +48,19 @@ wrap() {
     printf '#!/bin/sh\nexec %s %s "$@"\n' "'$zig_program'" "$2" > "$tools/$1"
     chmod 755 "$tools/$1"
 }
-wrap zig-cc "cc -mcpu=baseline"
-wrap zig-c++ "c++ -mcpu=baseline"
+wrap zig-cc "cc -mcpu=baseline -g0"
+wrap zig-c++ "c++ -mcpu=baseline -g0"
 wrap zig-ar ar
 wrap zig-ranlib ranlib
 
 # shellcheck disable=SC2086
-cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+bash "$here/try-again.sh" cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_C_COMPILER="$tools/zig-cc" -DCMAKE_CXX_COMPILER="$tools/zig-c++" \
       -DCMAKE_AR="$tools/zig-ar" -DCMAKE_RANLIB="$tools/zig-ranlib" \
       -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON ${CMAKE_EXTRA:-}
 cmake --build "$build" --target qilin qilin_launcher punchout_kit punchout_kit_link_check --parallel
 cmake --install "$build" --component "$game" --prefix "$pkg"
+python3 "$here/check-kit-includes.py" "$pkg/kit/include"
 
 cp "$build/qilin_launcher" "$pkg/Play $TITLE"
 cp "$root/recomplauncher.json" "$pkg/recomplauncher.json"

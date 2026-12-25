@@ -41,7 +41,7 @@ game_properties() { properties=("-PqilinGame=$1" "-PqilinTitle=$FULL_TITLE"); }
 apk_name() { echo "$PACKAGE-$version-android.apk"; }
 # Gradle's licence, as the PC kit's (player-kit-android.yml)
 gradle_licence() {
-    curl -sSfL --retry 3 https://raw.githubusercontent.com/gradle/gradle/v8.12.0/LICENSE -o "$1/Gradle-LICENSE.txt"
+    curl -sSfL --retry 3 --retry-all-errors https://raw.githubusercontent.com/gradle/gradle/v8.12.0/LICENSE -o "$1/Gradle-LICENSE.txt"
 }
 case $version in
     *[!0-9.]*|"") code=1 ;;  # a development build
@@ -62,12 +62,14 @@ trap 'rm -rf "$stage"' EXIT
 kit() {
     abi=$1; zig=$2
     build=$builds/$abi
-    cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    "$here/try-again.sh" cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static \
         -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON
     # shellcheck disable=SC2086
     cmake --build "$build" --target $kit_targets --parallel "$(nproc)"
+    for g in $apk_games; do checked=$build/lib${g}_android_link_check.so; python3 "$here/check-android-libs.py" --ndk "$ANDROID_NDK" --abi "$abi" "$checked"; done
+    python3 "$here/check-kit-includes.py" "$root/runtime/include"
     licences=$stage/licences-$abi
     rm -rf "$licences"
     (. "$here/licenses.sh"; project_licenses "$licences")
@@ -92,7 +94,7 @@ kit() {
 apk() {
     abi=$1; g=$2; shift 2
     game_properties "$g"
-    (cd "$stage/project-$abi" && ./gradlew --no-daemon --max-workers 2 -PqilinDeviceBuilder=device-builder \
+    (cd "$stage/project-$abi" && "$here/try-again.sh" ./gradlew --no-daemon --max-workers 2 -PqilinDeviceBuilder=device-builder \
         ${properties[@]+"${properties[@]}"} -PqilinVersion="$version" -PqilinVersionCode="$code" \
         -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" "$@")
 }
@@ -106,6 +108,10 @@ for g in $apk_games; do
     [ -f "$release" ] || release=$apks/release/app-release-unsigned.apk
     name=$(apk_name "$g")
     cp "$release" "$out/$name"
+    # (As merged: a library's own manifest can bring permissions along.)
+    asked=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$out/$name" | tr -d '\r' | sed '/^package: /d')
+    asked=$(printf '%s\n' "$asked" | sed "s/^uses-permission: name='android\.permission\.\(.*\)'\$/\1/" | LC_ALL=C sort | tr '\n' ' ')
+    [ "$asked" = "FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC POST_NOTIFICATIONS WAKE_LOCK " ] || { echo "the APK asks for other permissions than its manifest's: $asked" >&2; exit 1; }
     "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$out/$name"
     if [ -n "${QILIN_KEYSTORE:-}" ]; then
         "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$out/$name"

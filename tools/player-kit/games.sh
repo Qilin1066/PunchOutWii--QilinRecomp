@@ -13,6 +13,11 @@ TITLE="Punch-Out"; PACKAGE="PunchOutWii--QilinRecomp"; EXE="Punch-Out.exe"; BOOT
 BUILD_TITLE="Punch-Out!! (Europe, Australia)"; PRODUCT="R7PP01"; DISC_VERSION="1"
 RELEASE="the Europe/Australia release, disc R7PP01, revision 1"
 STUDIO="Next Level Games / Nintendo, Wii, 2009"
+# The oldest macOS and iOS the downloads are for, as the README names them: what the app says to
+# Finder, and what check-macos.sh holds every part of it to. (The parts themselves are built for
+# older ones, CMakeLists.txt; Apple's command line tools the game is compiled with need 14.5.)
+MACOS_MINIMUM=14.5
+IOS_MINIMUM=16.0
 # The game's full name, for the READMEs' prose; TITLE (the launcher's "Play
 # Punch-Out", the app, the menu entry) is the first downloads' "Play Punch-Out",
 # whose .bat the launcher then removes from an old folder (tidy.cpp).

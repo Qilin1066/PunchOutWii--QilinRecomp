@@ -63,7 +63,7 @@ jobs:
           echo "QILIN_ANDROID_BUILD=/mnt/build-android" >> "$GITHUB_ENV"
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; tools/player-kit/check-tag.sh "$version"
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Release key
@@ -122,17 +122,27 @@ jobs:
   release:
     needs: [apk, emulator]
     if: startsWith(github.ref, 'refs/tags/v')
-    timeout-minutes: 60
+    timeout-minutes: 200
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: android-apk
           path: apk
-      - name: Attach the APKs to the release
+      - name: Attach the APK to the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The Windows download's workflow makes the release: wait for it.
-          for i in $(seq 1 60); do gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break; sleep 30; done
-          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber apk/*-android.apk
+          apk="apk/PunchOutWii--QilinRecomp-${GITHUB_REF_NAME#v}-android.apk"
+          [[ -s "$apk" ]] || { echo "Missing or empty release APK: $apk" >&2; ls -l apk >&2; exit 1; }
+          # A desktop download's workflow makes the release once it has built and checked its own,
+          # which takes long when machines are busy: wait for it, rather than give up after half an
+          # hour with the APK never attached.
+          for attempt in $(seq 1 180); do
+            if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              exec gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber "$apk"
+            fi
+            sleep 60
+          done
+          echo "GitHub release $GITHUB_REF_NAME did not appear in three hours: attach $apk by hand" >&2
+          exit 1
