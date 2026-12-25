@@ -2,6 +2,7 @@
 #include "qilin/host/settings_storage.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <cstdio>

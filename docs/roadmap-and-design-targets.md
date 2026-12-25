@@ -73,3 +73,18 @@ All enhancements live behind a settings file with presets, e.g.:
 7. **Widescreen 16:9 → 21:9:** Hor+ projection, layout panes re-anchored, pillarboxing where a scene can't widen.
 8. **High refresh rate:** investigate the game's tick model first. A fighting game's logic usually runs on a fixed 60 Hz tick (cue and dodge windows are counted in ticks), which decides whether higher refresh rates need interpolation or just pacing.
 9. **Extras:** texture replacement packs (hash on upload), etc.
+
+### Open work, and what it takes
+- **A lost graphics card in the middle of the game** (a driver update, an unplugged dock): the game ends with a message. Going on needs every Vulkan object made again on a new device and the game's textures and copies sent anew; EFB copies that live only on the card would be lost. Large.
+- **Touch controls on an iPad, and arranging them by finger on Android:** a new overlay for one, an editor with saved places for the other.
+- **The menu and the Android app in the player's language:** some 130 labels here, each to be translated and checked for room.
+- **The game's clock following the computer's date** when it is changed or the computer has slept: every reader of `OSGetTime` would jump, some in the middle of a fight. Needs a run of the game to see which mind.
+- **Zip, 7z and other containers around a disc image:** the tool's side and the launcher's file filter together, and the terms of the code that opens them.
+- **Lifted files without the heavy standard headers:** measure one file's compile first; only if it pays.
+- **Vsync changed without a new swapchain** (switchable present modes): saves a short flicker in the menu only; three present paths to look after.
+- **The host's callers in a crash report**, as module and offset; the game's own are there already.
+- **After a crash without a message box** (Linux, macOS), a word at the next start with the log's place. The report is in the log now.
+- **`punchout.ini.last`:** a second copy of the settings from the last good start, for a file emptied by a power cut. Writes are already whole or not at all, and a damaged file is put aside.
+- **Brightness, contrast, gamma and an aid for colour blindness; night mode, balance:** a term in the last pass and a stage before the sound queue. Both need eyes and ears on every platform before they ship.
+- **A cap on pictures a second for a phone that runs hot:** needs a phone to try it on.
+- **Size and CRC-32 of the known good dump** in `recomplauncher.json`: only the MD5 is recorded in `dol-analysis.md`.

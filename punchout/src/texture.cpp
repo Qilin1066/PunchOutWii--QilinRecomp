@@ -1770,7 +1770,18 @@ static int32_t texture_lookup(const uint32_t*, unsigned, Frame& frame, uint32_t&
 
 int32_t texture_from_copy(uint32_t address, uint32_t w, uint32_t h, uint32_t format, Frame& frame) {
     forget_memo();
-    const uint32_t at = address & 0x1FFFFFFFu, bits = copy_bits(format);
+    const uint32_t at = address & 0x1FFFFFFFu, bits = copy_bits(format), bytes = copy_span(w, h, bits);
+    // On the console a copy writes over whatever was there, older copies too. Here a copy is only on
+    // the GPU and memory never changes, so the older ones wholly inside the new one go. One only partly
+    // written over stays: most of its picture is still what a texture at its address shows.
+    for (auto it = g_copies.lower_bound(at); it != g_copies.end() && it->first < at + bytes;) {
+        if (it->first != at && it->first + copy_span(it->second.width, it->second.height, it->second.bits) <= at + bytes) {
+            frame.released.push_back(it->second.id);
+            it = g_copies.erase(it);
+        } else {
+            ++it;
+        }
+    }
     auto& e = g_copies[at];
     if (e.id) frame.released.push_back(e.id);
     e = {g_next_id++, w, h, bits, ram_hash(address, w, h, bits), g_frame};

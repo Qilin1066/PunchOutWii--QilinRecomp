@@ -11,6 +11,34 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Saves and settings:
+  - Closing the window with the settings menu open keeps what was changed there; so does a phone or tablet app sent to the background.
+  - Of each save the newest five earlier copies are kept, as before, and now also the newest of each of the seven days before them.
+  - A crash waits for a save that is being written, two seconds at most.
+  - Signing out of Windows or shutting it down closes the game in order, its saves written first; the system told the game nothing before.
+  - The volume and the rumble switch of the Wii Remote (HOME Menu) are remembered.
+- Picture:
+  - *Frames per second* can be a number of your own (61 to 1000), beside the display's rate and unlimited.
+  - Changing the field of view at a cut no longer gives a stretched picture between two frames, and a texture that turns in place turns between them too.
+  - A graphics card short of memory while a frame is sent gives back what it keeps in reserve and tries again before the game ends; a window the system lends no pictures to for a moment is asked again for ten seconds; a slow software renderer isn't taken for a graphics card that hangs.
+  - Vsync ticked in full screen chooses the display's mode again; a second graphics card keeps its own prepared pipelines.
+  - An older copy of the screen that a newer one covers whole is no longer shown.
+  - Texture packs made for Dolphin load by the names they have (`tex1_...png`), without renaming. Their files for smaller mip levels aren't read: those are made from the first.
+- Menu: its size (75 to 200 %), *Try it* beside the rumble's strength, *Save a screenshot*, and a question before the controls go back to their defaults.
+- The game pauses with its settings open when the screens have gone dark (*Pause when the computer has slept*).
+- Threads: a game thread that an interrupt cancels, suspends or puts to sleep stops only when the interrupt's handler has ended, as on the console. No fault from this was seen in the game.
+- The recompiler: registers the game never changes are constants, waits with a time-out sleep instead of keeping a processor core busy, and switches on a 16-bit number are read. The lifted code changes, so the next build takes the long way once. 2,500 made-up programs gave the right results in all of 80,000 runs; the game itself hasn't been run with it yet.
+- Disc images: names in Windows-1252 are read, and a GameCube image cut short is told apart from a damaged one.
+- Android:
+  - The app takes a `.rvz` or `.wia` image and unpacks it itself, and says how to convert others.
+  - Building compiles several files at once where the memory allows, goes on with the screen off and can be stopped; what is compiled is kept, also for the app's next update. Too little free space is said before a copy or a build starts.
+  - Back opens the settings instead of closing the game with unsaved progress.
+  - The touch controls' size and opacity can be set; they step aside while a controller is used, and a finger on the picture no longer blocks the buttons.
+  - Importing saves keeps the ones replaced (*Undo the last import*); an import that fails leaves every save as it was.
+  - The app says why the game stopped by itself, and tells you when a copy or a build ends while you are elsewhere.
+  - *Remove the game from this device* frees its gigabytes and keeps the saves. On Android 15 the start screen is no longer under the system's bars.
+- Downloads: a release stops if its tag isn't the project's version; the Windows download is checked on Windows first; the read-mes cover Smart App Control, FAT drives, controllers and the Steam Deck. That use needs the author's permission is said in full.
+- Building with Visual Studio compiles as many files at once as the memory holds, six at most.
 - Better together: this version takes over what the author's other recompilations had and this one lacked. For the picture:
   - Too little memory on the graphics card no longer ends the game: a resolution, multisampling, FSR 3, texture or picture it can't hold is left out or made smaller, and said on screen; the settings stay as they are.
   - A picture larger than the window is averaged down over all its pixels, so 4x to 8x on a 1080p screen has smooth, still edges; FSR 1's sharpening no longer reads outside the picture (a dark line at its border on some cards).

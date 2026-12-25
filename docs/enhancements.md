@@ -37,7 +37,7 @@ What this can't do, and a person should look at in a fight:
 
 The engine draws one frame per retrace (its buffer swap at `801BE304` has four modes and stays in mode 1, `runtime-analysis.md`), and its gameplay takes a time step from the per-frame entry (`800E2CF4`). The runtime runs the retrace at 60 Hz (EuRGB60), or at the display's refresh when that is a whole multiple of 60, up to eight times (`match_retrace_to_display`, `host/pacing.hpp`), so the game makes 60 frames a second whatever the display. Rather than give the simulation a different step (its timing windows are the game: a dodge or a counter-punch counted in frames), more pictures come from the renderer, as Mario Kart's and Billy Hatcher's do.
 
-`frame_rate` is `original` (the default: each of the game's frames as it comes, as before), `display` (a picture for each refresh of a display faster than 60 Hz; at 60 Hz or below, nothing changes) or `unlimited` (as fast as they draw, without vsync). The last two show the newest frame one tick (17 ms) later, since a picture between needs the frame after it.
+`frame_rate` is `original` (the default: each of the game's frames as it comes, as before), `display` (a picture for each refresh of a display faster than 60 Hz; at 60 Hz or below, nothing changes), a number from 61 to 1000 (so many a second, no more than the display shows with vsync) or `unlimited` (as fast as they draw, without vsync). All but the first show the newest frame one tick (17 ms) later, since a picture between needs the frame after it.
 
 ### How (Mario Kart's design, unchanged where it could be)
 
