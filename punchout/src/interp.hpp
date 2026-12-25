@@ -80,6 +80,16 @@ struct Motion {
 void motion_of(const float a[12], const float b[12], Motion& out);
 void motion_at(const Motion& motion, float t, float out[12]);
 
+// Two rows (S and T) of a texture matrix that turns the texture about a point (6 to 60
+// degrees a tick), as that turn: entry by entry the texture
+// shrinks towards the point between frames (by 5% at 36 degrees) and its centre wanders.
+struct TextureTurn {
+    float angle;   // radians, the short way round
+    float at[2];   // the point that stays, in texture coordinates
+};
+bool texture_turn(const float a[2][4], const float b[2][4], TextureTurn& out);
+void texture_turned(const float a[2][4], const TextureTurn& turn, float t, float out[2][4]);
+
 // Whether a view's field of view or depth range jumps from one frame to the next: a cut the camera's
 // place and turn don't show.
 bool projection_jump(const gx::View& a, const gx::View& b);
@@ -122,6 +132,7 @@ private:
     // bindings must agree: an animated texture moves without borrowing another material's transform.
     struct TexBlend {
         uint32_t state, groups;  // groups: bit g, the matrix at row 30 + 3g
+        uint32_t turns;          // of those: turned about a point (texture_turn)
         float from[30][4];
     };
     std::vector<TexBlend> tex_;

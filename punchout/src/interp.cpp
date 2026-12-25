@@ -256,6 +256,33 @@ void motion_at(const Motion& o, float t, float out[12]) {
     }
 }
 
+bool texture_turn(const float a[2][4], const float b[2][4], TextureTurn& out) {
+    // Made from a texture coordinate (S, T, 1, 1) alone; one made from a normal has a third column.
+    if (a[0][2] != 0 || a[1][2] != 0 || b[0][2] != 0 || b[1][2] != 0) return false;
+    const float det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    if (!(std::fabs(det) > 1e-9f)) return false;
+    // What takes the older frame's coordinates to the newer's: a turn, or something else.
+    const float k = 1.0f / det;
+    const float c = (b[0][0] * a[1][1] - b[0][1] * a[1][0]) * k, s = (b[1][0] * a[1][1] - b[1][1] * a[1][0]) * k;
+    const float c1 = (b[1][1] * a[0][0] - b[1][0] * a[0][1]) * k, s1 = (b[0][0] * a[0][1] - b[0][1] * a[0][0]) * k;
+    if (!(std::fabs(c - c1) < 2e-3f && std::fabs(s - s1) < 2e-3f && std::fabs(c * c + s * s - 1) < 4e-3f)) return false;
+    if (!(c < 0.995f)) return false;  // under 6 degrees the entries do as well (and the point is ill known)
+    if (!(c > 0.5f)) return false;    // over 60 it may as well be one picture put for another, by a quarter turn or a half
+    out.angle = std::atan2(s, c);
+    const float x = b[0][3] - (c * a[0][3] - s * a[1][3]), y = b[1][3] - (s * a[0][3] + c * a[1][3]);
+    // The point p with p = turn(p) + (x, y).
+    const float d = 2 * (1 - c);
+    out.at[0] = ((1 - c) * x - s * y) / d, out.at[1] = (s * x + (1 - c) * y) / d;
+    return std::fabs(out.at[0]) < 2 && std::fabs(out.at[1]) < 2;  // (further off it is a scroll too, or a jump)
+}
+void texture_turned(const float a[2][4], const TextureTurn& turn, float t, float out[2][4]) {
+    const float c = std::cos(turn.angle * t), s = std::sin(turn.angle * t);
+    for (int k = 0; k < 4; ++k) {
+        const float x = a[0][k] - (k == 3 ? turn.at[0] : 0.0f), y = a[1][k] - (k == 3 ? turn.at[1] : 0.0f);
+        out[0][k] = c * x - s * y + (k == 3 ? turn.at[0] : 0.0f), out[1][k] = s * x + c * y + (k == 3 ? turn.at[1] : 0.0f);
+    }
+}
+
 void blend_matrix(const float a[12], const float b[12], float t, float out[12]) {
     Motion o{};
     motion_of(a, b, o);
@@ -600,13 +627,14 @@ void Blender::pair_textures(const gx::Frame& prev, const gx::Frame& cur) {
                 const uint32_t i = cur_tex_states_[c + n].state, j = prev_tex_states_[p + n].state;
                 if (!same_images(j, i)) continue;
                 TexBlend& tb = tex_.emplace_back();
-                tb.state = i, tb.groups = 0;
+                tb.state = i, tb.groups = 0, tb.turns = 0;
                 prev.states.read(j, offsetof(gx::State, posmtx) + sizeof(float[4]) * 30, tb.from, kTexBytes);
                 cur.states.read(i, offsetof(gx::State, posmtx) + sizeof(float[4]) * 30, to, kTexBytes);
                 for (unsigned g = 0; g < 10; ++g) {
                     if (std::memcmp(tb.from[3 * g], to[3 * g], 3 * sizeof(float[4])) == 0) continue;
                     bool jump = false;
                     for (unsigned r = 3 * g; r < 3 * g + 3; ++r) jump |= !(std::fabs(to[r][3] - tb.from[r][3]) <= kTextureJump);
+                    if (TextureTurn turn; texture_turn(tb.from + 3 * g, to + 3 * g, turn)) jump = false, tb.turns |= 1u << g;
                     if (jump) ++counts_.texture_snaps;
                     else tb.groups |= 1u << g, ++counts_.textures;
                 }
@@ -716,9 +744,15 @@ void Blender::states(const gx::Frame& cur, float phase, gx::State* out) {
         cur.states.read(tb.state, offsetof(gx::State, posmtx) + sizeof(float[4]) * 30, to, kTexBytes);
         float (*rows)[4] = out[tb.state].posmtx + 30;
         for (unsigned g = 0; g < 10; ++g)
-            if ((tb.groups >> g) & 1)
+            if ((tb.groups >> g) & 1) {
                 for (unsigned r = 3 * g; r < 3 * g + 3; ++r)
                     for (unsigned k = 0; k < 4; ++k) rows[r][k] = tb.from[r][k] + (to[r][k] - tb.from[r][k]) * t;
+                if (TextureTurn turn; ((tb.turns >> g) & 1) && texture_turn(tb.from + 3 * g, to + 3 * g, turn)) {
+                    float turned[2][4];
+                    texture_turned(tb.from + 3 * g, turn, t, turned);
+                    std::memcpy(rows + 3 * g, turned, sizeof turned);
+                }
+            }
     }
 }
 
