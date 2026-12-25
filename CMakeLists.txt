@@ -1085,6 +1085,8 @@ if(Python3_FOUND)
     add_test(NAME punchout_game_txt_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/game_txt_test.py)
     # The Android setup's scripts (downloads, the SDK Manager's prompts, recovery), without downloading anything.
     add_test(NAME punchout_android_builder_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_builder_test.py)
+    # The Android app's two processes, its settings files and Back, checked in its sources.
+    add_test(NAME punchout_android_app_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_app_test.py)
     # The Android overlay's own pointer handling and layout, on a desktop Java where there is one.
     find_package(Java QUIET COMPONENTS Runtime Development)
     if(Java_FOUND)

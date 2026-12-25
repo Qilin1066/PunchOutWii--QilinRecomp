@@ -34,7 +34,9 @@ public final class TouchLayoutTest {
         l.up(21); check(l.held == TouchLayout.TWO && l.stickX == -100,"releasing 1 preserves the other fingers");
         l.move(37,two.x,two.y-two.radius*3); check(l.held == 0,"dragging off a button releases it");
         l.move(37,two.x,two.y); check(l.held == TouchLayout.TWO,"dragging back onto a held button restores it");
-        l.up(37); l.up(10);
+        check(l.down(38,l.stick.x,l.stick.y) && l.holding() && l.stickX == -100,"a second finger on the held stick is taken and ignored");
+        l.up(38); l.up(37); l.up(10);
+        check(!l.holding(),"no finger left on the controls");
         check(l.held == 0 && l.stickX == 0,"every finger lifted, nothing is held");
         // Tap: the overlay's own setting, never the game's input; off (point only) at first.
         check(!l.tapA,"a tap on the picture only points at first");
@@ -50,7 +52,9 @@ public final class TouchLayoutTest {
         check(!l.down(4,two.x,two.y),"launcher toggle disables the hit areas");
         l.clear(); check(l.held == 0 && l.stickX == 0 && l.stickY == 0,"cancel/background cannot leave held input");
         for (int[] size : new int[][] {{1280,720,2},{1920,1080,3},{2560,1600,2},{800,480,1},{2400,1080,3},{1024,600,1}}) {
-            l=new TouchLayout(size[0],size[1],size[2],32,16,24,16);
+          for (int percent : new int[] { TouchLayout.SMALLEST, 100, TouchLayout.LARGEST }) {
+            l=new TouchLayout(size[0],size[1],size[2],32,16,24,16,percent);
+            check(Math.abs(l.scale - new TouchLayout(size[0],size[1],size[2],32,16,24,16).scale*percent/100) < 0.001f,"the size chosen");
             TouchLayout.Button[] all=areas(l);
             for (TouchLayout.Button x : all) {
                 check(x.x-x.radius >= 32 && x.x+x.radius <= size[0]-24 && x.y-x.radius >= 16 && x.y+x.radius <= size[1]-16,
@@ -67,6 +71,7 @@ public final class TouchLayoutTest {
             l.mode(true,false);
             l.down(1,l.stick.x,l.stick.y); l.move(1,l.stick.x+l.stick.radius,l.stick.y-l.stick.radius);
             check(l.stickX > 0 && l.stickY > 0 && Math.hypot(l.stickX,l.stickY) <= 101,"diagonal stick keeps a circular range");
+          }
         }
         System.out.println("Touch layout: " + checks + " checks passed");
     }

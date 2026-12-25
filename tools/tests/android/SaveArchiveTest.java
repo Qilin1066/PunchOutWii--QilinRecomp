@@ -66,6 +66,17 @@ public final class SaveArchiveTest {
               && !Files.exists(other.resolve("qilin/punchout/captures")), "logs, the pipeline cache and captures are never exported");
         check(!Files.exists(other.resolve("qilin.restoring")), "no staging folder left behind");
 
+        // What an import replaces is kept beside, and can be put back; undone twice, the import is back.
+        check(SaveArchive.canUndo(other) && read(other.resolve("qilin.before-import/qilin/punchout/nand/save.bin")).equals("older"), "the save replaced is kept beside");
+        check(SaveArchive.undo(other) == 1 && read(other.resolve("qilin/punchout/nand/save.bin")).equals("older"), "an import undone");
+        check(SaveArchive.undo(other) == 1 && read(other.resolve("qilin/punchout/nand/save.bin")).equals("career"), "and done again");
+        // One that fails part way (a folder where a file goes): the files already replaced are put back.
+        put(other.resolve("qilin/z/folder/in the way"), "x");
+        check(refused(zip("qilin/punchout/nand/save.bin", "half", "qilin/a.bin", "new", "qilin/z/folder", "y"), other)
+              && read(other.resolve("qilin/punchout/nand/save.bin")).equals("career") && !Files.exists(other.resolve("qilin/a.bin"))
+              && read(other.resolve("qilin/z/folder/in the way")).equals("x"), "a failed import leaves every save as it was");
+        check(read(other.resolve("qilin.before-import/qilin/punchout/nand/save.bin")).equals("older"), "and the last one can still be undone");
+
         // Anything but an export of this app's is refused, and changes nothing.
         check(refused(zip("../evil.so", "x"), other) && !Files.exists(other.getParent().resolve("evil.so")), "a path out of the folder is refused");
         check(refused(zip("qilin/../../evil", "x"), other), "a path that climbs out of qilin/ is refused");

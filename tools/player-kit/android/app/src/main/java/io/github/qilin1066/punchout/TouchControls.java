@@ -17,8 +17,45 @@ final class TouchControls extends View {
     private Insets safe = Insets.NONE;
     private TouchLayout layout;
     private boolean menu, tapA;
-    TouchControls(Context context, boolean enabled, boolean tapA) {
-        super(context); this.enabled=enabled; this.tapA=tapA;
+    // The controls' size and opacity in percent of their usual look (the launcher's settings).
+    static final int FAINTEST = 20;
+    private final int size, opacity;
+    private int shade(int alpha, int red, int green, int blue) { return Color.argb(alpha*opacity/100,red,green,blue); }
+    // Out of the picture while a controller is played (GameActivity: its buttons, its sticks pushed),
+    // back at the next touch: the overlay covered the corners of the picture for a player who wasn't
+    // using it, until touch controls were switched off in the launcher and the game started again.
+    private boolean idle;
+    // Fingers that landed on the picture while another held a control: Android gives them to this
+    // full-screen layer (it already has the gesture), so they are passed on to SDL here, as its surface
+    // would (they were swallowed: no pointing or Tap-A while holding A, B or the stick).
+    // Each with its device and where it was last, so that it can be let go (release).
+    private static final class Finger {
+        final int device;
+        float x, y;
+        Finger(int device, float x, float y) { this.device = device; this.x = x; this.y = y; }
+    }
+    private final java.util.Map<Integer, Finger> passed = new java.util.HashMap<>();
+    private void pass(MotionEvent event, int i, int action) {
+        float p = Math.min(event.getPressure(i), 1f);
+        float x = getWidth() > 1 ? event.getX(i) / (getWidth() - 1) : .5f, y = getHeight() > 1 ? event.getY(i) / (getHeight() - 1) : .5f;
+        // (A negative device, an emulator's or injected input, moved past -1 as SDL's own surface does: -1 is
+        // SDL's id for touches it makes from the mouse, and those fingers were merged with them.)
+        int device = event.getDeviceId();
+        if (device < 0) device -= 1;
+        int id = event.getPointerId(i);
+        if (action == MotionEvent.ACTION_DOWN) passed.put(id, new Finger(device, x, y));
+        else if (action == MotionEvent.ACTION_MOVE && passed.containsKey(id)) { passed.get(id).x = x; passed.get(id).y = y; }
+        else passed.remove(id);
+        org.libsdl.app.SDLActivity.onNativeTouch(device, id, action, x, y, p);
+    }
+    // A finger, not a mouse or a pen (SDL's surface makes those its mouse and its pen itself).
+    private static boolean finger(MotionEvent event, int i) {
+        int tool = event.getToolType(i);
+        return tool == MotionEvent.TOOL_TYPE_FINGER || tool == MotionEvent.TOOL_TYPE_UNKNOWN;
+    }
+    TouchControls(Context context, boolean enabled, boolean tapA, int size, int opacity) {
+        super(context); this.enabled=enabled; this.tapA=tapA; this.size=size;
+        this.opacity=Math.max(FAINTEST,Math.min(100,opacity));
         setContentDescription("Game controls and settings");
         setFocusable(false);
         setVisibility(enabled ? VISIBLE : INVISIBLE);
@@ -26,16 +63,30 @@ final class TouchControls extends View {
     private void rebuild() {
         release();
         if (getWidth() <= 0 || getHeight() <= 0) return;
-        layout = new TouchLayout(getWidth(),getHeight(),getResources().getDisplayMetrics().density,safe.left,safe.top,safe.right,safe.bottom);
+        layout = new TouchLayout(getWidth(),getHeight(),getResources().getDisplayMetrics().density,safe.left,safe.top,safe.right,safe.bottom,size);
         layout.tapA = tapA;
         layout.mode(enabled,menu);
+    }
+    // A controller in use: the overlay steps aside, unless a finger is on it (or passed through it) now.
+    void controllerUsed() {
+        if (idle || !enabled || !passed.isEmpty() || (layout != null && layout.holding())) return;
+        idle = true;
+        invalidate();
     }
     @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
         safe=insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
         rebuild(); return super.onApplyWindowInsets(insets);
     }
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) { super.onSizeChanged(w,h,oldw,oldh); rebuild(); }
-    void release() { if (layout != null) layout.clear(); GameActivity.nativeTouch(0,0,0); invalidate(); }
+    // Every control let go, and every finger passed on to SDL lifted there too: the settings menu opening,
+    // or the game going to the background, left SDL holding a finger down (the pointer's A held on).
+    void release() {
+        if (layout != null) layout.clear();
+        for (java.util.Map.Entry<Integer, Finger> f : passed.entrySet())
+            org.libsdl.app.SDLActivity.onNativeTouch(f.getValue().device, f.getKey(), MotionEvent.ACTION_UP, f.getValue().x, f.getValue().y, 0f);
+        passed.clear();
+        GameActivity.nativeTouch(0,0,0); invalidate();
+    }
     void setState(boolean open) {
         boolean changed=menu != open;
         if (changed) { menu=open; release(); }
@@ -51,15 +102,35 @@ final class TouchControls extends View {
         if (layout == null) return false;
         layout.mode(enabled,menu);
         int action=event.getActionMasked(), at=event.getActionIndex();
+        if (idle && action == MotionEvent.ACTION_DOWN) { idle=false; invalidate(); }  // (and the touch is taken as ever)
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (!layout.down(event.getPointerId(at),event.getX(at),event.getY(at)) && action == MotionEvent.ACTION_DOWN) return false;
+            if (action == MotionEvent.ACTION_DOWN) passed.clear();
+            if (!layout.down(event.getPointerId(at),event.getX(at),event.getY(at))) {
+                // A first finger on the picture is this layer's too, passed on to SDL as its surface would:
+                // given to the surface, the whole gesture was the surface's, so a thumb resting on the picture
+                // kept every other finger off the buttons and the stick until it lifted.
+                if (action == MotionEvent.ACTION_DOWN && !finger(event, at)) return false;
+                pass(event, at, MotionEvent.ACTION_DOWN);
+            }
         } else if (action == MotionEvent.ACTION_MOVE) {
-            for (int i=0;i<event.getPointerCount();++i) layout.move(event.getPointerId(i),event.getX(i),event.getY(i));
+            for (int i=0;i<event.getPointerCount();++i) {
+                if (passed.containsKey(event.getPointerId(i))) pass(event, i, MotionEvent.ACTION_MOVE);
+                else layout.move(event.getPointerId(i),event.getX(i),event.getY(i));
+            }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
-            layout.move(event.getPointerId(at),event.getX(at),event.getY(at));
-            layout.up(event.getPointerId(at));
+            if (passed.containsKey(event.getPointerId(at))) {
+                pass(event, at, MotionEvent.ACTION_UP);
+            } else {
+                layout.move(event.getPointerId(at),event.getX(at),event.getY(at));
+                layout.up(event.getPointerId(at));
+            }
             if (action == MotionEvent.ACTION_UP) performClick();
-        } else if (action == MotionEvent.ACTION_CANCEL) layout.clear();
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            layout.clear();
+            for (int i=0;i<event.getPointerCount();++i)
+                if (passed.containsKey(event.getPointerId(i))) pass(event, i, MotionEvent.ACTION_CANCEL);
+            passed.clear();
+        }
         if (layout.tapA != tapA) {  // Tap switched: kept for the next start too
             tapA=layout.tapA;
             ((GameActivity)getContext()).tapChanged(tapA);
@@ -69,10 +140,10 @@ final class TouchControls extends View {
     @Override public boolean performClick() { super.performClick(); return true; }
     private void button(Canvas canvas, TouchLayout.Button b, String label, boolean pressed) {
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(pressed ? Color.argb(215,70,145,110)
-            : b.code == TouchLayout.ONE || b.code == TouchLayout.TWO ? Color.argb(185,35,48,65) : Color.argb(145,24,28,35));
+        paint.setColor(pressed ? shade(215,70,145,110)
+            : b.code == TouchLayout.ONE || b.code == TouchLayout.TWO ? shade(185,35,48,65) : shade(145,24,28,35));
         canvas.drawCircle(b.x,b.y,b.radius,paint);
-        paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.5f*layout.scale); paint.setColor(Color.argb(210,240,240,245));
+        paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.5f*layout.scale); paint.setColor(shade(210,240,240,245));
         canvas.drawCircle(b.x,b.y,b.radius,paint);
         if (label.isEmpty()) return;
         paint.setStyle(Paint.Style.FILL); paint.setTextAlign(Paint.Align.CENTER); paint.setTextSize(b.radius*.55f);
@@ -82,9 +153,9 @@ final class TouchControls extends View {
     }
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (layout == null || !enabled || layout.menu) return;
+        if (layout == null || !enabled || layout.menu || idle) return;
         button(canvas,layout.stick,"",false);
-        paint.setColor(Color.argb(200,220,225,235));
+        paint.setColor(shade(200,220,225,235));
         canvas.drawCircle(layout.stick.x+layout.stickX/100f*layout.stick.radius*.6f,
                           layout.stick.y-layout.stickY/100f*layout.stick.radius*.6f,25*layout.scale,paint);
         button(canvas,layout.tap,layout.tapA ? "Tap: A" : "Tap: aim",false);

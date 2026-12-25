@@ -36,9 +36,14 @@ final class TouchLayout {
     // tapA: off by default, as a tap on the picture pressing A (the star punch) mid-fight would surprise.
     boolean menu, enabled, tapA;
     int held, stickX, stickY;
+    // The controls' size, in percent of their usual one, as the launcher offers it.
+    static final int SMALLEST = 60, LARGEST = 140;
     TouchLayout(float width, float height, float density, float left, float top, float right, float bottom) {
+        this(width, height, density, left, top, right, bottom, 100);
+    }
+    TouchLayout(float width, float height, float density, float left, float top, float right, float bottom, int size) {
         float w = width-left-right, h = height-top-bottom, edge = height-bottom, end = width-right, middle = left+w/2;
-        float s = scale = Math.min(density*1.1f, Math.min(w/800, h/420)), row = top+32*s;
+        float s = scale = Math.min(density*1.1f, Math.min(w/800, h/420)) * Math.max(SMALLEST, Math.min(LARGEST, size))/100f, row = top+32*s;
         stick = new Button("", STICK, left+96*s, edge-104*s, 74*s);
         tap = new Button("", TAP, left+36*s, row, 26*s);
         buttons = new Button[] {
@@ -54,15 +59,21 @@ final class TouchLayout {
         if (this.enabled != enabled || this.menu != menu) clear();
         this.enabled = enabled; this.menu = menu;
     }
+    // Whether a finger holds any control.
+    boolean holding() { return !pointers.isEmpty(); }
     private boolean free(Button area) { return pointers.values().stream().noneMatch(p -> p.button == area); }
     boolean down(int id, float x, float y) {
         Button found = null;
+        boolean onHeldStick = false;
         if (enabled && !menu) {
             if (stick.contains(x,y) && free(stick)) found = stick;
+            else onHeldStick = stick.contains(x,y);
             if (tap.contains(x,y)) found = tap;
             for (Button b : buttons) if (b.contains(x,y)) found = b;
         }
-        if (found == null) return false;
+        // A second finger on the stick another finger holds: taken and ignored (passed on, it pointed and,
+        // with Tap: A, threw a star punch).
+        if (found == null) return onHeldStick;
         if (found == tap) tapA = !tapA;
         pointers.put(id,new Pointer(found,x,y)); sample(); return true;
     }
