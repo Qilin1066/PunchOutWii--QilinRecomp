@@ -44,17 +44,20 @@ public final class LauncherActivity extends Activity {
     private static Thread worker;  // what Stop ends, while something that can be stopped goes on
     private static volatile boolean stopping;
     private static String[] pending;  // a message no screen was there for: title, text
+    private static File noted;  // where the copy or build under way is noted (WorkNote), if one is
     private boolean resumed;  // in front of the player
     // A copy or build starting (main thread): a foreground service (WorkService, its notification)
     // keeps the app's process going when the player switches app or the screen goes off; before, the
     // work ran on a plain thread Android could end with the app, a copy or build lost part way.
-    private void begin(String text) {
+    private void begin(String text, String what) {
         copying = true;
         stopping = false;
         working = text;
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, NOTIFY);
         WorkService.begin(getApplicationContext(), text);
+        noted = getFilesDir();
+        WorkNote.begin(noted, what);
         update();
     }
     // The same for work of a moment, or that only this screen waits for: no notification.
@@ -90,6 +93,8 @@ public final class LauncherActivity extends Activity {
         working = "";
         worker = null;
         WorkService.end();
+        if (noted != null) WorkNote.end(noted);
+        noted = null;
         if (app != null && !stopped && (shown == null || !shown.resumed))
             WorkService.done(app, title != null ? title : app.getString(R.string.app_name), title != null ? text : outcome);
         if (shown == null) {
@@ -252,6 +257,8 @@ public final class LauncherActivity extends Activity {
             getWindow().getInsetsController().setSystemBarsAppearance(dark, dark);
         }
         shown = this;
+        // A copy or a build that the app was ended in the middle of.
+        if (!copying && pending == null) pending = WorkNote.left(getFilesDir());
         update();
         // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
         // Once per launch: not again when the activity is recreated (a rotation, say).
@@ -432,7 +439,7 @@ public final class LauncherActivity extends Activity {
         remove.setEnabled(imported);
     }
     private void buildGame() {
-        begin("Starting the build…");
+        begin("Starting the build…", WorkNote.BUILD);
         final Context app = getApplicationContext();
         run(() -> {
             try {
@@ -471,7 +478,7 @@ public final class LauncherActivity extends Activity {
         if (copying) return;
         Uri uri = data.getData();
         final boolean disc = request == IMPORT || request == IMPORT_IMAGE;
-        if (disc) begin("Copying the game…");
+        if (disc) begin("Copying the game…", WorkNote.COPY);
         else beginQuietly(request == EXPORT_SAVES ? "Exporting saves…" : request == IMPORT_SAVES ? "Importing saves…" : "Exporting log…");
         // The work keeps the app's context, not this screen's: it may outlive the screen.
         final Context app = getApplicationContext();

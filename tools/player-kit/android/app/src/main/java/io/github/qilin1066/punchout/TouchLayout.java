@@ -29,6 +29,9 @@ final class TouchLayout {
         float x, y;
         Pointer(Button button, float x, float y) { this.button = button; this.x = x; this.y = y; }
     }
+    // A window narrower than the controls' usual size asks for (split screen, a window upright): the same scale made
+    // them half a thumb wide. Android advises 48 dp for one, so there they keep that and stand closer together.
+    private static final float NARROW = .7f;
     final float scale;
     final Button stick, tap;
     final Button[] buttons;
@@ -43,17 +46,35 @@ final class TouchLayout {
     }
     TouchLayout(float width, float height, float density, float left, float top, float right, float bottom, int size) {
         float w = width-left-right, h = height-top-bottom, edge = height-bottom, end = width-right, middle = left+w/2;
-        float s = scale = Math.min(density*1.1f, Math.min(w/800, h/420)) * Math.max(SMALLEST, Math.min(LARGEST, size))/100f, row = top+32*s;
-        stick = new Button("", STICK, left+96*s, edge-104*s, 74*s);
-        tap = new Button("", TAP, left+36*s, row, 26*s);
-        buttons = new Button[] {
-            new Button("2", TWO, end-74*s, edge-84*s, 44*s),
-            new Button("1", ONE, end-184*s, edge-84*s, 44*s),
-            new Button("A", A, end-129*s, edge-196*s, 34*s),
-            new Button("\u2212", MINUS, middle-62*s, row, 24*s),
-            new Button("Home", HOME, middle, row, 24*s),
-            new Button("+", PLUS, middle+62*s, row, 24*s)
-        };
+        float part = Math.max(SMALLEST, Math.min(LARGEST, size))/100f, fit = Math.min(w/800, h/420);
+        boolean narrow = fit > 0 && fit < NARROW*density;
+        // (Narrow: a dp, times the player's size, as far as 340 by 222 of them fit.)
+        float u = Math.min(density*part, Math.min(w/340, h/222));
+        float s = scale = narrow ? .76f*u : Math.min(density*1.1f, fit) * part, row = top+32*(narrow ? u : s);
+        if (narrow) {
+            // Each in dp from its corner; the small ones in a row at the top, beside Settings.
+            stick = new Button("", STICK, left+64*u, edge-64*u, 56*u);
+            tap = new Button("", TAP, left+30*u, row, 24*u);
+            buttons = new Button[] {
+                new Button("2", TWO, end-40*u, edge-64*u, 32*u),
+                new Button("1", ONE, end-112*u, edge-64*u, 32*u),
+                new Button("A", A, end-76*u, edge-128*u, 26*u),
+                new Button("\u2212", MINUS, left+82*u, row, 24*u),
+                new Button("Home", HOME, left+134*u, row, 24*u),
+                new Button("+", PLUS, left+186*u, row, 24*u)
+            };
+        } else {
+            stick = new Button("", STICK, left+96*s, edge-104*s, 74*s);
+            tap = new Button("", TAP, left+36*s, row, 26*s);
+            buttons = new Button[] {
+                new Button("2", TWO, end-74*s, edge-84*s, 44*s),
+                new Button("1", ONE, end-184*s, edge-84*s, 44*s),
+                new Button("A", A, end-129*s, edge-196*s, 34*s),
+                new Button("\u2212", MINUS, middle-62*s, row, 24*s),
+                new Button("Home", HOME, middle, row, 24*s),
+                new Button("+", PLUS, middle+62*s, row, 24*s)
+            };
+        }
     }
     void mode(boolean enabled, boolean menu) {
         if (this.enabled != enabled || this.menu != menu) clear();
