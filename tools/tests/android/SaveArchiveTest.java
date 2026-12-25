@@ -68,14 +68,26 @@ public final class SaveArchiveTest {
 
         // What an import replaces is kept beside, and can be put back; undone twice, the import is back.
         check(SaveArchive.canUndo(other) && read(other.resolve("qilin.before-import/qilin/punchout/nand/save.bin")).equals("older"), "the save replaced is kept beside");
-        check(SaveArchive.undo(other) == 1 && read(other.resolve("qilin/punchout/nand/save.bin")).equals("older"), "an import undone");
-        check(SaveArchive.undo(other) == 1 && read(other.resolve("qilin/punchout/nand/save.bin")).equals("career"), "and done again");
+        check(SaveArchive.undo(other) == 3 && read(other.resolve("qilin/punchout/nand/save.bin")).equals("older")
+              && !Files.exists(other.resolve("qilin/miis/RFL_DB.dat")), "an import undone, the files it added gone");
+        check(SaveArchive.undo(other) == 3 && read(other.resolve("qilin/punchout/nand/save.bin")).equals("career")
+              && read(other.resolve("qilin/miis/RFL_DB.dat")).equals("miis"), "and done again");
         // One that fails part way (a folder where a file goes): the files already replaced are put back.
         put(other.resolve("qilin/z/folder/in the way"), "x");
         check(refused(zip("qilin/punchout/nand/save.bin", "half", "qilin/a.bin", "new", "qilin/z/folder", "y"), other)
               && read(other.resolve("qilin/punchout/nand/save.bin")).equals("career") && !Files.exists(other.resolve("qilin/a.bin"))
               && read(other.resolve("qilin/z/folder/in the way")).equals("x"), "a failed import leaves every save as it was");
         check(read(other.resolve("qilin.before-import/qilin/punchout/nand/save.bin")).equals("older"), "and the last one can still be undone");
+
+        // A file that can't be put in its place: a folder has its name, or a file stands where its folder goes.
+        Path stuck = Files.createTempDirectory("saves-stuck");
+        put(stuck.resolve("qilin/a.bin"), "mine");
+        put(stuck.resolve("qilin/folder/inside"), "x");
+        put(stuck.resolve("qilin/file"), "y");
+        for (String last : new String[] {"qilin/folder", "qilin/file/save.bin"})
+            check(refused(zip("qilin/a.bin", "theirs", "qilin/new.bin", "n", last, "z"), stuck) && read(stuck.resolve("qilin/a.bin")).equals("mine")
+                  && !Files.exists(stuck.resolve("qilin/new.bin")) && read(stuck.resolve("qilin/folder/inside")).equals("x")
+                  && read(stuck.resolve("qilin/file")).equals("y"), "an import that fails at " + last + " changes nothing");
 
         // Anything but an export of this app's is refused, and changes nothing.
         check(refused(zip("../evil.so", "x"), other) && !Files.exists(other.getParent().resolve("evil.so")), "a path out of the folder is refused");

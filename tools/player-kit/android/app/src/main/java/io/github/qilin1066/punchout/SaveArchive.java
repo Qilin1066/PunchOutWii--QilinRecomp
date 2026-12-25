@@ -93,7 +93,7 @@ final class SaveArchive {
                 }
             }
             if (files.isEmpty()) throw new IOException("This saves file holds no saves.");
-            put(root, staging, files);
+            put(root, staging, files, new java.util.LinkedHashSet<>());
             return files.size();
         } finally {
             clear(staging);
@@ -101,66 +101,95 @@ final class SaveArchive {
     }
 
     private static final String STAGING = "qilin.restoring", REPLACED = "qilin.replaced", BEFORE = "qilin.before-import";
+    private static final String ADDED = "added.txt";
 
-    // Each of `files` moved from `staging` to its place. What stood there is copied first, and put back if a
-    // later file fails (a full disk); after a restore those copies stay in qilin.before-import, for undo.
+    // Each of `files` moved from `staging` to its place, and each of `gone` removed. Everything that
+    // stands there is copied before anything is replaced, and all of it is put back if one fails (a full
+    // phone, a folder in a save's place); after a restore the copies stay in qilin.before-import, for
+    // undo, with the names of the files that weren't there before in ADDED.
     // (A restore of an old backup took the newer saves with it for good.)
-    private static void put(Path root, Path staging, java.util.Set<Path> files) throws IOException {
+    private static void put(Path root, Path staging, java.util.Set<Path> files, java.util.Set<Path> gone) throws IOException {
         Path replaced = root.resolve(REPLACED);
         clear(replaced);
         java.util.ArrayDeque<Path> moved = new java.util.ArrayDeque<>();
         try {
+            StringBuilder added = new StringBuilder();
             for (Path relative : files) {
-                Path destination = root.resolve(relative), before = replaced.resolve(relative);
+                if (Files.isDirectory(root.resolve(relative))) throw new IOException("A folder stands where the file " + relative + " goes.");
+                if (!copyAside(root, replaced, relative)) added.append(relative.toString().replace('\\', '/')).append('\n');
+            }
+            for (Path relative : gone) copyAside(root, replaced, relative);
+            if (added.length() != 0) {
+                Files.createDirectories(replaced);
+                Files.write(replaced.resolve(ADDED), added.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            for (Path relative : files) {
+                Path destination = root.resolve(relative);
                 Files.createDirectories(destination.getParent());
-                if (Files.isDirectory(destination)) throw new IOException("A folder stands where the save " + relative + " goes.");
-                if (Files.exists(destination)) {
-                    Files.createDirectories(before.getParent());
-                    Files.copy(destination, before);  // (a copy: ended half way, the save is still in its place)
-                }
                 moved.push(relative);
                 Files.move(staging.resolve(relative), destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+            for (Path relative : gone) {
+                if (!Files.isRegularFile(root.resolve(relative))) continue;
+                moved.push(relative);
+                Files.delete(root.resolve(relative));
             }
         } catch (IOException e) {
             for (Path relative : moved) {
                 Path destination = root.resolve(relative), before = replaced.resolve(relative);
-                try {
+                try {  // (one that can't be put back doesn't keep the others from it)
                     if (Files.exists(before)) Files.move(before, destination, StandardCopyOption.REPLACE_EXISTING);
                     else Files.deleteIfExists(destination);
-                } catch (IOException one) {  // (the others are put back all the same, and this one's copy is kept)
-                    e.addSuppressed(one);
+                } catch (IOException again) {
+                    e.addSuppressed(again);
                 }
             }
-            if (e.getSuppressed().length == 0) clear(replaced);
+            if (e.getSuppressed().length == 0) clear(replaced);  // (else the copies are all there is of them)
             throw e;
         }
         clear(root.resolve(BEFORE));
         if (Files.exists(replaced)) Files.move(replaced, root.resolve(BEFORE));
     }
+    // A copy, so that the save stays in its place whatever happens; false where there is none.
+    private static boolean copyAside(Path root, Path replaced, Path relative) throws IOException {
+        Path file = root.resolve(relative), copy = replaced.resolve(relative);
+        if (!Files.isRegularFile(file)) return false;
+        Files.createDirectories(copy.getParent());
+        Files.copy(file, copy);
+        return true;
+    }
 
-    // Whether the last restore replaced anything that can be put back.
+    // Whether there is a last restore to undo.
     static boolean canUndo(Path root) {
         return Files.isDirectory(root.resolve(BEFORE));
     }
-    // What the last restore replaced, back in its place; what stands there now is kept the same way, so
-    // that undoing twice changes nothing. Saves the restore only added stay. Returns how many files.
+    // The files as they were before the last restore: those it replaced back in their place, those it added
+    // removed. What stands there now is kept the same way, so that undoing twice changes nothing. Returns
+    // how many files.
     static int undo(Path root) throws IOException {
         Path staging = root.resolve(STAGING), before = root.resolve(BEFORE);
         clear(staging);
         if (!canUndo(root)) return 0;
-        java.util.Set<Path> files = new java.util.LinkedHashSet<>();
+        java.util.Set<Path> files = new java.util.LinkedHashSet<>(), gone = new java.util.LinkedHashSet<>();
         try {
+            Path added = before.resolve(ADDED), base = root.toAbsolutePath().normalize();
+            if (Files.isRegularFile(added)) {  // (none where an earlier version of the app restored)
+                for (String name : new String(Files.readAllBytes(added), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                    Path file = target(root, name);
+                    if (file != null) gone.add(base.relativize(file));
+                }
+            }
             try (Stream<Path> all = Files.walk(before)) {
                 for (Path p : (Iterable<Path>) all.sorted()::iterator) {
-                    if (!Files.isRegularFile(p)) continue;
+                    if (!Files.isRegularFile(p) || p.equals(added)) continue;
                     Path relative = before.relativize(p), staged = staging.resolve(relative);
                     Files.createDirectories(staged.getParent());
                     Files.copy(p, staged);
                     files.add(relative);
                 }
             }
-            put(root, staging, files);
-            return files.size();
+            put(root, staging, files, gone);
+            return files.size() + gone.size();
         } finally {
             clear(staging);
         }
