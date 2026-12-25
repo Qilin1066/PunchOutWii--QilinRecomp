@@ -263,7 +263,7 @@ target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 
 # ---- Runtime (what players run: no std::format) ----
 add_library(qilin_rt STATIC runtime/src/memory.cpp runtime/src/system.cpp runtime/src/report.cpp runtime/src/file.cpp
-            runtime/src/file_worker.cpp)
+            runtime/src/file_worker.cpp runtime/src/writes_under_way.cpp)
 target_include_directories(qilin_rt PUBLIC runtime/include)
 target_link_libraries(qilin_rt PUBLIC qilin_paths PRIVATE qilin_warnings)
 
@@ -371,8 +371,8 @@ if(QILIN_HOST)
     set(QILIN_POST_SOURCES ${CMAKE_BINARY_DIR}/_deps/qilin_post)
     qilin_fetch_pinned_sources("${CMAKE_CURRENT_SOURCE_DIR}/host/shaders/post/third_party.txt" "${QILIN_POST_SOURCES}")
     add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/fsr_constants.cpp
-                host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp
-                host/src/fsr3/fsr3_upscale.cpp host/src/fsr3/fsr3_fg.cpp host/src/fsr3/fsr3_inputs.cpp)
+                host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp host/src/session_end.cpp
+                host/src/screen_dark.cpp host/src/fsr3/fsr3_upscale.cpp host/src/fsr3/fsr3_fg.cpp host/src/fsr3/fsr3_inputs.cpp)
     # (host/src/fsr3: AMD FSR 3's upscaler, frame generation and inputs, which the renderer runs.)
     target_include_directories(qilin_host PUBLIC host/include host/src/fsr3 PRIVATE runtime/include ${QILIN_POST_SOURCES})  # (qilin/path.hpp)
     target_link_libraries(qilin_host PUBLIC qilin_volk PRIVATE SDL3::SDL3-static qilin_warnings)
@@ -586,6 +586,10 @@ if(NOT QILIN_SANITIZE)
     add_test(NAME qilin_crash_report_test_memory COMMAND qilin_crash_report_test memory)
     set_tests_properties(qilin_crash_report_test_memory PROPERTIES TIMEOUT 30
         PASS_REGULAR_EXPRESSION "crashed: an exception nothing caught: [^\n]*refused memory[^\n]*\n  .not on a guest thread: on the test's thread")
+    # A save another thread is writing as the program crashes is on the disk before it ends.
+    add_test(NAME qilin_crash_report_test_saving COMMAND qilin_crash_report_test saving)
+    set_tests_properties(qilin_crash_report_test_saving PROPERTIES TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "crashed: .*the save is written")
     # Two threads crashing at once: one report, not two mixed.
     add_test(NAME qilin_crash_report_test_both COMMAND qilin_crash_report_test both)
     set_tests_properties(qilin_crash_report_test_both PROPERTIES TIMEOUT 30
@@ -606,6 +610,13 @@ target_include_directories(qilin_capture_test PRIVATE host/include)
 target_link_libraries(qilin_capture_test PRIVATE qilin_warnings)
 qilin_tool(qilin_capture_test)
 add_test(NAME qilin_capture_test COMMAND qilin_capture_test)
+# Windows signing out (session_end.cpp): the hidden window's answers, and the wait for the game to end.
+add_executable(qilin_session_end_test host/tests/session_end_test.cpp host/src/session_end.cpp)
+target_include_directories(qilin_session_end_test PRIVATE host/include)
+target_link_libraries(qilin_session_end_test PRIVATE qilin_warnings)
+qilin_tool(qilin_session_end_test)
+add_test(NAME qilin_session_end_test COMMAND qilin_session_end_test)
+set_tests_properties(qilin_session_end_test PROPERTIES TIMEOUT 30)
 add_executable(qilin_frame_times_test host/tests/frame_times_test.cpp)
 target_include_directories(qilin_frame_times_test PRIVATE host/include)
 target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)

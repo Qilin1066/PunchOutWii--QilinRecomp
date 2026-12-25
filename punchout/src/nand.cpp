@@ -49,6 +49,7 @@
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
 #include "qilin/rt/thread.hpp"
+#include "qilin/rt/writes_under_way.hpp"
 #include "os.hpp"
 #include "priority.hpp"
 #include "threads.hpp"
@@ -386,14 +387,26 @@ void count_job(std::chrono::steady_clock::duration took, uint64_t bytes) {
     }
 }
 
-// The disk, once the closes asked before have finished (the guest's operations).
-std::unique_lock<std::recursive_mutex> take_disk() {
-    if (g_save_threaded) {
-        std::unique_lock l(g_save_lock);
-        g_save_cv.wait(l, [] { return g_save_queue.empty(); });
+// The disk held, and counted as being written meanwhile, so that a crash on another thread waits for
+// it (writes_under_way.hpp).
+class Disk {
+    struct Posted {
+        Posted() { rt::write_posted(); }
+    } posted_;
+    rt::WriteRunning running_;
+    std::unique_lock<std::recursive_mutex> held_{g_disk, std::defer_lock};
+
+public:
+    explicit Disk(bool after_closes) {
+        if (after_closes && g_save_threaded) {
+            std::unique_lock l(g_save_lock);
+            g_save_cv.wait(l, [] { return g_save_queue.empty(); });
+        }
+        held_.lock();
     }
-    return std::unique_lock<std::recursive_mutex>(g_disk);
-}
+};
+// The disk, once the closes asked before have finished (the guest's operations).
+Disk take_disk() { return Disk(true); }
 
 // ---- the operations, each giving a NAND result
 int32_t do_create(const std::string& path) {
@@ -605,6 +618,7 @@ void save_loop() {
         }
         const auto t0 = std::chrono::steady_clock::now();
         {
+            const rt::WriteRunning running;  // (posted by queue_commit)
             const std::lock_guard disk(g_disk);
             run_job(*k);
         }
@@ -656,6 +670,7 @@ void queue_commit(const std::shared_ptr<Commit>& k) {
     (void)started;
     {
         std::lock_guard l(g_save_lock);
+        rt::write_posted();  // (a crash waits for it)
         g_save_queue.push_back(k);
     }
     g_save_cv.notify_all();
@@ -1062,7 +1077,7 @@ void prepare_saves() {
     }
     const auto prepare = [] {
         {
-            const std::lock_guard disk(g_disk);  // (a window closed meanwhile: finish_saves waits for the Miis' writes)
+            const Disk disk(false);  // (a window closed meanwhile: finish_saves waits for the Miis' writes)
             init_root();
         }
         {

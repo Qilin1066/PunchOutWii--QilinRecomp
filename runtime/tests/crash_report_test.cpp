@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/file_worker.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/system.hpp"
 
@@ -122,6 +123,12 @@ int main(int argc, char** argv) {
         const auto t1 = std::chrono::steady_clock::now();
         if (!gave_up(1) || ms_since(t1) > 1000) return std::printf("FAIL it waited again just after\n"), 1;
     }
+    if (std::strcmp(argv[1], "saving") == 0)  // a save on another thread, then the crash below
+        rt::file_worker().post([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            std::fputs("the save is written\n", stderr);
+            std::fflush(stderr);
+        });
     if (std::strcmp(argv[1], "both") == 0) {  // two threads at once: one report, whole, and the end
         std::thread other([] { *g_nowhere = 1; });
         std::thread([] { *g_nowhere = 2; }).join();

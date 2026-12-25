@@ -5,6 +5,7 @@
 // there while its handler runs, or begin_report sees it); one on another
 // thread waits for the first report to end the program.
 #include "qilin/rt/report.hpp"
+#include "qilin/rt/writes_under_way.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -153,6 +154,7 @@ DWORD WINAPI stop_box(void* why) {
 // Every crash's end: the report, the box where it is wanted, exit code 70.
 [[noreturn]] void end_crashed(const char* what) {
     report_crash(what);
+    settle_writes();  // (a save or the settings another thread is writing: two seconds at most)
 #if defined(_WIN32)
     if (g_box_title.load() && !stderr_seen()) {
         static char text[1200];

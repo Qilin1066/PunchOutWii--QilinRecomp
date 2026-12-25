@@ -1,4 +1,5 @@
 #include "qilin/rt/file_worker.hpp"
+#include "qilin/rt/writes_under_way.hpp"
 
 #include <atomic>
 #include <system_error>
@@ -19,6 +20,7 @@ void FileWorker::post(std::function<void()> job) {
         }
         if (thread_.joinable()) {
             jobs_.push_back(std::move(job));
+            write_posted();
             job = nullptr;
         }
     }
@@ -26,6 +28,8 @@ void FileWorker::post(std::function<void()> job) {
         wake_.notify_one();
         return;
     }
+    write_posted();
+    const WriteRunning running;
     try {
         job();
     } catch (...) {
@@ -41,9 +45,12 @@ void FileWorker::run() {
         jobs_.pop_front();
         running_ = true;
         hold.unlock();
-        try {
-            job();
-        } catch (...) {
+        {
+            const WriteRunning running;
+            try {
+                job();
+            } catch (...) {
+            }
         }
         job = nullptr;  // (what it holds let go of off the lock too)
         hold.lock();
