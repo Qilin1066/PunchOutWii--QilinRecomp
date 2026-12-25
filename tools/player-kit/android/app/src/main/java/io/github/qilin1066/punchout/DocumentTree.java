@@ -46,7 +46,7 @@ final class DocumentTree {
         // was, the disc was copied without those files.
         for (long end = SystemClock.elapsedRealtime() + LISTING;;) {
             try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
-                if (cursor == null) throw new IOException("Cannot read the chosen folder.");
+                if (cursor == null) throw new IOException(LostSource.TEXT);
                 Bundle about = cursor.getExtras();
                 String error = about == null ? null : about.getString(DocumentsContract.EXTRA_ERROR);
                 if (error != null) throw new IOException("The chosen folder can't be read whole: " + error);

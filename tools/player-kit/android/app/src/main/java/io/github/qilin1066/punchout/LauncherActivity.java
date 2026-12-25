@@ -310,6 +310,8 @@ public final class LauncherActivity extends Activity {
             main.post(() -> {
                 end(go ? null : "Could not start the game", go ? null : "The last game is still closing. Try again in a moment.");
                 if (!go || shown == null || !shown.resumed) return;
+                // (Until this screen is back: a second tap before the game's screen came up ended the game again.)
+                shown.play.setEnabled(false);
                 android.content.SharedPreferences chosen = shown.getSharedPreferences("controls", MODE_PRIVATE);
                 shown.startActivity(new Intent(shown, GameActivity.class).putExtra(GameActivity.TOUCH, chosen.getBoolean("touch", true))
                     .putExtra(GameActivity.TOUCH_SIZE, chosen.getInt(GameActivity.TOUCH_SIZE, 100))
@@ -422,6 +424,12 @@ public final class LauncherActivity extends Activity {
         if (!buildLog.isFile()) return gameLog;
         return buildLog.lastModified() > gameLog.lastModified() ? buildLog : gameLog;
     }
+    // The game was built here and its disc's copy is on the shared storage, which Android doesn't give now. The app
+    // asked for the disc again, as if it had never been there.
+    private boolean storageAway() {
+        return getExternalFilesDir(null) == null && DeviceBuild.library(this).isFile();
+    }
+    static final String STORAGE_AWAY = "The device's storage isn't available right now, and the game is on it. If this stays so, restart the device.";
     private void update() {
         // A copy of several GB or a build: the screen stays on (a phone asleep stalls them).
         if (copying) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -430,9 +438,10 @@ public final class LauncherActivity extends Activity {
         stop.setVisibility(copying && worker != null ? android.view.View.VISIBLE : android.view.View.GONE); stop.setEnabled(!stopping);
         if (copying) { remove.setEnabled(false); play.setEnabled(false); status.setText(working); return; }
         boolean supported = hasVulkan13(), imported = complete(gameFolder(this));
-        boolean ready = imported && DeviceBuild.ready(this);
+        boolean ready = imported && DeviceBuild.ready(this), away = !imported && storageAway();
+        if (away) { choose.setEnabled(false); if (image != null) image.setEnabled(false); }
         status.setText(!supported ? "This device needs a Vulkan 1.3 driver to play."
-            : ready ? "Ready to play" : imported ? "Ready to build your game" : image != null ? "Choose your disc to get started" : "Choose your game's folder to get started");
+            : ready ? "Ready to play" : imported ? "Ready to build your game" : away ? STORAGE_AWAY : image != null ? "Choose your disc to get started" : "Choose your game's folder to get started");
         choose.setText(imported ? "Change game folder" : "Choose game folder");
         play.setText(DeviceBuild.installed(this) && !ready ? "Build game" : "Play");
         play.setEnabled(supported && imported);

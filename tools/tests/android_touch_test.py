@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/TouchLayout.java'),
                     str(root/'tools/tests/android/TouchLayoutTest.java'),
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/Troubleshooting.java'),
+                    str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/LostSource.java'),
                     str(root/'tools/tests/android/TroubleshootingTest.java'),
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/SaveArchive.java'),
                     str(root/'tools/tests/android/SaveArchiveTest.java'),
