@@ -329,6 +329,13 @@ bool no_room(int error) {
 #endif
     return error == ENOSPC;
 }
+int32_t failure(int error) { return no_room(error) ? kMaxBlocks : kAccess; }
+int32_t failure(const std::error_code& ec) {
+#if defined(EDQUOT)
+    if (ec == std::error_code(EDQUOT, std::generic_category())) return kMaxBlocks;
+#endif
+    return ec == std::errc::no_space_on_device ? kMaxBlocks : kAccess;
+}
 
 // Held by every operation that changes the disk (a create, write, close, move or delete, and a
 // safe open's copy), and taken for good by finish_saves when the program ends: the window closed or
@@ -500,8 +507,10 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
         open_path = safe_copy(p, fd);
         fs::copy_file(p, open_path, fs::copy_options::overwrite_existing, ec);
         if (ec) {
+            const int32_t result = failure(ec);
+            save_failed(p, "its copy for writing couldn't be made: " + ec.message());
             fs::remove(open_path, ec);  // (a copy cut short isn't left for the next start to report)
-            return kAccess;
+            return result;
         }
         // The copy takes a read-only save's attribute along (one copied from a disc or an archive), and
         // then couldn't be opened to write: the copy is the game's to write, whatever the save was.
@@ -563,20 +572,27 @@ void commit(Commit& k) {
         errno = 0;
         bool ok = !k.write_failed && (!k.dirty || rt::sync_file(k.f));
         ok = std::fclose(k.f) == 0 && ok;
+        const int error = errno;
         // (A failed write was said as it failed; one that only the flush or close finds is said here.)
-        if (!ok && !k.warned) save_failed(k.path, "flushing it to the disk failed: " + errno_text(errno));
+        if (!ok && !k.warned) save_failed(k.path, "flushing it to the disk failed: " + errno_text(error));
         // The Mii database written (its hidden part): shared with the other games (mii_db.hpp).
         k.mii = ok && k.dirty && is_mii_database(k.path);
-        k.result = ok ? kOk : kAccess;
+        k.result = ok ? kOk : failure(error);
         return;
     }
     // A safe write: on the disk first, then one rename makes it the save.
+    errno = 0;
     bool synced = rt::sync_file(k.f) && !k.write_failed;
     synced = std::fclose(k.f) == 0 && synced;
+    const int refused = synced ? 0 : errno;  // (a disk found full only now is said as one)
     std::error_code ec;
     if (!k.dirty && synced) {
         fs::remove(k.copy, ec);
-        k.result = ec ? kAccess : kOk;
+        // (Nothing written: the save is as it was, whether or not its unused copy can go now, held by a
+        // scanner, say. Told a failure, the game reported a save error for a close with nothing to save.)
+        if (ec) rt::log("saves: the unused copy %s couldn't be removed (%s): it goes at the next start", qilin::utf8_path(k.copy).c_str(),
+                        ec.message().c_str());
+        k.result = kOk;
         return;
     }
     if (synced && !in_tmp(k.target)) {
@@ -588,8 +604,8 @@ void commit(Commit& k) {
         if (!k.warned)
             save_failed(k.target, (synced ? "replacing it failed: " + ec.message() : std::string("writing, flushing or backing it up failed")) +
                                       "; the one before it is kept");
+        k.result = ec ? failure(ec) : failure(refused);
         fs::remove(k.copy, ec);
-        k.result = kAccess;
         return;
     }
     k.mii = is_mii_database(k.target);

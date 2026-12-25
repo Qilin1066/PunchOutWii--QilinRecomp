@@ -11,6 +11,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Android: importing saves is all or nothing. If the phone runs full or a file can't be replaced half-way, the saves you had are put back, and a folder where a save belongs is left alone; Undo also takes away the files the import had added.
+- Saves: a disk that fills up while a save is being finished is told to the game as a full console.
+- Sound: a buffer the game starts or changes is met on time even while the processor rests.
+- Starting the game again (a reset, a change of settings) also works from a long path on a network folder, and where the console window's output can't be handed on.
+- A copied disc image without its file ending is recognised by its contents.
 - Saves and settings:
   - Closing the window with the settings menu open keeps what was changed there; so does a phone or tablet app sent to the background.
   - Of each save the newest five earlier copies are kept, as before, and now also the newest of each of the seven days before them.

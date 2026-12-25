@@ -732,6 +732,12 @@ void test_identify() {
             CHECK(i.ok && i.code == 0 && i.id == "R7PP01" && i.version == "1" &&
                   i.message == "This is Fixture!! (Europe, Australia), disc R7PP01 revision 1, " + article + upper +
                                    " image: the right disc. " + how + ", and its main.dol is checked then.");
+            // The same image under names that don't say what it is: known by its contents.
+            for (const char* plain : {"copy.image", "copy"}) {
+                disc.write(plain, image(format, "R7PP01", 1));
+                const Identity renamed = identify(disc.dir / plain, "", ours);
+                CHECK(renamed.ok && renamed.code == 0 && renamed.message == i.message);
+            }
         }
         // A WBFS file whose first used slot isn't slot 0: its disc is read from that slot.
         {

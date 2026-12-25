@@ -67,6 +67,7 @@ void add_timer_source(std::function<void()> poll, std::function<uint64_t()> dead
 uint64_t time_base() { return now; }
 uint64_t register_change = UINT64_MAX;  // the soonest note_register_change since the test cleared it
 void note_register_change(uint64_t t) { register_change = std::min(register_change, t); }
+void note_deadline(uint64_t) {}
 uint32_t interrupt_mask() { return 0; }
 void raise_interrupt(uint32_t n) { raised.push_back(n); }
 bool call_interrupt_handler(rt::Cpu& c, uint32_t n) {

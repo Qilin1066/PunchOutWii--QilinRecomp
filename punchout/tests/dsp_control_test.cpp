@@ -53,6 +53,7 @@ void post_interrupt(std::function<void(rt::Cpu&)> work) { pending.push_back(std:
 void add_timer_source(std::function<void()>, std::function<uint64_t()>, bool) {}
 uint64_t time_base() { return now; }
 void note_register_change(uint64_t) {}
+void note_deadline(uint64_t) {}
 uint32_t interrupt_mask() { return 0; }
 void raise_interrupt(uint32_t) {}  // (the audio interface's: not under test)
 bool call_interrupt_handler(rt::Cpu& c, uint32_t n) {

@@ -90,7 +90,8 @@ void restart_program() {
     std::wstring self(32768, L'\0');
     const DWORD self_length = GetModuleFileNameW(nullptr, self.data(), DWORD(self.size()));
     self.resize(self_length > 0 && self_length < 32768 ? self_length : 0);
-    if (self.size() >= MAX_PATH && !self.starts_with(L"\\\\?\\")) self = L"\\\\?\\" + self;
+    if (self.size() >= MAX_PATH && !self.starts_with(L"\\\\?\\"))
+        self = self.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + self.substr(2) : L"\\\\?\\" + self;  // (a network folder's own form)
     // The same output as this process: the launcher sends the game's to run.log and run-errors.log,
     // and everything after a reset (its fatal message too) was lost. Only those handles are inherited.
     HANDLE std_handles[3] = {GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)};
@@ -130,10 +131,13 @@ void restart_program() {
     if (g_before_restart) g_before_restart();
     qilin::rt::flush_log();
     std::fflush(nullptr);
-    const bool started = with_handles
-        ? CreateProcessW(self.empty() ? nullptr : self.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                         &six.StartupInfo, &pi)
-        : CreateProcessW(self.empty() ? nullptr : self.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+    // (Without the output where it can't be passed on, an old Windows' console handles: a game that starts
+    // again and isn't logged is better than one that doesn't. CreateProcessW may write into its line.)
+    std::wstring again = line;
+    const bool started =
+        (with_handles && CreateProcessW(self.empty() ? nullptr : self.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                                        nullptr, &six.StartupInfo, &pi)) ||
+        CreateProcessW(self.empty() ? nullptr : self.c_str(), again.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
     if (six.lpAttributeList) DeleteProcThreadAttributeList(six.lpAttributeList);
     if (!started)
         qilin::rt::fatal(nullptr, "reset: cannot start the program again (error %lu)", GetLastError());

@@ -389,6 +389,11 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
             return answer(2, "This is main.dol on its own: choose the folder you extracted the whole disc into, the one holding sys and either files or root.");
         for (const std::string_view image : {".iso", ".wbfs", ".rvz", ".wia", ".gcz", ".ciso", ".gcm", ".nkit"})
             if (ext == image) return identify_image(input, wanted, builds, plans);
+        // The contents, whatever the name says (an .img, a renamed image, one with no extension).
+        {
+            std::string format;
+            if (image_disc_header(input, format)) return identify_image(input, wanted, builds, plans);
+        }
         return answer(2, "This is a file, not the folder of an extracted disc." + extract);
     }
 

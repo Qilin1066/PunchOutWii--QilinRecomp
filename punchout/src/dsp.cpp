@@ -524,6 +524,7 @@ void ai_write(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
             g_ai_control = (v & 0x57 & ~kAiInt) | flag;
             if (v & 0x20) ai_counter_restart(0);
             g_ai_seen = ai_counter();
+            note_deadline(ai_deadline());  // (a loop asleep until the next event wakes for it)
             // Enabled while raised: the line is up at once (a level, as the PI sees it).
             if (!was_enabled && (g_ai_control & kAiIntEnable) && (g_ai_control & kAiInt)) raise_interrupt(kAiInterrupt);
             const unsigned rate = (v & 0x40) ? 32000 : 48000;
@@ -534,8 +535,8 @@ void ai_write(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
             return;
         }
         case 0x04: g_ai_volume = v; return;
-        case 0x08: ai_poll(); ai_counter_restart(v); g_ai_seen = v; return;
-        case 0x0C: ai_poll(); g_ai_timing = v; return;
+        case 0x08: ai_poll(); ai_counter_restart(v); g_ai_seen = v; note_deadline(ai_deadline()); return;
+        case 0x0C: ai_poll(); g_ai_timing = v; note_deadline(ai_deadline()); return;
         default: rt::fatal(&c, "store of %08X to AI register %08X: not handled", v, a);
     }
 }
