@@ -469,7 +469,8 @@ if(QILIN_HOST)
     set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
     if(QILIN_GRAPHICS_TEST_ENV)
         set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
-                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy punchout_render_test_fsr3 APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
+                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy punchout_render_test_fsr3
+                     punchout_render_test_short_of_memory punchout_render_test_short_of_memory_copies APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
     endif()
 
     # The downloads' launcher, `Play Punch-Out` (Windows: .exe; macOS: the
