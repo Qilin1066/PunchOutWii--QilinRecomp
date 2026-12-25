@@ -111,7 +111,7 @@ for g in $apk_games; do
     # (As merged: a library's own manifest can bring permissions along.)
     asked=$("$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$out/$name" | tr -d '\r' | sed '/^package: /d')
     asked=$(printf '%s\n' "$asked" | sed "s/^uses-permission: name='android\.permission\.\(.*\)'\$/\1/" | LC_ALL=C sort | tr '\n' ' ')
-    [ "$asked" = "FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC POST_NOTIFICATIONS WAKE_LOCK " ] || { echo "the APK asks for other permissions than its manifest's: $asked" >&2; exit 1; }
+    [ "$asked" = "FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC POST_NOTIFICATIONS VIBRATE WAKE_LOCK " ] || { echo "the APK asks for other permissions than its manifest's: $asked" >&2; exit 1; }
     "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$out/$name"
     if [ -n "${QILIN_KEYSTORE:-}" ]; then
         "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$out/$name"
