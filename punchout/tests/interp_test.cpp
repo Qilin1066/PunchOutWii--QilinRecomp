@@ -591,8 +591,6 @@ void spinning_wheel() {
 }  // namespace
 
 namespace {
-// Nothing moved since the frame before (a paused scene): no pictures between, the frame is shown
-// again; one thing moving, or the camera, and they are drawn.
 // A cut the camera's place doesn't show: the field of view or the depth range jumping in a tick.
 void projection_cuts() {
     gx::Frame prev, cur;
@@ -617,6 +615,8 @@ void projection_cuts() {
     cur.views[0] = boost;
     check(b.pair(prev, cur) && b.counts().cuts == 0, "and across a boost's widening, it is");
 }
+// Nothing moved since the frame before (a paused scene): no pictures between, the frame is shown
+// again; one thing moving, or the camera, and they are drawn.
 void still_frames() {
     const auto pair_of = [](float x0, float x1, float eye0, float eye1) {
         gx::Frame prev, cur;
