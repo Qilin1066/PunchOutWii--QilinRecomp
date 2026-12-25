@@ -34,6 +34,7 @@ project_licenses() {
     [ -n "$imgui" ] || imgui="$build/_deps/imgui-src"
     cp "$imgui/LICENSE.txt" "$lic/Dear ImGui/"
     cp "$build/_deps/vulkanheaders-src/LICENSE.md" "$lic/Vulkan-Headers/" 2>/dev/null || cp "$build/_deps/vulkanheaders-src/LICENSE"* "$lic/Vulkan-Headers/"
+    cp -R "$build/_deps/vulkanheaders-src/LICENSES" "$lic/Vulkan-Headers/"  # (the texts: LICENSE.md only names them)
     cp "$build/_deps/volk-src/LICENSE.md" "$lic/volk/"
     cp "$build/_deps/qilin_post/smaa/LICENSE.txt" "$lic/SMAA/"
     cp "$build/_deps/qilin_post/fsr1/license.txt" "$lic/FidelityFX-FSR/"

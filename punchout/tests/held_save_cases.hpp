@@ -16,6 +16,7 @@
 #include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "qilin/host/held_save.hpp"
 
@@ -65,6 +66,28 @@ inline void run(const Game& game, const fs::path& nand, const std::function<void
         const bool read = game.open(1) == 0 && game.read(6) == "theirs" && game.close() == 0;
         release.join();
         check(read && saves.take_note().empty(), "held: for a moment, it is waited for and read");
+    }
+    {   // two held at once: both are named, each once; and one deeper in folders than Windows' usual limit is held too
+        saves.add(file);
+        saves.add(file.parent_path() / "other.bin");
+        saves.add(file);
+        const std::string said = saves.take_note();
+        const auto first = said.find("held.bin");
+        check(first != std::string::npos && said.find("other.bin") != std::string::npos && said.find("held.bin", first + 1) == std::string::npos,
+              "held: two saves held at once are both named, each once");
+        saves.read(file), saves.read(file.parent_path() / "other.bin");
+        const std::wstring top = L"\\\\?\\" + fs::absolute(nand).make_preferred().native() + L"\\deep";
+        std::wstring deep = top;
+        CreateDirectoryW(deep.c_str(), nullptr);
+        for (int i = 0; i < 3; ++i) CreateDirectoryW((deep += L"\\" + std::wstring(100, L'd')).c_str(), nullptr);
+        deep += L"\\save.bin";
+        const HANDLE h = CreateFileW(deep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        const fs::path plain(deep.substr(4));
+        const bool held = qilin::saves::held_by_another(plain);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        check(h != INVALID_HANDLE_VALUE && held && !qilin::saves::held_by_another(plain), "held: a save with a very long path is known as held, and let go");
+        DeleteFileW(deep.c_str());
+        for (; deep.size() >= top.size(); deep.resize(deep.rfind(L'\\'))) RemoveDirectoryW(deep.c_str());
     }
     const unsigned wait = std::exchange(qilin::saves::held_wait_ms, 300u);
     {
