@@ -81,6 +81,9 @@ public:
     // Nothing is presented meanwhile (the system allows no GPU work there);
     // the caller should stop its own drawing too. Always false elsewhere.
     bool in_background() const;
+    // Run as the app leaves the front, or the system ends it, before the system may stop it (which it does without another
+    // word): what is only in memory is written there. Inside poll().
+    void set_background_step(std::function<void()> step);
     void set_input_thresholds(unsigned stick, unsigned trigger, unsigned pointer);
     void set_rumble_strength(unsigned percent);
     // Whether the left stick presses the cross pad's directions (pad:Up ...) as well as the D-pad.

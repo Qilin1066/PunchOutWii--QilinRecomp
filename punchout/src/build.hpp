@@ -37,8 +37,8 @@ struct Running {
     unsigned revision = 0;
     const qilin::Region* region = nullptr;         // the disc's (qilin::region_of)
 
-    // "supported", "described" or "unchecked" (sdk_match.hpp)
-    const char* standing() const { return !build ? "unchecked" : build->checked() ? "supported" : "described"; }
+    // "supported", "described" or "experimental" (sdk_match.hpp)
+    const char* standing() const { return !build ? "experimental" : build->checked() ? "supported" : "described"; }
     // The languages the disc has: its description's, else its region's.
     uint16_t languages() const {
         if (build) return build->languages;

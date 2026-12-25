@@ -465,7 +465,7 @@ sdk::Result find_places(const Dol& dol, const std::string& sha1, const Disc& dis
     return r;
 }
 std::string build_name(const sdk::Result& r, const Disc& disc) {
-    std::string text = std::format("{} revision {} ({} {} build", disc.id, disc.revision, r.standing() == "unchecked" ? "an" : "a", r.standing());
+    std::string text = std::format("{} revision {} ({} {} build", disc.id, disc.revision, r.standing() == "experimental" ? "an" : "a", r.standing());
     if (r.build) text += std::format(": {}", r.build->source);
     return text + ")";
 }

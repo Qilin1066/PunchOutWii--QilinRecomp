@@ -39,6 +39,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "background.hpp"
 #include "boot.hpp"
 #include "disc_folder.hpp"
 #include "audio.hpp"
@@ -1240,8 +1241,27 @@ int main(int argc, char** argv) {
         });
     if (display) start_watchdog();
 #if defined(QILIN_IOS) || defined(QILIN_ANDROID)
-    bool parked_for_background = false;  // the app in the background: the game parked, its sound paused
+    punchout::Background background;  // the app in the background: its sound paused, and the game parked once its save is done
+    bool closing_away = false;    // closed there (Android: swiped away): it ends once that is so
+    bool end_now = false;         // (it is)
 #endif
+    std::deque<std::unique_ptr<punchout::gx::Frame>> away_frames;  // the frames of a save finished in the background, to be drawn first
+    const auto take_away = [&] {
+        auto f = std::move(away_frames.front());
+        away_frames.pop_front();
+        return f;
+    };
+    // Put away, the app may be ended without another word (iPadOS, Android): the menu's changes and the log's last lines
+    // are written before the system hears that it is ready for it, and iPadOS is asked for the time a save under way needs.
+    if (display)
+        display->set_background_step([&] {
+#if defined(QILIN_IOS)
+            qilin::host::ios::background_time(true);
+#endif
+            if (menu) menu->save_if_open();
+            (void)rt::wait_for_files(std::chrono::seconds(1));
+            rt::flush_log();
+        });
     // The player's input, from the display's last poll (or its resample just after a present) to the
     // guest's controls, pointers and rumble.
     const auto map_input = [&](unsigned player_mode) {
@@ -1430,7 +1450,14 @@ int main(int argc, char** argv) {
             }
         }
         main_doing("reading the window's events and the controllers");
-        if (const bool asked = g_host_quit.load() > 0; asked || (display && !display->poll())) {
+        bool closing = display && !display->poll();
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
+        // Swiped away while it is in the background (Android gives it some five seconds then): a save under way is let
+        // finish, and the program ends (end_now, below).
+        if (closing && display->in_background()) closing_away = true, closing = false;
+        if (end_now) closing = true;
+#endif
+        if (const bool asked = g_host_quit.load() > 0; asked || closing) {
             if (menu) menu->save_if_open();  // (the menu's changes were lost when the window closed over it)
             keep_window();
             rt::log(asked ? "asked to end (Ctrl+C, the console or the session closing)" : "window closed");
@@ -1444,30 +1471,44 @@ int main(int argc, char** argv) {
             std::_Exit(0);  // guest threads are parked on host threads: no static destructors
         }
 #if defined(QILIN_IOS) || defined(QILIN_ANDROID)
-        // The app in the background (the display saw it at its poll): the
-        // game parks at its next retrace with its time stopped (os.hpp), its
-        // sound pauses, the controls let go and nothing is drawn (the system
-        // allows no GPU work there); nothing extra is saved: the game's saves
-        // are written as it makes them. In front again, it goes on where it
-        // was (the display makes its images again at the next present). The
-        // settings menu, if open, keeps its own pause.
-        if (display && display->in_background()) {
-            if (!parked_for_background) {
-                parked_for_background = true;
-                punchout::request_background_pause(true);
+        // The app in the background (the display saw it at its poll): its sound pauses, the controls let go and
+        // nothing is drawn (the system allows no GPU work there). A save under way is let finish first, three
+        // seconds at the most (background.hpp); then the game parks at its next retrace with its time stopped
+        // (os.hpp). In front again, it goes on where it was (the display makes its images again at the next
+        // present). The settings menu, if open, keeps its own pause.
+        if (display) {
+            const punchout::Background::Act act = background.look(
+                {display->in_background(), punchout::save_under_way(std::chrono::milliseconds(500)), punchout::game_parked(), SDL_GetTicks()});
+            if (act.enter) {  // (the menu's changes are saved already: set_background_step)
                 punchout::g_controls.store(0, std::memory_order_relaxed);
                 punchout::g_controls2.store(0, std::memory_order_relaxed);
-                if (audio) audio->set_paused(true);
                 display->rumble(false);
-                if (menu) menu->save_if_open();  // (swiped away from here, the app is ended without a word)
+                if (audio) audio->set_paused(true);
             }
-            SDL_Delay(50);  // the system suspends the app meanwhile: this only runs on the way in and out
-            continue;
-        }
-        if (parked_for_background) {
-            parked_for_background = false;
-            punchout::request_background_pause(false);
-            if (audio) audio->set_paused(false);
+            if (act.go_on) rt::log("the app is in the background while the game is saving: it finishes first");
+            if (act.park) punchout::request_background_pause(true);
+            if (act.finish) {
+                if (!punchout::wait_for_saves(std::chrono::seconds(1))) rt::log("in the background: the game's save is still being written");
+                if (renderer) renderer->save_now();  // (the pipelines made since the cache was last written)
+                rt::flush_log();
+            }
+#if defined(QILIN_IOS)
+            // (Also with the app gone and back within one poll, which nothing here saw.)
+            if (act.over || !display->in_background()) qilin::host::ios::background_time(false);
+#endif
+            if (act.back) {
+                punchout::request_background_pause(false);
+                if (audio) audio->set_paused(false);
+            }
+            if (closing_away && !background.going_on()) end_now = true;  // (at the next pass, above)
+            if (display->in_background()) {
+                // The save's frames are taken, as the game waits once two are queued, and drawn on the
+                // way back: textures and copies later frames use come with them.
+                if (!away_frames.empty() || background.going_on())
+                    while (auto f = punchout::gx::next_frame(0)) away_frames.push_back(std::move(f));
+                SDL_Delay(background.going_on() ? 5 : 50);  // the system suspends the app meanwhile: this only runs on the way in and out
+                continue;
+            }
         }
 #endif
         // A wireless controller's battery running low: said once (in the hint's place), a minute or so
@@ -1682,7 +1723,7 @@ int main(int argc, char** argv) {
         main_doing("waiting for the game's frame, or drawing it");
         // Draw what the guest recorded, then show what VI shows.
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
-            if (auto f = waiting_frame ? std::move(waiting_frame) : punchout::gx::next_frame(between ? 0 : i == 0 ? 4 : 0, vi_ahead)) {
+            if (auto f = waiting_frame ? std::move(waiting_frame) : !away_frames.empty() ? take_away() : punchout::gx::next_frame(between ? 0 : i == 0 ? 4 : 0, vi_ahead)) {
                 for (const auto& c : f->copies)
                     if (c.to_xfb) xfb_widening[c.dest & 0x1FFFFFFFu] = f->widening, xfb_serial[c.dest & 0x1FFFFFFFu] = f->serial;
                 const uint64_t drawn_serial = f->serial;

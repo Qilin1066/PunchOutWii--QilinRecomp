@@ -415,8 +415,13 @@ public:
 // The disk, once the closes asked before have finished (the guest's operations).
 Disk take_disk() { return Disk(true); }
 
+// When the game last changed one of its files (steady_clock's ticks; 0: never), for save_under_way.
+std::atomic<std::chrono::steady_clock::rep> g_changed_at{0};
+void note_change() { g_changed_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed); }
+
 // ---- the operations, each giving a NAND result
 int32_t do_create(const std::string& path) {
+    note_change();
     const auto disk = take_disk();
     if (odd_path(path) || last_name(path).size() > kNameMax) return kInvalid;
     const fs::path p = host_path(path);
@@ -452,6 +457,7 @@ int32_t remove_kept(const fs::path& p) {
     return ec ? kAccess : kOk;
 }
 int32_t do_delete(const std::string& path) {
+    note_change();
     if (odd_path(path) || absolute(path) == "/") return kInvalid;
     const fs::path p = host_path(path);
     std::error_code ec;
@@ -490,6 +496,7 @@ void leak_descriptor(size_t fd, uint32_t info) {
 }
 // mode: 1 read, 2 write, 3 both. `safe` (and writing): through a copy, swapped in on close.
 int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe = false) {
+    if (mode > 1) note_change();
     const auto disk = take_disk();  // (a safe open copies the save)
     if (!info || mode < 1 || mode > 3 || odd_path(path)) return kInvalid;
     const fs::path p = host_path(path);
@@ -813,6 +820,7 @@ int32_t write_bytes(size_t fd, FILE* f, const uint8_t* from, uint32_t len) {
 // handed back to be the save thread's (Kind::write), its bytes copied now, and the call answered
 // when it is done; the writes after it on the same descriptor (no copy) stay the guest's.
 int32_t do_write(uint32_t info, uint32_t buf, uint32_t len, std::shared_ptr<Commit>* later = nullptr) {
+    note_change();
     const auto disk = take_disk();
     FILE* f = file_of(info);
     if (!f) return kInvalid;
@@ -875,6 +883,7 @@ int32_t do_length(uint32_t info, uint32_t out) {
     return kOk;
 }
 int32_t do_move(const std::string& path, const std::string& dir) {
+    note_change();
     const auto disk = take_disk();
     if (odd_path(path) || odd_path(dir)) return kInvalid;
     // Where it goes must fit the console's path limit too (the folder, a slash and its name).
@@ -1103,6 +1112,19 @@ void prepare_saves() {
         g_prepare_cv.notify_all();
     };
     if (!rt::start_helper(prepare)) prepare();
+}
+
+bool save_under_way(std::chrono::milliseconds quiet) {
+    {
+        const std::lock_guard l(g_save_lock);
+        if (!g_save_queue.empty()) return true;
+    }
+    const auto at = g_changed_at.load(std::memory_order_relaxed);
+    return at && std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(at) < quiet;
+}
+bool wait_for_saves(std::chrono::milliseconds limit) {
+    std::unique_lock l(g_save_lock);
+    return g_save_cv.wait_for(l, limit, [] { return g_save_queue.empty(); });
 }
 
 std::string take_save_warning() {

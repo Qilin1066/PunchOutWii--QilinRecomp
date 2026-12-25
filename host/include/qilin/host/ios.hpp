@@ -49,6 +49,12 @@ void show_fatal(const char* message);
 // returns. body must not throw.
 int run_on_big_stack(int (*body)(void*), void* arg, size_t bytes);
 
+// Asks the system for time to finish something as the app leaves the front (UIKit's background task;
+// without it the app is suspended shortly after), and gives it back (`on` false), as soon as it can: UIKit
+// ends an app that keeps it past the time it has. Asked for as the app stops being the active one, which
+// is before it is in the background: UIKit grants it a little later. Main thread.
+void background_time(bool on);
+
 // The self test's second half: the window, MoltenVK's device and a few
 // frames presented. Ends the program (exit 0), or through die().
 [[noreturn]] void self_test_display();

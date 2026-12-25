@@ -664,6 +664,12 @@ target_include_directories(punchout_settings_test PRIVATE punchout/src host/incl
 target_link_libraries(punchout_settings_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_settings_test)
 add_test(NAME punchout_settings_test COMMAND punchout_settings_test)
+# The app sent to the background: a save under way let finish, then the game parked.
+add_executable(punchout_background_test punchout/tests/background_test.cpp)
+target_include_directories(punchout_background_test PRIVATE punchout/src)
+target_link_libraries(punchout_background_test PRIVATE qilin_warnings)
+qilin_tool(punchout_background_test)
+add_test(NAME punchout_background_test COMMAND punchout_background_test)
 
 # The wider picture without the game (hud.cpp, enhance.cpp): frames recorded through the real
 # recorder from GX register writes, unwidened and widened, their cameras and flat parts compared.

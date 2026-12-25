@@ -278,7 +278,7 @@ Identity identify_image(const fs::path& input, const KnownBuild* wanted, std::sp
     if (const KnownBuild* game = same_game(h->id, wanted, builds)) {
         i.title = h->id == game->disc_id ? std::string(game->title) : region_title(*game, h->id);
         i.plan = plan_name(h->id, h->revision);
-        const std::string what = std::format("This is {}, disc {} revision {}, {}: a build this project has never checked (this project "
+        const std::string what = std::format("This is {}, disc {} revision {}, {}: a build that isn't officially supported (this project "
                                              "supports {}).",
                                              i.title, h->id, h->revision, kind, describe(*game));
         if (h->id == game->disc_id && !has_plan(plans, i.plan)) {
@@ -457,8 +457,8 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
             const std::string text =
                 std::format("This is {}, disc {} revision {}, main.dol SHA-256 {} (SHA-1 {}): {} (this project supports {}).", i.title, id,
                             rev, dol->sha256, sha1,
-                            described ? std::format("described ({}), never played here", described->source)
-                                      : std::string("unchecked, a build this project has never checked"),
+                            described ? std::format("described ({}), not officially supported", described->source)
+                                      : std::string("a build that isn't officially supported"),
                             describe(*game)) +
                 shape_sentence(r);
             const std::string plan = plan_name(id, rev);
@@ -482,7 +482,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
             i.code = 0;
             i.ok = true;
             i.plan = plan;
-            i.message = text + std::format(" It has a library plan of its own (data/{}/plan.tsv): it is recompiled unchecked, with {}'s "
+            i.message = text + std::format(" It has a library plan of its own (data/{}/plan.tsv): it is recompiled as an experimental build, with {}'s "
                                            "description at its own addresses.",
                                            plan, describe(*game));
             return i;
@@ -555,8 +555,8 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     if (revision && *revision != build->revision) {
         i.version = std::to_string(*revision);
         i.checked = false;
-        i.message = std::format("This is {}, disc {} revision {}. Its main.dol matches revision {} exactly. The port can build it; "
-                                "the rest of this revision's disc data is untested.", build->title, build->disc_id, *revision, build->revision);
+        i.message = std::format("This is {}, disc {} revision {}. Its main.dol matches revision {} exactly. The port can build it, "
+                                "but this revision isn't officially supported.", build->title, build->disc_id, *revision, build->revision);
         return i;
     }
     i.message = "This is " + describe(*build) + ": the right disc.";

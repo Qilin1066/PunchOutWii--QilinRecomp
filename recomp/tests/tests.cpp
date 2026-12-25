@@ -630,7 +630,7 @@ void test_identify() {
         const Identity i = identify(d.dir, "", none);
         CHECK(!i.ok && i.code == 3 && !i.checked && i.title == "Fixture!! (Europe, Australia)" && i.id == "R7PP01" && i.version == "0");
         CHECK(i.message.starts_with("This is Fixture!! (Europe, Australia), disc R7PP01 revision 0, main.dol SHA-256 " + sha + " (SHA-1 " + sha1 +
-                                    "): unchecked, a build this project has never checked (this project supports Fixture!! (Europe, "
+                                    "): a build that isn't officially supported (this project supports Fixture!! (Europe, "
                                     "Australia), disc R7PP01 revision 1)."));
         CHECK(i.message.ends_with("It can't be built. Please report it with its SHA-256."));
         std::filesystem::remove(d.dir / "disc" / "header.bin");  // no revision known
@@ -649,7 +649,7 @@ void test_identify() {
         const Identity i = identify(d.dir, "", none);
         CHECK(i.code == 3 && i.id == "R7PE01" && i.version == "0" && i.title == "Fixture!! (North America)" && i.plan.empty());
         CHECK(i.message.starts_with("This is Fixture!! (North America), disc R7PE01 revision 0, main.dol SHA-256 " + sha + " (SHA-1 " + sha1 +
-                                    "): unchecked"));
+                                    "): a build that isn't officially supported"));
         // Its revision is the one qilin lift takes: the disc header's, else sys/boot.bin's.
         std::filesystem::remove(d.dir / "disc" / "header.bin");
         d.header("sys/boot.bin", "R7PZ01", 2, "Fixture");
@@ -752,7 +752,7 @@ void test_identify() {
         }
         disc.write("game.wbfs", image("wbfs", "R7PP01", 0));
         const Identity revision = identify(disc.dir / "game.wbfs", "", ours);
-        const std::string never = ": a build this project has never checked (this project supports Fixture!! (Europe, Australia), disc R7PP01 revision 1).";
+        const std::string never = ": a build that isn't officially supported (this project supports Fixture!! (Europe, Australia), disc R7PP01 revision 1).";
         CHECK(revision.ok && revision.version == "0" && revision.plan.empty() &&
               revision.message == "This is Fixture!! (Europe, Australia), disc R7PP01 revision 0, a WBFS image" + never +
                                       " After extraction, this revision can build if its main.dol exactly matches the supported revision.");
@@ -920,7 +920,7 @@ void test_command_line(const std::filesystem::path& qilin_exe) {
     CHECK(!fs::exists(disc.dir / "gen2" / "build_record.cpp"));  // (it stops before writing anything)
     // qilin sdk names the game's places it can't find, and exits 1.
     CHECK(run_program(qilin_exe, {"sdk", disc.dir / "sys" / "main.dol", "-o", disc.dir / "sdk.txt"}, disc.dir / "sdk-out.txt") == 1);
-    CHECK(file_text(disc.dir / "sdk.txt").find("R7PP01 revision 1 (an unchecked build)") != std::string::npos);
+    CHECK(file_text(disc.dir / "sdk.txt").find("R7PP01 revision 1 (an experimental build)") != std::string::npos);
 }
 
 // ---------------------------------------------------------------- decoder
@@ -2996,7 +2996,7 @@ void test_sdk_match() {
     CHECK(p["FuncA"] == a && p["StubB"] == a + 0x18 && p["Gone"] == a + 0x20 && p["VarA"] == 0x80005000u && p["FuncA+call"] == a + 0x14);
     // Another region's build: moved, its datum elsewhere; Gone named as missing, Optional only as absent.
     const sdk::Result e = sdk::match(*e_dol, "", "TSTE01", data);
-    CHECK(e.problem.empty() && e.standing() == "unchecked" && !e.build && e.game == &game[0]);
+    CHECK(e.problem.empty() && e.standing() == "experimental" && !e.build && e.game == &game[0]);
     CHECK(e["FuncA"] == a + 16 && e["StubB"] == a + 16 + 0x18 && e["VarA"] == 0x80005040u && e["FuncA+call"] == a + 16 + 0x14);
     CHECK(e.missing.size() == 1 && e.missing[0] == "Gone" && e.absent.size() == 1 && e.absent[0] == "Optional" && !e.ok());
     // A description that says otherwise than the code is told; another game isn't matched at all.
@@ -3008,7 +3008,7 @@ void test_sdk_match() {
     CHECK(!sdk::match(*p_dol, "", "RSPE01", data).problem.empty());
     // The real fingerprints recognise nothing of a made-up program: every place of R7PP01's is missing.
     const sdk::Result none = sdk::match(*p_dol, "", "R7PE01");
-    CHECK(none.problem.empty() && none.standing() == "unchecked" && !none.missing.empty());
+    CHECK(none.problem.empty() && none.standing() == "experimental" && !none.missing.empty());
 }
 
 int main(int argc, char** argv) {

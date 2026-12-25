@@ -79,8 +79,8 @@ struct Result {
     std::vector<std::string> disagree;                         // where a known build's description says otherwise
     bool ok() const { return problem.empty() && missing.empty() && disagree.empty(); }
     uint32_t operator[](std::string_view name) const;
-    // "supported", "described" or "unchecked"
-    std::string_view standing() const { return !build ? "unchecked" : build->checked() ? "supported" : "described"; }
+    // "supported", "described" or "experimental"
+    std::string_view standing() const { return !build ? "experimental" : build->checked() ? "supported" : "described"; }
 };
 // Match `dol` (with that SHA-1 of its file) for the game whose disc ID is `game_id`.
 Result match(const Dol& dol, std::string_view sha1, std::string_view game_id, const Fingerprints& data = fingerprints());

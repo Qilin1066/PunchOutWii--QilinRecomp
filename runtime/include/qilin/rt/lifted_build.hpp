@@ -33,7 +33,7 @@ struct Build {
     const char* dol_sha1;
     const char* disc_id;     // "RSPE01"; "" when the lift had no disc header (nothing else is recorded then)
     unsigned disc_revision;
-    const char* standing;    // "supported", "described" or "unchecked" (sdk_match.hpp)
+    const char* standing;    // "supported", "described" or "experimental" (sdk_match.hpp)
     Boot boot;               // 0 where __start's shape wasn't found
     const Symbol* symbols;
     unsigned symbol_count;
