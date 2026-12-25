@@ -48,6 +48,8 @@ inline constexpr uint32_t kHiddenAt = 0x1D00, kHiddenEntries = 10000;
 inline constexpr uint32_t kSlots = 100, kMiiSize = 0x4A, kNameLength = 10;
 inline constexpr const char* kDatabasePath = "shared2/menu/FaceLib/RFL_DB.dat";  // under the flash's root
 inline constexpr const char* kDropName = "RFL_DB.dat";                            // in a data folder
+// The database in a flash's folder. (With Windows' own separators: a \\?\C:\... folder takes no '/'.)
+inline std::filesystem::path database_file(const std::filesystem::path& nand) { return (nand / kDatabasePath).make_preferred(); }
 
 using Raw = std::array<uint8_t, kMiiSize>;  // one RFLiCharData, big-endian, as in the file
 using CreateId = std::array<uint8_t, 8>;

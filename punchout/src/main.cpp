@@ -855,7 +855,7 @@ int main(int argc, char** argv) {
     // mii::prepare), not put back under the shared ones.
     for (const auto& restored : restored_files) {
         std::error_code same_error;
-        if (std::filesystem::equivalent(restored, qilin::host::user_folder() / "nand" / punchout::mii::kDatabasePath, same_error)) {
+        if (std::filesystem::equivalent(restored, punchout::mii::database_file(qilin::host::user_folder() / "nand"), same_error)) {
             punchout::mii::restored_from_history();
             break;
         }

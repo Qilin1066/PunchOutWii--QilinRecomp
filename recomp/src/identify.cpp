@@ -45,6 +45,14 @@ std::optional<std::vector<uint8_t>> read_bytes(const fs::path& file, size_t limi
     return bytes;
 }
 
+// Whether a file that is there opens for reading. (Not one that another program holds alone, or another account's. What
+// isn't a plain file isn't opened: a pipe would wait for its writer.)
+bool opens(const fs::path& file) {
+    std::error_code ec;
+    return !fs::is_regular_file(file, ec) || std::ifstream(file, std::ios::binary).is_open();
+}
+constexpr const char* kHeld = "another program may have it open, or it isn't yours to read.";
+
 std::string shown(const fs::path& p) {
     const std::u8string text = p.u8string();
     return {text.begin(), text.end()};
@@ -241,6 +249,12 @@ Identity identify_image(const fs::path& input, const KnownBuild* wanted, std::sp
     }
     const std::string for_text = supported.empty() ? std::string() : " This download is for " + supported + ".";
     if (!h) {
+        // (An empty file, or one that couldn't be opened, was called no disc image, which sent the player looking for another copy.)
+        std::error_code ec;
+        const uintmax_t size = fs::file_size(input, ec);
+        if (!ec && size == 0)
+            return answer(2, "This file is empty (0 bytes): the download or copy didn't finish. Copy the disc image again." + for_text);
+        if (!opens(input)) return answer(2, "Can't read " + shown(input.filename()) + ": " + kHeld + for_text);
         if (format == "GCZ")
             return answer(2, "This is a GCZ image whose disc header can't be read: it may be cut short or damaged." + for_text);
         return answer(2, "This file isn't a Wii or GameCube disc image: no disc header in it (as an ISO, WBFS, CISO, WIA or RVZ image)." +
@@ -394,6 +408,7 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
             std::string format;
             if (image_disc_header(input, format)) return identify_image(input, wanted, builds, plans);
         }
+        if (!opens(input)) return answer(2, "Can't read " + shown(input.filename()) + ": " + kHeld + for_text);
         return answer(2, "This is a file, not the folder of an extracted disc." + extract);
     }
 
@@ -418,7 +433,9 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
         return answer(2, "There's no sys/main.dol in this folder: choose the folder you extracted the whole disc into." + extract);
     }
     const auto dol_bytes = read_bytes(dol_path, size_t(kMem1Size) + 0x101);
-    if (!dol_bytes) return answer(2, "Can't read sys/main.dol in this folder.");
+    if (!dol_bytes)
+        return answer(2, std::string("Can't read sys/main.dol in this folder: ") +
+                             (opens(dol_path) ? "the drive stopped in the middle of it. Try again, or extract the disc again." : kHeld));
     const auto dol = Dol::parse(*dol_bytes);
     if (!dol) return answer(2, "Can't read sys/main.dol in this folder: " + dol.error() + ". Extract the disc again.");
 

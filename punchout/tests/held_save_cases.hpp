@@ -76,14 +76,16 @@ inline void run(const Game& game, const fs::path& nand, const std::function<void
         check(first != std::string::npos && said.find("other.bin") != std::string::npos && said.find("held.bin", first + 1) == std::string::npos,
               "held: two saves held at once are both named, each once");
         saves.read(file), saves.read(file.parent_path() / "other.bin");
-        const std::wstring top = L"\\\\?\\" + fs::absolute(nand).make_preferred().native() + L"\\deep";
+        const std::wstring whole = fs::absolute(nand).make_preferred().native();
+        const std::wstring top = (whole.starts_with(L"\\\\?\\") ? L"" : L"\\\\?\\") + whole + L"\\deep";
         std::wstring deep = top;
         CreateDirectoryW(deep.c_str(), nullptr);
         for (int i = 0; i < 3; ++i) CreateDirectoryW((deep += L"\\" + std::wstring(100, L'd')).c_str(), nullptr);
         deep += L"\\save.bin";
         const HANDLE h = CreateFileW(deep.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
         const fs::path plain(deep.substr(4));
-        const bool held = qilin::saves::held_by_another(plain);
+        const bool held = qilin::saves::held_by_another(plain) && qilin::saves::held_by_another(fs::path(deep)) &&
+                          qilin::saves::held_by_another(fs::path(top + L"\\..\\deep" + deep.substr(top.size())));  // (in either form, and with "..")
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
         check(h != INVALID_HANDLE_VALUE && held && !qilin::saves::held_by_another(plain), "held: a save with a very long path is known as held, and let go");
         DeleteFileW(deep.c_str());

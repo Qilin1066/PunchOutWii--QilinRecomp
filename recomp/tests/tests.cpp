@@ -32,6 +32,7 @@
 #include "qilin/rt/cpu.hpp"
 #include "qilin/rt/memory.hpp"
 #include "qilin/rt/native_memory.hpp"
+#include "deep_folder.hpp"
 #include "sha256.hpp"
 
 #if defined(_WIN32)
@@ -545,11 +546,15 @@ void test_dol() {
 
 // ---------------------------------------------------------------- identify
 
+// Where the tests of files put theirs: the system's temporary folder, or one very deep in others (main).
+std::filesystem::path test_root;
+std::filesystem::path temp_root() { return test_root.empty() ? std::filesystem::temp_directory_path() : test_root; }
+
 // An extracted disc in a folder of its own, as Dolphin lays one out.
 struct FakeDisc {
     std::filesystem::path dir;
     explicit FakeDisc(std::string_view name, std::u8string_view unicode = {}) {
-        dir = std::filesystem::temp_directory_path() / std::format("qilin-identify-{}-{}", name, std::random_device{}());
+        dir = temp_root() / std::format("qilin-identify-{}-{}", name, std::random_device{}());
         dir += std::filesystem::path(unicode);  // (a folder name no ANSI code page holds, for the command-line test)
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir / "sys");
@@ -567,7 +572,7 @@ struct FakeDisc {
     FakeDisc(const FakeDisc&) = delete;
     FakeDisc& operator=(const FakeDisc&) = delete;
     void write(const std::string& name, const std::vector<uint8_t>& bytes) const {
-        std::ofstream(dir / name, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        std::ofstream(dir / native_path(name), std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     }
     void header(const std::string& name, std::string_view id, uint8_t revision, std::string_view title) const {
         std::vector<uint8_t> h(0x440, 0);
@@ -670,6 +675,37 @@ void test_identify() {
               j.message == "This folder's main.dol isn't a version this download knows (SHA-256 " + sha + ", SHA-1 " + sha1 + ")." + for_text);
     }
 
+#if defined(_WIN32)
+    // "." and ".." taken out of a path in the form without the length limit: what it begins with stays.
+    CHECK(normal_path(native_path(R"(\\?\C:\a\b\../c/.\d)")).native() == LR"(\\?\C:\a\c\d)");
+    CHECK(normal_path(native_path(R"(\\?\UNC\pc\share\a\..\b)")).native() == LR"(\\?\UNC\pc\share\b)");
+    CHECK(normal_path(native_path("C:/a/../b")).native() == LR"(C:\b)");
+#endif
+    // Its main.dol as the build steps name it (games.sh: {input}/sys/main.dol), whatever separates the folders in {input}.
+    {
+        const auto dol = Dol::load(native_path(utf8_path(disc.dir) + "/sys/main.dol"));
+        CHECK(dol.has_value());
+        if (!dol) std::println(stderr, "{}", dol.error());
+    }
+    // An image that is empty is named as that, and one another program holds alone (a virus scanner, a download still
+    // running) is not called no disc image; nor is a held main.dol left without a reason.
+    {
+        const FakeDisc d("held");
+        d.write("empty.iso", {});
+        CHECK(identify(d.dir / "empty.iso", "", ours).message.starts_with("This file is empty"));
+#if defined(_WIN32)
+        d.header("held.iso", "R7PP01", 1, "Fixture");
+        d.header("held.img", "R7PP01", 1, "Fixture");
+        for (const char* name : {"held.iso", "held.img", "sys/main.dol"}) {
+            const std::filesystem::path file = d.dir / native_path(name);
+            const HANDLE held = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            CHECK(held != INVALID_HANDLE_VALUE);
+            const Identity i = identify(std::string_view(name) == "sys/main.dol" ? d.dir : file, "", ours);
+            CHECK(i.code == 2 && i.message.starts_with("Can't read ") && i.message.contains("another program may have it open"));
+            if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+        }
+#endif
+    }
     // Unreadable, or not the folder: exit 2, saying what to choose.
     CHECK(identify(disc.dir / "missing", "", ours).code == 2);
     disc.write("two.bin", {9, 0});
@@ -2788,7 +2824,7 @@ void test_extract() {
     namespace fs = std::filesystem;
     namespace t = compressed::testing;
     failures += t::run_compressed_disc_tests();
-    const fs::path root = fs::temp_directory_path() / std::format("qilin-extract-{}", std::random_device{}());
+    const fs::path root = temp_root() / std::format("qilin-extract-{}", std::random_device{}());
     fs::create_directories(root);
     const auto write = [&](const std::string& name, const std::vector<uint8_t>& bytes) {
         std::ofstream(root / name, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
@@ -2815,16 +2851,16 @@ void test_extract() {
         }
         CHECK(e.message.starts_with(std::format("Extracted {} ({}, disc RQLE01 revision 1): 4 files", filename,
                                                 spec.rvz ? "RVZ" : "WIA")));
-        CHECK(slurp(out / "sys/boot.bin") == part(0, 0x440));
-        CHECK(slurp(out / "sys/bi2.bin") == part(0x440, 0x2000));
-        CHECK(slurp(out / "sys/apploader.img") == part(0x2440, 0x230));
-        CHECK(slurp(out / "sys/main.dol") == part(0x4000, 0x500));
+        CHECK(slurp(out / "sys" / "boot.bin") == part(0, 0x440));
+        CHECK(slurp(out / "sys" / "bi2.bin") == part(0x440, 0x2000));
+        CHECK(slurp(out / "sys" / "apploader.img") == part(0x2440, 0x230));
+        CHECK(slurp(out / "sys" / "main.dol") == part(0x4000, 0x500));
         const uint32_t fst_size = uint32_t{wii.data[0x428]} << 24 | uint32_t{wii.data[0x429]} << 16 | uint32_t{wii.data[0x42A]} << 8 | wii.data[0x42B];
-        CHECK(slurp(out / "sys/fst.bin") == part(0x6000, uint64_t{fst_size} << 2));
-        for (const t::WiiFile& f : files) CHECK(slurp(out / "files" / f.path) == part(f.offset, f.size));
+        CHECK(slurp(out / "sys" / "fst.bin") == part(0x6000, uint64_t{fst_size} << 2));
+        for (const t::WiiFile& f : files) CHECK(slurp(out / "files" / native_path(f.path)) == part(f.offset, f.size));
         CHECK(fs::is_directory(out / "files" / "data"));
-        CHECK(slurp(out / "disc/header.bin") == disc(0, 0x100));
-        CHECK(slurp(out / "disc/region.bin") == disc(0x4E000, 0x20));
+        CHECK(slurp(out / "disc" / "header.bin") == disc(0, 0x100));
+        CHECK(slurp(out / "disc" / "region.bin") == disc(0x4E000, 0x20));
         CHECK(slurp(out / "ticket.bin") == disc(p, 0x2A4));
         CHECK(slurp(out / "tmd.bin") == disc(p + 0x2C0, 0x208));
         CHECK(slurp(out / "cert.bin") == disc(p + 0x500, 0x400));
@@ -3033,6 +3069,14 @@ int main(int argc, char** argv) {
     test_sdk_match();
     test_identify();
     test_extract();
+    {
+        // The same in a folder very deep in others, as the launcher names one on Windows (\\?\C:\...).
+        const deep::Folder far_down("qilin-tests");
+        test_root = far_down.path;
+        test_identify();
+        test_extract();
+        test_root.clear();
+    }
     test_decoder();
     test_cfg();
     test_cfg_ori_table_address();

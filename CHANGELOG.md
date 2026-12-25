@@ -14,6 +14,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - When another program (a virus scanner, a cloud folder, a backup) holds two of your saves at once, the message names both, where it named only the last. A held save very deep in folders is recognised as well, and not taken for one that isn't there.
 - Sound: on a device of a low rate (a Bluetooth headset while its microphone is in use, some old or simple devices), music and voices no longer have a harsh ringing over them. Tones such a device can't play came back as false ones; they are now taken out first. Every other device gets exactly the sound it did.
 - The download has the full licence texts of the Vulkan headers beside the page that names them.
+- Windows: a disc in a folder very deep in others (a company's or a school's cloud folder, a download unpacked several folders down) works now: an .rvz or .wia image is unpacked, your own extracted folder is built, and the game finds its files. It stopped with "Invalid argument" or "not a regular DOL file", and a sound image was called damaged.
+- A disc image that another program has open (a virus scanner, a download still running), or that is empty, is named as that; it was said not to be a Wii disc image. A main.dol that can't be read has its reason beside it too.
 - Android: when the phone runs short of memory and ends the recompiler or the linker, the build starts that step again, up to twice, instead of stopping.
 - Android: a new copy of the game is on the storage before the old one is removed, so a phone that goes off right after copying keeps a whole game.
 - Android: when the app was ended in the middle of a copy or a build, it says so the next time it opens.

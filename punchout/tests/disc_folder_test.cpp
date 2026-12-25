@@ -3,6 +3,7 @@
 // a missing folder or one without the disc's files is refused with what to do, naming what lacks.
 // Then its header: the PAL disc passes; another region's Punch-Out!! is named as such.
 #include "disc_folder.hpp"
+#include "../../recomp/tests/deep_folder.hpp"
 
 #include <array>
 #include <chrono>
@@ -28,7 +29,7 @@ void touch(const fs::path& p) {
 }
 // An extracted disc's layout at `root`.
 void make_disc(const fs::path& root) {
-    for (const char* f : {"sys/main.dol", "sys/boot.bin", "sys/fst.bin", "files/a.arc"}) touch(root / f);
+    for (const char* f : {"sys/main.dol", "sys/boot.bin", "sys/fst.bin", "files/a.arc"}) touch(root / qilin::native_path(f));
 }
 bool says(const punchout::DiscFolder& d, const char* text) { return d.folder.empty() && d.problem.find(text) != std::string::npos; }
 
@@ -67,6 +68,15 @@ int main() {
         check(slash.folder == top / "plain", "its sys folder with a separator after it too");
         const punchout::DiscFolder dol = punchout::find_disc_folder(top / "plain" / "sys" / "main.dol");
         check(dol.folder == top / "plain" && dol.problem.empty(), "its main.dol: the disc two folders up");
+    }
+    {
+        // Very deep in folders, as the launcher names such a folder on Windows (\\?\C:\...).
+        const deep::Folder far_down("punchout-disc-folder");
+        const fs::path disc = far_down.path / "disc";
+        make_disc(disc);
+        const punchout::DiscFolder d = punchout::find_disc_folder(disc);
+        check(d.folder == disc && d.problem.empty() && d.note.empty(), "an extracted disc very deep in folders is taken as given");
+        check(punchout::find_disc_folder(disc / "sys" / "main.dol").folder == disc, "and from its main.dol");
     }
     make_disc(top / "whole" / "DATA");
     fs::create_directories(top / "whole" / "UPDATE" / "sys");

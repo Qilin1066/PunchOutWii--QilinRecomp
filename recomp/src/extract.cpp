@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "compressed_disc.hpp"
+#include "qilin/path.hpp"
 
 namespace qilin {
 
@@ -256,7 +257,7 @@ Extracted extract_image(const fs::path& image, const fs::path& given_out) {
     // "out/" (a trailing separator, as tab completion or a folder picker gives it) names the
     // folder itself: without this its working copy went inside it, and the finished extraction
     // couldn't be moved into place.
-    fs::path out = given_out.lexically_normal();
+    fs::path out = normal_path(given_out);
     while (!out.has_filename() && out.has_relative_path()) out = out.parent_path();
     const std::string name = shown(image.filename());
     std::error_code ec;
@@ -412,7 +413,7 @@ Extracted extract_image(const fs::path& image, const fs::path& given_out) {
     for (const auto& [leaf, bytes] : system)
         if (auto r = write_file(scratch.path / "sys" / leaf, *bytes); !r) return write_failed(r.error());
     for (const auto& [e, bytes] : extra_bytes) {
-        const fs::path path = scratch.path / fs::path(e->path);
+        const fs::path path = scratch.path / fs::path(e->path).make_preferred();  // (a \\?\ path takes no '/')
         if (!made(path.parent_path())) return done(2, "Can't create a folder in " + shown(scratch.path) + ": " + ec.message() + ".");
         if (auto r = write_file(path, bytes); !r) return write_failed(r.error());
     }

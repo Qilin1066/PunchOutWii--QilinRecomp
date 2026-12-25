@@ -736,9 +736,9 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
         std::vector<uint8_t> own;
         std::error_code e;
         g_given_hidden.clear();
-        if (!fs::is_regular_file(nand / kDatabasePath, e)) return;
+        if (!fs::is_regular_file(database_file(nand), e)) return;
         // (Its copy can't be read: not known, which no hidden part equals, so that the shared ones are kept.)
-        g_given_hidden = read_all(nand / kDatabasePath, own) ? hidden_part(own) : std::vector<uint8_t>{0};
+        g_given_hidden = read_all(database_file(nand), own) ? hidden_part(own) : std::vector<uint8_t>{0};
     };
     const SharedWriteLock lock(shared_dir);
     if (!lock) {
@@ -747,7 +747,7 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
         return;  // (a restore asked for stays asked for, for the next start: taken here, it was lost)
     }
     const bool restored = std::exchange(g_restored, false);
-    const fs::path file = shared_file(shared_dir), target = nand / kDatabasePath;
+    const fs::path file = shared_file(shared_dir), target = database_file(nand);
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     fs::create_directories(target.parent_path(), ec);
@@ -863,7 +863,7 @@ void game_wrote(const Log& log) {
     }
     std::vector<uint8_t> game, shared;
     std::string why;
-    if (!read_all(g_nand / kDatabasePath, game) || !valid_database(game, why)) {
+    if (!read_all(database_file(g_nand), game) || !valid_database(game, why)) {
         log("Miis: the game's database isn't whole after its write (" + why + "): the shared one is kept");
         return;
     }
@@ -906,7 +906,7 @@ std::vector<uint8_t> load_shared(const fs::path& shared_dir) {
     if (read_valid(shared_file(shared_dir), d, &unread, kMenuWait)) return whole(d);
     // (Held by another program: the game's own copy shows the same Miis; what is changed is put into the
     // shared one once that can be read, save_shared_edits.)
-    if (unread && !g_nand.empty() && read_valid(g_nand / kDatabasePath, d, nullptr, kMenuWait)) return whole(d);
+    if (unread && !g_nand.empty() && read_valid(database_file(g_nand), d, nullptr, kMenuWait)) return whole(d);
     return starter_database();
 }
 

@@ -6,8 +6,21 @@
 #include <string_view>
 
 namespace qilin {
+// On Windows with '\' between the folders: in a \\?\C:\... path, as the launcher names a folder very deep in others,
+// '/' separates nothing and the file isn't found. (Text joined to a path with a '/' in it goes through here too.)
 inline std::filesystem::path native_path(std::string_view text) {
-    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+    return std::filesystem::path(std::u8string(text.begin(), text.end())).make_preferred();
+}
+// The path without "." and "..", also in Windows' form without the length limit (\\?\C:\...), as the launcher names a
+// folder very deep in others. (libc++, which the downloads are built with, takes that beginning off, and "C:folder" is
+// another place.)
+inline std::filesystem::path normal_path(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    if (path.native().starts_with(L"\\\\?\\"))
+        return std::filesystem::path(L"\\\\?\\" +
+                                     std::filesystem::path(path.native().substr(4)).lexically_normal().make_preferred().native());
+#endif
+    return path.lexically_normal();
 }
 // Never throws: a Windows name can hold a lone UTF-16 surrogate (NTFS allows it), which
 // u8string() refuses with an exception (MSVC: "No mapping for the Unicode character"); such a

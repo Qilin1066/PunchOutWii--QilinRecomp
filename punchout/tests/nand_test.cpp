@@ -7,12 +7,14 @@
 #include "save_history.hpp"
 #include "mii_db.hpp"
 #include "held_save_cases.hpp"
+#include "../../recomp/tests/deep_folder.hpp"
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -25,7 +27,13 @@
 namespace rt = qilin::rt;
 namespace fs = std::filesystem;
 namespace {
-fs::path folder;
+// (A name joined to it with Windows' own separators: a \\?\C:\... folder takes no '/'.)
+struct DataFolder : fs::path {
+    using fs::path::path;
+    using fs::path::operator=;
+    friend fs::path operator/(const DataFolder& folder, const fs::path& name) { return (static_cast<const fs::path&>(folder) / name).make_preferred(); }
+};
+DataFolder folder;
 std::vector<std::function<void(rt::Cpu&)>> pending;
 unsigned callbacks = 0;
 uint32_t last_callback_result = 0;
@@ -47,11 +55,14 @@ void wake_all(rt::Cpu&, uint32_t) {}
 bool guest_threads_running() { return false; }
 bool set_this_thread_priority(Priority) { return true; }
 }
-int main() {
+int main(int argc, char** argv) {
     // A data folder named outside the system's code page (Japanese, accents),
     // as a player's own %LOCALAPPDATA% can be: every save goes through it.
     folder = fs::temp_directory_path() / u8"punchout-nand-セーブ-Ærøskøbing-";
     folder += std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(std::random_device{}());
+    // Or one very deep in others, named as the launcher names such a folder on Windows (\\?\C:\...).
+    std::optional<deep::Folder> far_down;
+    if (argc > 1 && std::strcmp(argv[1], "deep") == 0) folder = far_down.emplace("nand-test").path / u8"セーブ";
     // The shared Mii database in the test's own folder (<PUNCHOUT_SAVE_DIR>/miis), not beside it.
 #if defined(_WIN32)
     _wputenv_s(L"PUNCHOUT_SAVE_DIR", folder.c_str());
@@ -342,7 +353,7 @@ int main() {
         fs::create_directories(folder / "nand/tmp/folder");
         { std::ofstream(folder / "nand/tmp/folder/inside.dat", std::ios::binary) << "inside"; }
         std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/folder");
-        check(call("NANDMove", path, buffer) == 0 && read(home / "folder/inside.dat") == "inside" && !fs::exists(folder / "nand/tmp/folder"),
+        check(call("NANDMove", path, buffer) == 0 && read(home / "folder" / "inside.dat") == "inside" && !fs::exists(folder / "nand/tmp/folder"),
               "a folder is moved with what it holds");
     }
     {

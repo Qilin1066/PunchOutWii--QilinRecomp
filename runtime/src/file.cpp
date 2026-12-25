@@ -1,4 +1,5 @@
 #include "qilin/rt/file.hpp"
+#include "qilin/path.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -185,7 +186,7 @@ bool write_file_atomically(const std::filesystem::path& path, std::string_view b
         if (!std::filesystem::is_symlink(std::filesystem::symlink_status(destination, link_error))) break;
         const auto target = std::filesystem::read_symlink(destination, link_error);
         if (link_error || target.empty()) break;
-        destination = (target.is_absolute() ? target : destination.parent_path() / target).lexically_normal();
+        destination = normal_path(target.is_absolute() ? target : destination.parent_path() / target);
     }
     static std::atomic<unsigned> serial{0};
 #if defined(_WIN32)

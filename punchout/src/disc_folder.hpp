@@ -46,7 +46,7 @@ inline bool is_folder(const std::filesystem::path& p) {
 inline std::string missing(const std::filesystem::path& root) {
     std::string out;
     for (const char* f : {"sys/main.dol", "sys/boot.bin", "sys/fst.bin"})
-        if (!is_file(root / f)) out += std::string(out.empty() ? "" : ", ") + f;
+        if (!is_file(root / qilin::native_path(f))) out += std::string(out.empty() ? "" : ", ") + f;
     if (!is_folder(qilin::disc_assets(root))) out += std::string(out.empty() ? "" : ", ") + "files/";
     return out;
 }
