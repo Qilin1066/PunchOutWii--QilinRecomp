@@ -14,7 +14,8 @@ name: macOS download
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v*']   # (whatever changed: GitHub applies paths-ignore to branches only)
+    paths-ignore: ['README.md', 'CHANGELOG.md', 'docs/**', 'tools/tests/android/**', 'tools/player-kit/android/**', 'tools/player-kit/*android*']   # in no download
   workflow_dispatch:
 
 permissions:
@@ -41,7 +42,6 @@ env:
   CEREAL_LICENSE_SHA256: 58604a126af6a671ea390ee3d5b3e42228aa59b2858fb7af1d5b20b31739ccbb
   PACKAGE: PunchOutWii--QilinRecomp
   TITLE: Punch-Out
-  DISC: "Punch-Out!!, the Europe/Australia release (disc R7PP01, revision 1), as a disc image (.rvz, .wia, .wbfs, .iso, .gcz or .ciso) or the folder you extracted it into with Dolphin"
 
 # A newer run replaces older work for the same branch or pull request.
 # Release tags and manually dispatched runs each keep their own group.
@@ -76,7 +76,7 @@ jobs:
           echo "MOLTENVK_SIMULATOR_LIB=$PWD/moltenvk-all/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64_x86_64-simulator/libMoltenVK.a" >> "$GITHUB_ENV"
       - name: Build the iOS kit (device and Simulator)
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; tools/player-kit/check-tag.sh "$version"
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
@@ -123,13 +123,13 @@ jobs:
       - name: Package
         run: |
           export IOS_KIT="$RUNNER_TEMP/ios-kit"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; tools/player-kit/check-tag.sh "$version"
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           clang++ --version
           tools/player-kit/package-macos.sh "$version" "$PWD/$PACKAGE-$version-macos.dmg"
       - name: Check (Apple silicon)
-        run: tools/player-kit/check-macos.sh "$PWD/$PACKAGE-$VERSION-macos.dmg"
+        run: tools/player-kit/check-macos.sh "$PWD/$PACKAGE-$VERSION-macos.dmg" "$PWD/$PACKAGE-$VERSION-macos-universal.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE }}-${{ env.VERSION }}-macos
@@ -159,7 +159,7 @@ jobs:
       - name: Check (Intel)
         run: |
           clang++ --version
-          tools/player-kit/check-macos.sh "$PWD/$PACKAGE-$VERSION-macos.dmg"
+          tools/player-kit/check-macos.sh "$PWD/$PACKAGE-$VERSION-macos.dmg" "$PWD/$PACKAGE-$VERSION-macos-universal.zip"
 
   # On a version tag: attached to its release, after both checks.
   release:
@@ -168,6 +168,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v5   # the release notes' script
       - uses: actions/download-artifact@v4
         with:
           pattern: ${{ env.PACKAGE }}-*-macos
@@ -186,21 +187,14 @@ jobs:
           dmg="$PACKAGE-$VERSION-macos.dmg"
           zip="$PACKAGE-$VERSION-macos-universal.zip"
           test -f "$zip" || exit 1
-          mac="On a Mac (macOS 14.5 or newer, Apple silicon or Intel): download $dmg, open it and drag $TITLE.app onto Applications, then open it. The app isn't signed by an Apple developer account, so the first time macOS stops it: open System Settings, Privacy & Security, click Open Anyway beside \"$TITLE was blocked\" and confirm; macOS asks only once. The game is compiled with Apple's own compiler: if the Mac doesn't have Apple's command line tools yet, the app offers Apple's installer."
           attach() {
-            # The Windows and Linux workflows attach theirs to the same release:
-            # whichever comes first creates it.
+            # The Windows and Linux workflows attach theirs to the same release,
+            # with the same notes: whichever comes first creates it.
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" "$dmg" "$zip" --clobber || return 1
-              # Another workflow wrote the notes: add the Mac's steps once.
-              body=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body) || return 1
-              case "$body" in
-                *"Open Anyway"*) ;;
-                *) gh release edit "$GITHUB_REF_NAME" --notes "$body"$'\n\n'"$mac" || return 1 ;;
-              esac
+              gh release upload "$GITHUB_REF_NAME" "$dmg" "$zip" --clobber
             else
               gh release create "$GITHUB_REF_NAME" "$dmg" "$zip" --title "Punch-Out!! QilinRecomp $VERSION" \
-                --notes "$mac You need your own copy of the game, $DISC: choose it in the app (or drag it onto the window), and the first start builds the game from it in a few minutes. Changes: CHANGELOG.md."
+                --notes "$(tools/player-kit/release-notes.sh "$VERSION")"
             fi
           }
           # One retry: another workflow may have created the release meanwhile.
