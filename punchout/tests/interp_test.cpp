@@ -593,6 +593,30 @@ void spinning_wheel() {
 namespace {
 // Nothing moved since the frame before (a paused scene): no pictures between, the frame is shown
 // again; one thing moving, or the camera, and they are drawn.
+// A cut the camera's place doesn't show: the field of view or the depth range jumping in a tick.
+void projection_cuts() {
+    gx::Frame prev, cur;
+    add_view(prev), add_view(cur);
+    add_model(prev, 0, 0), add_model(cur, 0, 0.01f);
+    interp::Blender b;
+    check(b.pair(prev, cur) && b.counts().cuts == 0, "a camera standing still, its projection the same: blended");
+    const gx::View still = cur.views[0];
+    gx::View zoom = still, boost = still, deeper = still, wider = still;
+    zoom.projection[0] *= 1.5f, zoom.projection[2] *= 1.5f;      // a third narrower
+    wider.projection[0] /= 1.4f, wider.projection[2] /= 1.4f;    // two fifths wider
+    boost.projection[0] *= 1.05f, boost.projection[2] *= 1.05f;  // a boost's few percent
+    deeper.projection[5] *= 3.0f;                                // the far plane three times as far
+    check(interp::projection_jump(still, zoom) && interp::projection_jump(still, wider), "a zoom cut either way is a cut");
+    check(!interp::projection_jump(still, boost), "a camera's own few percent a tick is not");
+    check(interp::projection_jump(still, deeper), "another area's far plane is a cut");
+    gx::View none = zoom;
+    none.has_projection = false;
+    check(!interp::projection_jump(still, none), "without a projection nothing is said");
+    cur.views[0] = zoom;
+    check(!b.pair(prev, cur) && b.counts().cuts == 1, "paired across a zoom cut: the view isn't blended");
+    cur.views[0] = boost;
+    check(b.pair(prev, cur) && b.counts().cuts == 0, "and across a boost's widening, it is");
+}
 void still_frames() {
     const auto pair_of = [](float x0, float x1, float eye0, float eye1) {
         gx::Frame prev, cur;
@@ -630,6 +654,7 @@ int main() {
     placing();
     spinning_wheel();
     still_frames();
+    projection_cuts();
     std::printf("interp_test: %d failures\n", failures);
     return failures ? 1 : 0;
 }

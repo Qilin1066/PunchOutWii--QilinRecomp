@@ -283,9 +283,18 @@ void VIWaitForRetrace(Cpu& c) {
 }
 
 // The render mode's frame buffer size: fbWidth at +4, xfbHeight at +8.
+// Read through its cached address: an uncached or physical pointer to it is the same memory on the
+// console, but isn't mapped here. One outside MEM1 and MEM2 is said once and leaves the mode as it was.
 void VIConfigure(Cpu& c) {
-    g_set.width = rt::peek16(c.r[3] + 4);
-    g_set.height = rt::peek16(c.r[3] + 8);
+    const uint32_t mode = (c.r[3] & 0x3FFFFFFFu) | 0x80000000u;
+    const uint64_t end = uint64_t{mode} + 12;
+    if (!((mode >= 0x80000000u && end <= 0x81800000u) || (mode >= 0x90000000u && end <= 0x94000000u))) {
+        static bool said = false;
+        if (!said) said = true, rt::log("VIConfigure: render mode at %08X, outside memory: left as it was", c.r[3]);
+        return;
+    }
+    g_set.width = rt::peek16(mode + 4);
+    g_set.height = rt::peek16(mode + 8);
 }
 // The SDK's VIFlush copies the shadow registers for the next retrace and sets its flush flag;
 // the retrace interrupt applies them, after the pre-retrace callback, and clears it. Until a

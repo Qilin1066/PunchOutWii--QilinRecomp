@@ -84,10 +84,58 @@ void restart_program() {
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
     std::wstring line = GetCommandLineW();
+    // The program by its own file, not by the command line's first word: that is limited to
+    // MAX_PATH, so a game installed deeper started (the launcher names it with \\?\) and its
+    // first reset failed ("cannot start the program again").
+    std::wstring self(32768, L'\0');
+    const DWORD self_length = GetModuleFileNameW(nullptr, self.data(), DWORD(self.size()));
+    self.resize(self_length > 0 && self_length < 32768 ? self_length : 0);
+    if (self.size() >= MAX_PATH && !self.starts_with(L"\\\\?\\")) self = L"\\\\?\\" + self;
+    // The same output as this process: the launcher sends the game's to run.log and run-errors.log,
+    // and everything after a reset (its fatal message too) was lost. Only those handles are inherited.
+    HANDLE std_handles[3] = {GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)};
+    HANDLE inherit[3];
+    DWORD inherit_count = 0;
+    for (HANDLE h : std_handles) {
+        DWORD flags = 0;
+        if (h && h != INVALID_HANDLE_VALUE && GetHandleInformation(h, &flags) &&
+            SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+            bool seen = false;
+            for (DWORD k = 0; k < inherit_count; ++k) seen = seen || inherit[k] == h;
+            if (!seen) inherit[inherit_count++] = h;
+        }
+    }
+    STARTUPINFOEXW six{};
+    six.StartupInfo.cb = sizeof six;
+    std::vector<unsigned char> attributes;
+    SIZE_T attributes_size = 0;
+    bool with_handles = false;
+    if (inherit_count) {
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributes_size);
+        attributes.resize(attributes_size);
+        auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+        if (InitializeProcThreadAttributeList(list, 1, 0, &attributes_size)) {
+            if (UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, inherit_count * sizeof(HANDLE), nullptr, nullptr)) {
+                six.lpAttributeList = list;
+                six.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                six.StartupInfo.hStdInput = std_handles[0];
+                six.StartupInfo.hStdOutput = std_handles[1];
+                six.StartupInfo.hStdError = std_handles[2];
+                with_handles = true;
+            }
+        }
+    }
     // The data folder's lock goes first: the new process starts before this one ends, and
     // waits for the lock (main.cpp).
     if (g_before_restart) g_before_restart();
-    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    qilin::rt::flush_log();
+    std::fflush(nullptr);
+    const bool started = with_handles
+        ? CreateProcessW(self.empty() ? nullptr : self.c_str(), line.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                         &six.StartupInfo, &pi)
+        : CreateProcessW(self.empty() ? nullptr : self.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
+    if (six.lpAttributeList) DeleteProcThreadAttributeList(six.lpAttributeList);
+    if (!started)
         qilin::rt::fatal(nullptr, "reset: cannot start the program again (error %lu)", GetLastError());
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);

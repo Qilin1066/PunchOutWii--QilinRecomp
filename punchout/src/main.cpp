@@ -122,6 +122,8 @@
 // record of the build it was lifted from (build_record.cpp), declared here
 // rather than through its functions.hpp, so this file builds without the
 // lifted code (the Windows download's prebuilt part, tools/player-kit).
+#include "qilin/host/screen_dark.hpp"
+#include "qilin/host/session_end.hpp"
 #include "qilin/host/sleep_watch.hpp"  // (last: Windows' header)
 
 namespace qilin::gen {
@@ -295,7 +297,7 @@ public:
     void start(std::filesystem::path folder, std::ofstream* index) {
         folder_ = std::move(folder), index_ = index;
         started_ = true;
-        std::thread([this] { loop(); }).detach();  // (never joined: the program ends with _Exit)
+        qilin::rt::needed_thread("the picture writer", [this] { loop(); }).detach();  // (never joined: the program ends with _Exit)
     }
     void put(std::string name, std::vector<uint8_t> pixels, uint64_t sequence, double game_time, double phase) {
         std::unique_lock l(lock_);
@@ -384,6 +386,9 @@ void on_quit_signal(int) {
 }
 void catch_quit_signal(int number) {
     struct sigaction action {};
+    // (One ignored when the program was started, as nohup does with SIGHUP, stays ignored.)
+    if (sigaction(number, nullptr, &action) == 0 && !(action.sa_flags & SA_SIGINFO) && action.sa_handler == SIG_IGN) return;
+    action = {};
     action.sa_handler = on_quit_signal;
     sigemptyset(&action.sa_mask);
     sigaction(number, &action, nullptr);
@@ -393,6 +398,9 @@ void catch_quit_signal(int number) {
 
 // Passes of the main loop, for the watchdog.
 static std::atomic<uint64_t> g_main_passes{0};
+// ... and what it is doing, for its line when it stops.
+static std::atomic<const char*> g_main_doing{"starting"};
+static void main_doing(const char* what) { g_main_doing.store(what, std::memory_order_relaxed); }
 
 // A thread that only watches: says in the log when the game draws no new
 // frame for 10 s while not paused (stuck, or a long load), and when the main
@@ -413,7 +421,8 @@ static void start_watchdog() {
                 if (game_still >= 10) rt::log("watchdog: the game draws again, after %u s without a new frame", game_still);
                 frames = f, game_still = 0;
             } else if (++game_still == 10) {
-                rt::log("watchdog: the game has drawn no new frame for 10 s (stuck, or a long load)");
+                rt::log("watchdog: the game has drawn no new frame for 10 s (stuck, or a long load); %s; the main loop: %s",
+                        punchout::dvd_last_open().c_str(), g_main_doing.load(std::memory_order_relaxed));
                 if (punchout::replay())
                     for (int i = 0; i < 3; ++i) {  // (PUNCHOUT_REPLAY: whether its clock moves, and where the game is)
                         rt::log("watchdog: guest clock %.6f s, %s", double(punchout::replay_clock()) / double(punchout::kTimerHz),
@@ -426,7 +435,8 @@ static void start_watchdog() {
                 if (main_still >= 5) rt::log("watchdog: the main loop runs again, after %u s stopped", main_still);
                 passes = p, main_still = 0;
             } else if (++main_still == 5) {
-                rt::log("watchdog: the main loop (input, drawing, presenting) has been stopped for 5 s");
+                rt::log("watchdog: the main loop (input, drawing, presenting) has been stopped for 5 s, while: %s",
+                        g_main_doing.load(std::memory_order_relaxed));
             }
         }
     });
@@ -1168,6 +1178,10 @@ int main(int argc, char** argv) {
     // The host's other ways of asking the program to end (g_host_quit): from now, the main loop takes them.
 #if defined(_WIN32)
     SetConsoleCtrlHandler(on_console_event, TRUE);
+    // Signing out and shutting down, which a program with a window is told by a message to it alone: a
+    // save being written then was cut short.
+    if (display && display->sdl_window() && !qilin::host::watch_session_end([] { g_host_quit.fetch_add(1); }))
+        rt::log("signing out of Windows won't be noticed: no thread to be had");
 #elif !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
     // With a window SDL makes SIGINT and SIGTERM its quit event, the window's close; without one, here.
     if (headless || offscreen) catch_quit_signal(SIGINT), catch_quit_signal(SIGTERM);
@@ -1177,7 +1191,10 @@ int main(int argc, char** argv) {
     auto last = t0;
     bool wait_control_release = false;
     auto mouse_moved_at = std::chrono::steady_clock::now();  // (hide_cursor idle: the cursor goes two seconds after)
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
     qilin::host::SleepWatch sleep_watch;
+    if (display && display->sdl_window()) qilin::host::watch_screen_dark();
+#endif
     [[maybe_unused]] bool focus_paused = false;  // pause_unfocused: the game parked while the window hasn't the focus
     int joined_pads = 0;        // the controllers that have played (Display::joined_pads), as of the last pass
     uint64_t sequence = 0, shown = 0;
@@ -1412,7 +1429,9 @@ int main(int argc, char** argv) {
                 follow_window();
             }
         }
+        main_doing("reading the window's events and the controllers");
         if (const bool asked = g_host_quit.load() > 0; asked || (display && !display->poll())) {
+            if (menu) menu->save_if_open();  // (the menu's changes were lost when the window closed over it)
             keep_window();
             rt::log(asked ? "asked to end (Ctrl+C, the console or the session closing)" : "window closed");
             if (audio) audio->set_paused(true);  // (fades out rather than stopping in the middle of a waveform)
@@ -1440,6 +1459,7 @@ int main(int argc, char** argv) {
                 punchout::g_controls2.store(0, std::memory_order_relaxed);
                 if (audio) audio->set_paused(true);
                 display->rumble(false);
+                if (menu) menu->save_if_open();  // (swiped away from here, the app is ended without a word)
             }
             SDL_Delay(50);  // the system suspends the app meanwhile: this only runs on the way in and out
             continue;
@@ -1497,11 +1517,16 @@ int main(int argc, char** argv) {
             joined_pads = joined;
         }
         // The computer slept (a laptop's lid): the player isn't thrown back into the fight ([controls] pause_asleep).
-        if (display && menu && sleep_watch.woke(qilin::host::slept_ms()) && settings.pause_asleep && !menu->is_active() && !punchout::replay()) {
-            rt::log("the computer slept: the settings menu opens (pause_asleep)");
+        // Or its screens went dark (a laptop in modern standby, whose clocks may not show it). A phone's or
+        // tablet's app is paused by the system itself.
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+        const bool slept = sleep_watch.woke(qilin::host::slept_ms()), dark = qilin::host::take_screen_dark();
+        if (display && menu && (slept || dark) && settings.pause_asleep && !menu->is_active() && !punchout::replay()) {
+            rt::log(slept ? "the computer slept: the settings menu opens (pause_asleep)" : "the screens went dark: the settings menu opens (pause_asleep)");
             menu->request_toggle();
             menu->notify("The computer slept: the game is paused. Close this menu (Esc) to go on.");
         }
+#endif
         // Full screen as last left (F11, Alt+Enter), kept for the next start.
         if (display && display->take_fullscreen_changed() && display->fullscreen() != settings.fullscreen) {
             settings.fullscreen = display->fullscreen();
@@ -1518,6 +1543,7 @@ int main(int argc, char** argv) {
 #if defined(QILIN_ANDROID)
             if (punchout::android_touch::take_menu_request()) menu->request_toggle();  // (the app's Settings button)
 #endif
+            main_doing("drawing the menu or the overlay");
             menu->tick();
             // A save that couldn't be written (nand.cpp): on screen, with what to do about it.
             if (const std::string warning = punchout::take_save_warning(); !warning.empty()) menu->notify(warning, 30000);
@@ -1625,7 +1651,13 @@ int main(int argc, char** argv) {
         // The frame rate (interp.hpp): the game's own, or pictures between its frames at the
         // display's rate (or as fast as they draw, without vsync). The display's refresh as last
         // looked at (below), or PUNCHOUT_PRESENT_HZ's stand-in.
-        const double present_hz = present_hz_override > 0 ? present_hz_override : punchout::g_display_hz.load(std::memory_order_relaxed);
+        // A number of the player's own (custom) is the rate presents are made at instead; with vsync no
+        // more than the display's, which its phases then step by.
+        const double display_hz = present_hz_override > 0 ? present_hz_override : punchout::g_display_hz.load(std::memory_order_relaxed);
+        const bool custom_rate = settings.frame_rate == punchout::FrameRate::custom;
+        const bool vsync_now = display && display->sdl_window() && display->picture().vsync;
+        const double own_hz = double(settings.frame_rate_hz);
+        const double present_hz = !custom_rate || (vsync_now && display_hz > 0 && own_hz > display_hz + 0.5) ? display_hz : own_hz;
         if (punchout::interp::supported()) punchout::interp::set_frame_rate(settings.frame_rate, present_hz);
         // (At the display's rate on a display no faster than the game there is nothing to put
         // between: the frames as they come, with no tick of latency added.)
@@ -1634,7 +1666,7 @@ int main(int argc, char** argv) {
             renderer->discard_held();
             arrived_ns = next_present_ns = 0;
             rt::log(between ? "frame rate: pictures between the game's frames (%s)" : "frame rate: the game's own%s",
-                    !between ? "" : punchout::interp::unlimited() ? "unlimited, no vsync" : "the display's refresh rate");
+                    !between ? "" : punchout::interp::unlimited() ? "unlimited, no vsync" : punchout::interp::custom() ? "a number of the player's own" : "the display's refresh rate");
             was_between = between;
         }
         if (display->sdl_window() && punchout::interp::unlimited() && display->picture().vsync) {  // unlimited presents without waiting for the retrace
@@ -1647,6 +1679,7 @@ int main(int argc, char** argv) {
             was_unlimited = false;
         }
         bool frame_came = false;
+        main_doing("waiting for the game's frame, or drawing it");
         // Draw what the guest recorded, then show what VI shows.
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
             if (auto f = waiting_frame ? std::move(waiting_frame) : punchout::gx::next_frame(between ? 0 : i == 0 ? 4 : 0, vi_ahead)) {
@@ -1712,6 +1745,7 @@ int main(int argc, char** argv) {
         // Every second: where a frame's time goes, for the F3 readout; every
         // 5 s, the log has it with how evenly frames reached the screen.
         if (display) report_timing(display.get(), menu.get(), audio.get());
+        main_doing("showing a picture (the display, or its driver)");
         uint32_t xfb, w, h;
         const bool vi_new = punchout::take_xfb(&sequence, 0, xfb, w, h);
         if (vi_new) vi_xfb = xfb, vi_h = h;
@@ -1726,7 +1760,7 @@ int main(int argc, char** argv) {
             uint64_t now = clock_ns(), seen = now;
             if (punchout::interp::unlimited()) {
                 // as fast as they draw
-            } else if (vsynced) {
+            } else if (vsynced && !(custom_rate && (display_hz <= 0 || own_hz < display_hz - 0.5))) {
                 // The present itself waits for the display; the picture is seen at the next vblank.
                 uint64_t vblank = 0, period = 0;
                 // The first vblank from now: DWM's may be one still ahead (priority.cpp), which is that one

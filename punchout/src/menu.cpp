@@ -96,19 +96,22 @@ float menu_scale(SDL_Window* window) {
     dpi = std::max(1.0f, dpi);
 #endif
     return dpi;
-}// The style at that scale, made again from the start (ScaleAllSizes multiplies what is there).
-void scale_style(float dpi) {
+}
+// The style at that scale, made again from the start (ScaleAllSizes multiplies what is there), and at
+// the player's own size of the menu (menu_size, percent).
+void scale_style(float dpi, unsigned size) {
+    const float main = 1.25f * float(std::clamp(size, kMenuSizeLeast, kMenuSizeMost)) / 100.0f;
     ImGuiStyle style;
     ImGui::StyleColorsDark(&style);
-    style.ScaleAllSizes(1.25f * dpi);
-    style.FontScaleMain = 1.25f;
+    style.ScaleAllSizes(main * dpi);
+    style.FontScaleMain = main;
     style.FontScaleDpi = dpi;
     ImGui::GetStyle() = style;
 }
 // Again when the window has moved to a display with another scale (the menu's own Display
 // choice, a drag), or its display's scale was changed: the menu was left at the first one's.
-void follow_scale(SDL_Window* window, float& dpi) {
-    if (const float now = menu_scale(window); now != dpi) dpi = now, scale_style(now);
+void follow_scale(SDL_Window* window, float& dpi, unsigned& size, unsigned wanted) {
+    if (const float now = menu_scale(window); now != dpi || wanted != size) dpi = now, size = wanted, scale_style(now, wanted);
 }
 
 // A binding as the menu shows it, a key as the keyboard's layout labels it: the settings keep SDL's
@@ -139,7 +142,8 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     dpi_ = menu_scale(window);
-    scale_style(dpi_);
+    size_ = s_.menu_size;
+    scale_style(dpi_, size_);
 
     sdl_backend_ = ImGui_ImplSDL3_InitForVulkan(window);
     // Every controller works the menu, not only the first one SDL lists
@@ -510,7 +514,7 @@ void Menu::tick() {
         }
     }
     if (open_) {
-        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_);
+        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, size_, s_.menu_size);
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if (!display_.focused() || peek_ || preview_input_.waiting())
@@ -533,7 +537,7 @@ void Menu::tick() {
     no_controls_ = display_.controllers().empty() && !SDL_HasKeyboard();
 #endif
     if (hint_ || banner || no_controls_ || s_.performance_overlay) {
-        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_);
+        follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, size_, s_.menu_size);
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if (!display_.focused() || peek_ || preview_input_.waiting())
@@ -906,6 +910,15 @@ void Menu::controls_page() {
     ImGui::SameLine();
     ImGui::TextDisabled("(the cross pad steps on, shifts the weight left and right to dodge, and squats to duck)");
     percent("Rumble strength", s_.rumble_strength, 0, 100);
+    ImGui::SameLine();
+    if (ImGui::Button("Try it")) {
+        int there = 0;
+        SDL_JoystickID* const pads = SDL_GetGamepads(&there);
+        const auto force = Uint16(0xFFFFu * std::min(s_.rumble_strength, 100u) / 100u);
+        for (int i = 0; pads && i < there; ++i)
+            if (SDL_Gamepad* const pad = SDL_GetGamepadFromID(pads[i])) SDL_RumbleGamepad(pad, force, force, 400);
+        SDL_free(pads);
+    }
     percent("Playback volume", s_.volume, 0, 100);
     ImGui::Checkbox("Mute when unfocused", &s_.mute_unfocused);
     ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
@@ -986,11 +999,22 @@ void Menu::controls_page() {
         ImGui::EndTable();
     }
     if (!note_.empty()) ImGui::TextUnformatted(note_.c_str());
-    if (ImGui::Button("Back to the defaults")) {
-        const Settings d = default_settings();
-        for (unsigned c = 0; c < kControlCount; ++c) s_.controls[c] = d.controls[c];
-        controls_changed_ = true;
-        note_.clear();
+    // Asked first: one press put every binding back, with no way to undo it.
+    if (ImGui::Button("Back to the defaults")) ImGui::OpenPopup("Back to the defaults?");
+    if (ImGui::BeginPopupModal("Back to the defaults?", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
+        ImGui::TextUnformatted("Put every button back to its default inputs? The ones you set are lost.");
+        if (ImGui::Button("Keep mine")) ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+        ImGui::SameLine();
+        if (ImGui::Button("Back to the defaults##yes")) {
+            const Settings d = default_settings();
+            for (unsigned c = 0; c < kControlCount; ++c) s_.controls[c] = d.controls[c];
+            controls_changed_ = true;
+            note_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
     ImGui::SameLine();
     {
@@ -1140,14 +1164,20 @@ void Menu::display_page() {
         ImGui::Checkbox("Smooth", &s_.smooth);
         ImGui::SameLine();
     }
+    const bool was_vsync = s_.vsync;
     ImGui::Checkbox("Vsync", &s_.vsync);
     {
         // Pictures between the game's frames (interp.hpp), as Mario Kart's menu has them.
-        static constexpr const char* kRates[] = {"60 (original)", "The display's refresh rate", "Unlimited"};
+        static constexpr const char* kRates[] = {"60 (original)", "The display's refresh rate", "Unlimited", "A number of my own"};
         const bool can = interp::supported();
         int rate = int(s_.frame_rate);
         ImGui::BeginDisabled(!can);
-        if (ImGui::Combo("Frame rate", &rate, kRates, 3)) s_.frame_rate = FrameRate(rate);
+        if (ImGui::Combo("Frame rate", &rate, kRates, 4)) s_.frame_rate = FrameRate(rate);
+        if (s_.frame_rate == FrameRate::custom) {
+            int hz = int(std::clamp(s_.frame_rate_hz, kFrameRateLeast, kFrameRateMost));
+            if (ImGui::SliderInt("Pictures a second", &hz, int(kFrameRateLeast), int(kFrameRateMost), "%d", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic))
+                s_.frame_rate_hz = unsigned(hz);
+        }
         ImGui::EndDisabled();
         // The game draws 60 frames a second whatever is chosen; more are pictures drawn between them.
         ImGui::TextDisabled("%s", !can ? "(not in this build: it needs the tagged matrix loader)"
@@ -1155,6 +1185,8 @@ void Menu::display_page() {
                                       ? "(pictures drawn between the game's 60 frames, one for each refresh of a faster display; one frame, 17 ms, later)"
                                   : s_.frame_rate == FrameRate::unlimited
                                       ? "(pictures between the game's 60 frames as fast as they draw, without vsync; one frame, 17 ms, later)"
+                                  : s_.frame_rate == FrameRate::custom
+                                      ? "(pictures between the game's 60 frames, this many a second, with vsync no more than the display's; one frame, 17 ms, later)"
                                       : "(each of the game's frames as it comes, as on the console)");
     }
     // (Billy Hatcher's: with vsync the display keeps at most one frame queued behind the one shown.)
@@ -1171,12 +1203,25 @@ void Menu::display_page() {
     const bool was_match = s_.match_refresh, was_vrr = s_.variable_refresh;
     ImGui::Checkbox("Fullscreen at a multiple of 60 Hz (120 Hz on a 144 Hz monitor)", &s_.match_refresh);
     ImGui::Checkbox("Variable refresh (G-Sync, FreeSync: on in the driver too)", &s_.variable_refresh);
-    if ((was_match != s_.match_refresh || was_vrr != s_.variable_refresh) && display_.fullscreen()) {
+    // (Vsync too: without it fullscreen keeps the desktop's mode, so turned on it stayed at 144 Hz with
+    // uneven frames until fullscreen was left and entered again.)
+    if ((was_match != s_.match_refresh || was_vrr != s_.variable_refresh || was_vsync != s_.vsync) && display_.fullscreen()) {
         display_.set_picture(picture_of(s_));
         display_.set_fullscreen(true);  // the mode for the new choice
     }
     if (!display_.mode_note().empty()) ImGui::TextWrapped("%s", display_.mode_note().c_str());
 #endif
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
+    (void)was_vsync;
+#endif
+    {
+        int size = int(menu_size_held_ ? menu_size_picked_ : s_.menu_size);
+        ImGui::SliderInt("Menu size", &size, int(kMenuSizeLeast), int(kMenuSizeMost), "%d%%", ImGuiSliderFlags_AlwaysClamp);
+        // (Taken when the slider is let go: the slider itself would move under the hand.)
+        menu_size_held_ = ImGui::IsItemActive();
+        menu_size_picked_ = unsigned(size);
+        if (ImGui::IsItemDeactivatedAfterEdit()) s_.menu_size = menu_size_picked_;
+    }
     if (ImGui::Button("Look at the picture")) peek_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("(any key or button comes back)");
@@ -1309,6 +1354,7 @@ void Menu::display_page() {
         s_.look = d.look, s_.scanlines = d.scanlines, s_.mask = d.mask, s_.scale = d.scale, s_.anisotropy = d.anisotropy;
         s_.msaa = d.msaa, s_.fsr3 = d.fsr3, s_.fsr3_frame_generation = d.fsr3_frame_generation, s_.lod_bias = d.lod_bias;
         s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.frame_rate = d.frame_rate;
+        s_.frame_rate_hz = d.frame_rate_hz, s_.menu_size = d.menu_size;
         s_.performance_overlay = d.performance_overlay, s_.match_refresh = d.match_refresh, s_.variable_refresh = d.variable_refresh;
         s_.hide_cursor = d.hide_cursor, s_.pause_unfocused = d.pause_unfocused;
         display_.set_picture(picture_of(s_));
@@ -1317,7 +1363,8 @@ void Menu::display_page() {
 
 void Menu::game_page() {
     ImGui::SeparatorText("Save recovery");
-    ImGui::TextWrapped("The five latest previous copies of each save are kept. Restore restarts the game; the current save is backed up first.");
+    ImGui::TextWrapped("The five latest previous copies of each save are kept, and one for each of the seven days before them. "
+                       "Restore restarts the game; the current save is backed up first.");
     if (ImGui::TreeNode("Previous saves")) {
         if (!history_loaded_ || ImGui::Button("Refresh previous saves")) { save_history_ = save_backups(folder_); history_loaded_ = true; }
         const auto& backups = save_history_;
@@ -1391,6 +1438,9 @@ void Menu::game_page() {
                        "AMD FidelityFX FSR 1 (MIT).");
     ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(settings_file(folder_)).c_str());
     ImGui::TextWrapped("Saves and the pipeline cache: %s", qilin::utf8_path(folder_).c_str());
+    // (A phone, a tablet and a handheld have no F12.)
+    if (ImGui::Button("Save a screenshot")) screenshot();
+    ImGui::SameLine();
     if (ImGui::Button("Copy details for a report")) {
         // The program, the computer and the settings that aren't the defaults. No names of folders or
         // of the player's own devices (changed_settings).

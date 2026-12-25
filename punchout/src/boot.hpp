@@ -47,6 +47,8 @@ struct DiskStats {
     uint64_t open_ns = 0, opens = 0, reopens = 0, ahead = 0;
 };
 DiskStats take_disc_stats();
+// The last file the game opened and how long ago, in words (any thread).
+std::string dvd_last_open();
 DiskStats take_save_stats();
 
 }  // namespace punchout

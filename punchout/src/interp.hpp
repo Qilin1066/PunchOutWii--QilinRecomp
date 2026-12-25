@@ -54,6 +54,8 @@ void set_frame_rate(FrameRate rate, double display_hz);
 bool between_frames();
 // unlimited: present without waiting for the retrace.
 bool unlimited();
+// custom: at a rate of the player's own, given to set_frame_rate in the display's place.
+bool custom();
 // The phase of the picture to present at `now_ns` (the time it will reach the
 // screen, as near as the caller knows), the newest frame having come at
 // `arrived_ns`: above 0, the frame before, up to 1, the newest frame itself,
@@ -77,6 +79,10 @@ struct Motion {
 };
 void motion_of(const float a[12], const float b[12], Motion& out);
 void motion_at(const Motion& motion, float t, float out[12]);
+
+// Whether a view's field of view or depth range jumps from one frame to the next: a cut the camera's
+// place and turn don't show.
+bool projection_jump(const gx::View& a, const gx::View& b);
 
 class Blender {
 public:

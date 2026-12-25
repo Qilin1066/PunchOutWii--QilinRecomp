@@ -56,7 +56,10 @@ enum class HudPlacement : uint8_t { original, custom };
 // Pictures a second: the game's own 60 (each frame shown as it comes), the
 // display's refresh rate, or as many as the computer draws. Above the game's
 // own they are pictures drawn between its frames (interp.hpp).
-enum class FrameRate : uint8_t { original, display, unlimited };
+// custom: a number of the player's own (Settings::frame_rate_hz).
+enum class FrameRate : uint8_t { original, display, unlimited, custom };
+inline constexpr unsigned kFrameRateLeast = 61, kFrameRateMost = 1000;
+inline constexpr unsigned kMenuSizeLeast = 75, kMenuSizeMost = 200;  // percent
 // AMD FSR 3 (docs/enhancements.md, C): the 3D scene smoothed over frames at the internal
 // resolution (native), or drawn 1.5, 1.7 or 2 times smaller and made whole (quality, balanced,
 // performance).
@@ -111,6 +114,8 @@ struct Settings {
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
     FrameRate frame_rate = FrameRate::original;  // above 60: pictures between the game's frames (off by default)
+    unsigned frame_rate_hz = 120;     // custom: pictures a second (the file's frame_rate = 144)
+    unsigned menu_size = 100;         // the menu's and its overlay's size, percent
     std::string gpu;                  // the graphics device's name (empty: the best one)
     bool performance_overlay = false; // frame rate, 1% and 0.1% lows and frame times in a corner (F3 switches it)
     bool match_refresh = true;        // fullscreen: a refresh that's a multiple of 60 Hz when the desktop's isn't

@@ -317,7 +317,7 @@ std::string lod_text(int quarters) {
     return text;
 }
 // The frame rates, in FrameRate's order.
-constexpr const char* kFrameRates[] = {"original", "display", "unlimited"};
+constexpr const char* kFrameRates[] = {"original", "display", "unlimited"};  // (custom: its number)
 
 // Every line; a bad one stops it, or with keep_going is said and skipped (the rest still read).
 // The file as an editor may have saved it, as UTF-8 with \n line ends: UTF-16 with its byte order
@@ -539,8 +539,18 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
             } else if (name == "frame_rate") {
                 unsigned pick = 0;
                 while (pick < 3 && v != kFrameRates[pick]) ++pick;
-                if (pick == 3) return fail("frame_rate is original, display or unlimited");
-                s.frame_rate = FrameRate(pick);
+                if (pick < 3) {
+                    s.frame_rate = FrameRate(pick);
+                } else {
+                    unsigned hz = 0;
+                    const auto [end, bad] = std::from_chars(v.data(), v.data() + v.size(), hz);
+                    if (bad != std::errc{} || end != v.data() + v.size() || hz < kFrameRateLeast || hz > kFrameRateMost)
+                        return fail("frame_rate is original, display, unlimited or a number of pictures a second from " +
+                                    std::to_string(kFrameRateLeast) + " to " + std::to_string(kFrameRateMost));
+                    s.frame_rate = FrameRate::custom, s.frame_rate_hz = hz;
+                }
+            } else if (name == "menu_size") {
+                if (!number(s.menu_size, kMenuSizeLeast, kMenuSizeMost)) return false;
             } else if (name == "gpu") {
                 s.gpu = value;
             } else if (name == "performance_overlay") {
@@ -587,7 +597,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 else return fail("hide_cursor is idle, always or never");
             } else {
                 return fail("[display] has no '" + name +
-                            "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency frame_rate gpu "
+                            "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency frame_rate menu_size gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load texture_dump_mips texture_preload window_width "
                             "window_height window_x window_y window_maximized pause_unfocused hide_cursor)");
             }
@@ -783,10 +793,13 @@ std::string settings_text(const Settings& s) {
         "vsync = " + b(s.vsync) + "\n"
         "low_latency = " + b(s.low_latency) + "\n"
         "# Pictures a second: original (the game's own 60, each shown as it comes), display (pictures drawn\n"
-        "# between the game's frames, one for each refresh of a faster display) or unlimited (as fast as they\n"
-        "# draw, without vsync). The last two show the game one frame (17 ms) later, and moving things\n"
-        "# between its frames may not all be placed right: see docs/enhancements.md.\n"
-        "frame_rate = " + kFrameRates[unsigned(s.frame_rate)] + "\n"
+        "# between the game's frames, one for each refresh of a faster display), unlimited (as fast as they\n"
+        "# draw, without vsync) or a number of your own, 61-1000 (with vsync no more than the display's). All\n"
+        "# but original show the game one frame (17 ms) later, and moving things between its frames may not all\n"
+        "# be placed right: see docs/enhancements.md.\n"
+        "frame_rate = " + (s.frame_rate == FrameRate::custom ? std::to_string(s.frame_rate_hz) : std::string(kFrameRates[unsigned(s.frame_rate)])) + "\n"
+        "# The menu's own size, 75-200 percent.\n"
+        "menu_size = " + std::to_string(s.menu_size) + "\n"
         "# The graphics device, by name (empty: the best one).\n"
         "gpu = " + q(s.gpu) + "\n"
         "# Frame rate, 1% and 0.1% lows and recent frame times in a corner (F3 switches it).\n"

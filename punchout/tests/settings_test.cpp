@@ -35,7 +35,8 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.controller1 != b.controller1 || a.controller2 != b.controller2 || a.stick_threshold != b.stick_threshold ||
         a.trigger_threshold != b.trigger_threshold || a.pointer_deadzone != b.pointer_deadzone || a.rumble_strength != b.rumble_strength ||
         a.volume != b.volume || a.mute_unfocused != b.mute_unfocused || a.language != b.language || a.widescreen != b.widescreen || a.sound != b.sound ||
-        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.sound_device != b.sound_device || a.sound_latency_ms != b.sound_latency_ms || a.hud_placement != b.hud_placement || a.hud_inset_x != b.hud_inset_x || a.hud_inset_y != b.hud_inset_y || a.frame_rate != b.frame_rate ||
+        a.aspect_w != b.aspect_w || a.aspect_h != b.aspect_h || a.aspect_auto != b.aspect_auto || a.hud != b.hud || a.sound_device != b.sound_device || a.sound_latency_ms != b.sound_latency_ms || a.hud_placement != b.hud_placement || a.hud_inset_x != b.hud_inset_x || a.hud_inset_y != b.hud_inset_y || a.frame_rate != b.frame_rate || a.menu_size != b.menu_size ||
+        (a.frame_rate == punchout::FrameRate::custom && a.frame_rate_hz != b.frame_rate_hz) ||
         a.texture_dump != b.texture_dump || a.texture_load != b.texture_load || a.texture_dump_mips != b.texture_dump_mips ||
         a.texture_preload != b.texture_preload || a.window_width != b.window_width || a.window_height != b.window_height ||
         a.window_x != b.window_x || a.window_y != b.window_y || a.window_maximized != b.window_maximized ||
@@ -352,8 +353,15 @@ int main() {
         check(d.frame_rate == punchout::FrameRate::original, "the game's own frame rate by default");
         check(punchout::parse_settings("[display]\nframe_rate = display\n", s, e) && s.frame_rate == punchout::FrameRate::display,
               "frame_rate display");
-        check(error_of("[display]\nframe_rate = 120\n").find("frame_rate is original, display or unlimited") != std::string::npos,
+        check(error_of("[display]\nframe_rate = fast\n").find("frame_rate is original, display, unlimited or a number") != std::string::npos &&
+                  !error_of("[display]\nframe_rate = 60\n").empty() && !error_of("[display]\nframe_rate = 1001\n").empty() &&
+                  !error_of("[display]\nframe_rate = 90x\n").empty(),
               "a frame rate that isn't one");
+        punchout::Settings own, back;
+        check(punchout::parse_settings("[display]\nframe_rate = 144\nmenu_size = 150\n", own, e) && own.frame_rate == punchout::FrameRate::custom &&
+                  own.frame_rate_hz == 144 && own.menu_size == 150 && punchout::parse_settings(punchout::settings_text(own), back, e) && same(own, back),
+              "a frame rate of the player's own and the menu's size, written and read back");
+        check(d.menu_size == 100 && !error_of("[display]\nmenu_size = 20\n").empty(), "the menu's size: 100 percent, not below 75");
     }
     {
         // SMAA and FSR 1 (from Billy Hatcher's): off by default and in the original preset, the display told.

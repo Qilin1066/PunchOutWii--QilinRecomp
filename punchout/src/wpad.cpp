@@ -24,8 +24,16 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <charconv>
+#include <filesystem>
+#include <string>
+#include <string_view>
 #include <vector>
 
+#include "qilin/host/paths.hpp"
+#include "qilin/path.hpp"
+#include "qilin/rt/file.hpp"
+#include "qilin/rt/file_worker.hpp"
 #include "boot.hpp"
 #include "build.hpp"
 #include "input.hpp"
@@ -310,10 +318,50 @@ uint64_t remotes_deadline() {
 }
 
 // ---- set-up
+// The remote's volume and rumble as the HOME Button Menu last left them (WPADSaveConfig), which a
+// console keeps in its settings: here in wii-remote.txt in the data folder.
+std::filesystem::path remote_file() { return qilin::host::user_folder() / "wii-remote.txt"; }
+void read_remote_settings() {
+    std::string text;
+    if (!rt::read_file(remote_file(), text)) return;
+    const auto value = [&text](std::string_view key) -> std::string_view {
+        for (size_t at = 0; at < text.size();) {
+            const size_t end = std::min(text.find('\n', at), text.size());
+            std::string_view line = std::string_view(text).substr(at, end - at);
+            at = end + 1;
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (line.starts_with(key) && line.substr(key.size()).starts_with(" = ")) return line.substr(key.size() + 3);
+        }
+        return {};
+    };
+    const std::string_view rumble = value("rumble"), volume = value("speaker_volume");
+    if (rumble == "on" || rumble == "off") g_motor_enabled = rumble == "on";
+    unsigned v = 0;
+    if (const auto [end, bad] = std::from_chars(volume.data(), volume.data() + volume.size(), v);
+        !volume.empty() && bad == std::errc{} && end == volume.data() + volume.size() && v <= 127) {
+        g_speaker_volume = static_cast<uint8_t>(v);
+        for (Speaker& s : g_speakers) s.set_volume(v);
+    }
+}
+void write_remote_settings() {
+    static bool written = false;
+    static bool rumble = true;
+    static uint8_t volume = 0;
+    if (written && rumble == g_motor_enabled && volume == g_speaker_volume) return;
+    written = true, rumble = g_motor_enabled, volume = g_speaker_volume;
+    std::string text = "# The Wii Remote's settings, as the HOME Button Menu last left them (a console keeps them itself).\n"
+                       "rumble = " + std::string(rumble ? "on" : "off") + "\n"
+                       "speaker_volume = " + std::to_string(volume) + "\n";
+    // (By the file worker: the write's sync would hold the game up.)
+    rt::file_worker().post([file = remote_file(), text = std::move(text)] {
+        if (!rt::write_file_atomically(file, text)) rt::log("the Wii Remote's volume and rumble can't be written to %s: kept until the game closes", qilin::utf8_path(file).c_str());
+    });
+}
 void WPADInit(Cpu&) {
     static bool done = false;
     if (done) return;
     done = true;
+    if (!replay()) read_remote_settings();
     add_timer_source(poll_remotes, remotes_deadline);
 }
 void WPADGetStatus(Cpu& c) { c.r[3] = kStateSetup; }
@@ -497,6 +545,7 @@ void WPADEnableMotor(Cpu& c) {
 }
 void WPADIsMotorEnabled(Cpu& c) { c.r[3] = g_motor_enabled; }
 void WPADSaveConfig(Cpu& c) {  // (cb) -> BOOL
+    if (!replay()) write_remote_settings();
     later(c.r[3], 0, 0);
     c.r[3] = 1;
 }

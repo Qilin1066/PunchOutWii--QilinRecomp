@@ -820,6 +820,14 @@ void DVDConvertPathToEntrynum(Cpu& c) {
     c.r[3] = static_cast<uint32_t>(path_to_entry(path));
 }
 
+// The last file opened and when (steady clock, ns), for the watchdog's line about a game that stands
+// still (dvd_last_open, any thread).
+std::atomic<int32_t> g_last_opened{-1};
+std::atomic<int64_t> g_last_opened_ns{0};
+int64_t steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void DVDFastOpen(Cpu& c) {  // (entrynum, fileInfo) -> TRUE, or FALSE for a directory or a bad number
     load_fst();
     const uint32_t n = c.r[3], fi = c.r[4];
@@ -827,6 +835,8 @@ void DVDFastOpen(Cpu& c) {  // (entrynum, fileInfo) -> TRUE, or FALSE for a dire
         c.r[3] = 0;
         return;
     }
+    g_last_opened_ns.store(steady_ns(), std::memory_order_relaxed);
+    g_last_opened.store(static_cast<int32_t>(n), std::memory_order_release);
     g_pending_reads.erase(fi);
     rt::poke32(fi + 0x20, 0);
     rt::poke32(fi + 0x30, g_fst[n].start);
@@ -925,6 +935,15 @@ DiskStats take_disc_stats() {
     d.open_ns = take(g_read_stats.open_ns), d.ahead = take(g_read_stats.ahead);
     g_open_files.take_counts(d.opens, d.reopens);
     return d;
+}
+
+std::string dvd_last_open() {
+    const int32_t n = g_last_opened.load(std::memory_order_acquire);
+    if (n < 0) return "the game has opened no file on the disc yet";
+    char text[512];
+    std::snprintf(text, sizeof text, "the last file the game opened: %s, %.1f s ago", g_fst[static_cast<size_t>(n)].path.c_str(),
+                  double(steady_ns() - g_last_opened_ns.load(std::memory_order_relaxed)) / 1e9);
+    return text;
 }
 
 std::span<const rt::Provided> dvd_replacements() {

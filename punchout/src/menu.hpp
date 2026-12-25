@@ -59,6 +59,10 @@ public:
     // the game has parked, builds the menu's (or the hint's) drawing.
     void tick();
     bool quit_requested() const { return quit_; }
+    // The settings as changed so far, the menu still open (the window closing over it).
+    void save_if_open() {
+        if (open_) save();
+    }
     // The Pause key's pause (no menu): the main loop keeps the last picture up meanwhile.
     bool player_paused() const { return player_paused_; }
     // Whether the controls changed since the last call (the main loop's
@@ -126,6 +130,8 @@ private:
     bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     bool sdl_backend_ = false, vulkan_backend_ = false;
     float dpi_ = 1.0f;  // the display's scale the menu is drawn at
+    unsigned size_ = 100, menu_size_picked_ = 100;  // ... and the player's own (menu_size); the slider's while it is held
+    bool menu_size_held_ = false;
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)

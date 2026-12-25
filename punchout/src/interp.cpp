@@ -347,6 +347,27 @@ constexpr float kCutTurn = 0.9848078f;   // the quaternions' dot at a turn of 20
 constexpr float kCutStep = 1.0f / 256.0f;
 constexpr float kJump = 1.0f / 128.0f;
 
+namespace {
+// A cut the camera's place and turn don't show: its field of view (either way) more than a
+// quarter wider or narrower in a tick, or its depth range more than twice or half as deep (a cut
+// to another shot from the same place, a zoom cut; another area's far plane). A boost or a
+// camera's own zoom moves them a few percent a tick. Blended across such a cut, the pictures
+// between grew or shrank the whole scene through a tick.
+constexpr float kCutZoom = 1.25f, kCutDepth = 2.0f;
+}  // namespace
+
+bool projection_jump(const gx::View& a, const gx::View& b) {
+    if (!a.has_projection || !b.has_projection) return false;
+    const auto apart = [](float x, float y, float most) {
+        const float r = x != 0 && y != 0 ? std::fabs(y / x) : 1.0f;
+        return std::isfinite(r) && (r > most || r * most < 1.0f);
+    };
+    const auto depth = [](const float* p) { return p[4] != 0 ? std::fabs(p[5] / p[4]) : 0.0f; };
+    const float da = depth(a.projection), db = depth(b.projection);
+    return apart(a.projection[0], b.projection[0], kCutZoom) || apart(a.projection[2], b.projection[2], kCutZoom) ||
+           (da > 0 && db > 0 && apart(da, db, kCutDepth));
+}
+
 bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
     counts_ = {};
     tex_.clear();
@@ -408,7 +429,7 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
         };
         const bool rigid = pa.rigid && pb.rigid && unit(pa) && unit(pb) && pa.s[2] > 0 && pb.s[2] > 0;
         const bool cut = !rigid || dot < kCutTurn || (step > kCutStep * far_z && last_step_[v] >= 0 && step > 6.0f * last_step_[v]) ||
-                         (last_step_[v] < 0 && far_z > 0 && step > kCutStep * far_z);
+                         (last_step_[v] < 0 && far_z > 0 && step > kCutStep * far_z) || projection_jump(a, b);
         if (g_probe) {
             g_probe->far_sum += far_z, g_probe->far_max = std::max(g_probe->far_max, far_z), g_probe->step_max = std::max(g_probe->step_max, step);
             ++g_probe->view_step[far_z > 0 ? Probe::bucket(step / far_z) : 0];
@@ -716,12 +737,13 @@ void set_frame_rate(FrameRate rate, double display_hz) {
 }
 bool between_frames() {
     const FrameRate r = FrameRate(g_rate.load(std::memory_order_relaxed));
-    return supported() && (r == FrameRate::display || r == FrameRate::unlimited);
+    return supported() && (r == FrameRate::display || r == FrameRate::unlimited || r == FrameRate::custom);
 }
+bool custom() { return supported() && FrameRate(g_rate.load(std::memory_order_relaxed)) == FrameRate::custom; }
 bool unlimited() { return supported() && FrameRate(g_rate.load(std::memory_order_relaxed)) == FrameRate::unlimited; }
 double phase(uint64_t arrived_ns, uint64_t now_ns) {
     double p = now_ns > arrived_ns ? double(now_ns - arrived_ns) / kTickNs : 0.0;
-    if (FrameRate(g_rate.load(std::memory_order_relaxed)) == FrameRate::display) {
+    if (const FrameRate r = FrameRate(g_rate.load(std::memory_order_relaxed)); r == FrameRate::display || r == FrameRate::custom) {
         // A display at n times the game's rate (within half a percent): n even steps.
         const double per_tick = g_display_hz.load(std::memory_order_relaxed) * kTickNs / 1e9, n = std::round(per_tick);
         if (n >= 1 && std::fabs(per_tick - n) < 0.005 * n) p = std::ceil(p * n - 0.5) / n;
