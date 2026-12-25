@@ -295,7 +295,7 @@ int main() {
         s.texture_dump = true, s.texture_load = false, s.lod_bias = -3, s.true_color = false;
         s.texture_dump_mips = true, s.texture_preload = true, s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40;
         s.window_maximized = true, s.pause_unfocused = true, s.hide_cursor = punchout::HideCursor::never;
-        s.pause_on_disconnect = false, s.pause_asleep = true, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
+        s.pause_on_disconnect = false, s.pause_asleep = false, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
         for (unsigned c = 0; c < punchout::kControlCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;

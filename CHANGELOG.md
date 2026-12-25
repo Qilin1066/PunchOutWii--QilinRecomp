@@ -31,7 +31,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - For controllers and the menu:
   - Back and Start together open the settings without pressing either in the game, and the Start that closes them isn't pressed in the game. A Back or Start pressed alone reaches the game up to 0.15 s later than before.
   - The back paddles, the Share button and the touchpad's click can be bound (`Misc`, `P1` to `P4`, `Touchpad`).
-  - *Pause when the computer has slept* (off; `pause_asleep`): the game pauses, its settings open, once a laptop is opened again.
+  - *Pause when the computer has slept* (on; `pause_asleep`): the game pauses, its settings open, once a laptop is opened again.
   - The line about how to open the settings shows only at the very first start.
   - *Copy details for a report* on the Game page puts the version, system, graphics card and changed settings on the clipboard, with no names of yours.
   - Linux: a controller this account may not read is named, with what to install.

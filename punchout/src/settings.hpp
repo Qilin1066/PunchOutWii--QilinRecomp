@@ -132,7 +132,7 @@ struct Settings {
     unsigned volume = 100;
     bool mute_unfocused = false;
     bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
-    bool pause_asleep = false;        // ... and when the computer has slept (sleep_watch.hpp)
+    bool pause_asleep = true;         // ... and when the computer has slept (sleep_watch.hpp)
     bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
     // A Nunchuk in the Wii Remote: the game's "Wii Remote and Nunchuk" controls (the cross pad its
     // stick, the punch buttons thrusts of the Nunchuk and the remote: wpad.cpp).
