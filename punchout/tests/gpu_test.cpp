@@ -468,6 +468,9 @@ int render_dff(const char* path, const char* out, unsigned loops) {
         return 1;
     }
     const std::vector<uint8_t> px = display.read_back();
+    if (const punchout::EfbTraffic e = renderer.efb_traffic(); e.frames)
+        std::printf("the EFB's passes, a frame: %.1f, reading %.2f MB and writing %.2f MB of it\n", double(e.passes) / double(e.frames),
+                    double(e.read) / double(e.frames) / 1048576.0, double(e.written) / double(e.frames) / 1048576.0);
     FILE* fp = std::fopen(out, "wb");
     if (!fp) {
         std::printf("FAIL --render-dff: %s can't be written\n", out);

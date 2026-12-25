@@ -696,11 +696,11 @@ void test_identify() {
 #if defined(_WIN32)
         d.header("held.iso", "R7PP01", 1, "Fixture");
         d.header("held.img", "R7PP01", 1, "Fixture");
-        for (const char* name : {"held.iso", "held.img", "sys/main.dol"}) {
+        for (const char* name : {"held.iso", "held.img", "sys/main.dol", "sys/boot.bin"}) {
             const std::filesystem::path file = d.dir / native_path(name);
             const HANDLE held = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             CHECK(held != INVALID_HANDLE_VALUE);
-            const Identity i = identify(std::string_view(name) == "sys/main.dol" ? d.dir : file, "", ours);
+            const Identity i = identify(std::string_view(name).starts_with("sys/") ? d.dir : file, "", ours);
             CHECK(i.code == 2 && i.message.starts_with("Can't read ") && i.message.contains("another program may have it open"));
             if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
         }

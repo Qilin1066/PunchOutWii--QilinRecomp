@@ -527,7 +527,8 @@ Identity identify(const fs::path& input, std::string_view want, std::span<const 
     if (!boot) {
         i.code = 2;
         i.ok = false;
-        i.message = "This folder has the right main.dol but sys/boot.bin is missing or damaged." + extract;
+        i.message = opens(sys / "boot.bin") ? "This folder has the right main.dol but sys/boot.bin is missing or damaged." + extract
+                                            : std::string("Can't read sys/boot.bin in this folder: ") + kHeld;
         return i;
     }
     if (boot->id != build->disc_id) {

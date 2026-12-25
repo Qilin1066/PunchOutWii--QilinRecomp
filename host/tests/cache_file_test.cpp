@@ -56,6 +56,28 @@ int main() {
     check(!cache::write(root / "missing" / "cache", "bad") && read(path) == "newtail", "missing parent does not alter another cache");
     check(fs::remove(blocked), "remove blocked destination");
     check(cache::append(blocked, "retry") && read(blocked) == "retry", "failed destinations can be retried");
+    {
+        // The same bytes again aren't written again (the file keeps its time); others are, of the same length
+        // too, and so is a file damaged since, whose seal is right.
+        const fs::path sealed = root / "sealed.bin";
+        const std::string pipelines(200000, 'p');
+        std::string changed = pipelines;
+        changed[150000] = 'q';
+        const auto set_old = [&] {
+            const auto old = fs::file_time_type::clock::now() - std::chrono::hours(5);
+            fs::last_write_time(sealed, old);
+            return fs::last_write_time(sealed);
+        };
+        const auto holds = [&](const std::string& bytes) { return cache::unsealed(read(sealed)) == std::string_view(bytes); };
+        check(cache::write_sealed(sealed, pipelines) && holds(pipelines), "a sealed file is written");
+        auto old = set_old();
+        check(cache::write_sealed(sealed, pipelines) && fs::last_write_time(sealed) == old, "the same bytes aren't written again");
+        check(cache::write_sealed(sealed, changed) && fs::last_write_time(sealed) != old && holds(changed), "others of that length are");
+        std::fstream(sealed, std::ios::binary | std::ios::in | std::ios::out).seekp(100000).put('x');
+        old = set_old();
+        check(cache::write_sealed(sealed, changed) && fs::last_write_time(sealed) != old && holds(changed), "a damaged file is written again");
+        fs::remove(sealed, ec);
+    }
     const std::string first(10000, 'a'), second(10000, 'b');
     bool first_ok = false, second_ok = false;
     std::thread a([&] { first_ok = cache::write(path, first); });

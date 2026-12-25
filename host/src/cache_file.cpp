@@ -1,5 +1,6 @@
 #include "qilin/host/cache_file.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -171,6 +172,20 @@ uint64_t hash_of(std::string_view bytes) {
     }
     return h;
 }
+// Whether the file is `seal` and `bytes` already, byte for byte. (A changed cache mostly differs in the seal.)
+bool holds(const std::filesystem::path& path, std::string_view seal, std::string_view bytes) {
+    std::error_code ec;
+    if (std::filesystem::file_size(path, ec) != seal.size() + bytes.size() || ec) return false;
+    std::ifstream file(path, std::ios::binary);
+    std::array<char, 65536> block;
+    for (std::string_view part : {seal, bytes})
+        while (!part.empty()) {
+            const size_t n = std::min(part.size(), block.size());
+            if (!file.read(block.data(), static_cast<std::streamsize>(n)) || std::memcmp(block.data(), part.data(), n) != 0) return false;
+            part.remove_prefix(n);
+        }
+    return true;
+}
 }  // namespace
 
 bool write(const std::filesystem::path& path, std::string_view bytes) {
@@ -182,6 +197,9 @@ bool write_sealed(const std::filesystem::path& path, std::string_view bytes) {
     const uint64_t numbers[2] = {bytes.size(), hash_of(bytes)};
     std::memcpy(seal, kSeal.data(), kSeal.size());
     std::memcpy(seal + kSeal.size(), numbers, sizeof numbers);
+    // The same again (every pipeline came out of the cache: most runs of a game played before): tens of
+    // megabytes were written and synced for nothing, at each save.
+    if (valid_path(path) && holds(path, {seal, sizeof seal}, bytes)) return true;
     return replace(path, [&](std::FILE* file) { return put(file, {seal, sizeof seal}) && put(file, bytes); });
 }
 
