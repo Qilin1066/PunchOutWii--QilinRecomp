@@ -90,6 +90,18 @@ int main() {
         cards[0].score = 0;
         CHECK(qilin::host::choose_card(cards, "") == -1);
     }
+    // The driver refusing something: how long, without a break in the asking.
+    {
+        using qilin::host::FailingFor;
+        const auto when = [](int ms) { return FailingFor::Time{} + std::chrono::hours(1) + std::chrono::milliseconds(ms); };
+        FailingFor f;
+        CHECK(f.failed(when(0)).count() == 0 && f.failed(when(1500)) == std::chrono::milliseconds(1500));
+        CHECK(f.failed(when(3400)) == std::chrono::milliseconds(3400));
+        CHECK(f.failed(when(60000)).count() == 0);  // (a minute away from the game isn't a minute of refusals)
+        CHECK(f.failed(when(61000)) == std::chrono::seconds(1));
+        f.worked();
+        CHECK(f.failed(when(61500)).count() == 0);
+    }
     // A surface lost again and again: at once five times, then with pauses, for half a minute.
     {
         using qilin::host::SurfaceLosses;

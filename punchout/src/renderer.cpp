@@ -259,7 +259,7 @@ void remove_stale_cache_temporaries(const std::filesystem::path& folder) {
     uintmax_t bytes = 0;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = qilin::utf8_path(it->path().filename());
-        if (!name.starts_with(".qilin.tmp.cache.") && !name.starts_with("pipelines.bin.tmp.")) continue;
+        if (!name.starts_with("pipelines.bin.tmp.")) continue;  // (an earlier version's; cache_file.cpp takes away its own)
         std::error_code e;
         if (!it->is_regular_file(e) || e) continue;
         const auto written = it->last_write_time(e);
@@ -600,6 +600,13 @@ struct Renderer::Impl {
         uint64_t images = 0, image_ns = 0, upload_bytes = 0, upload_ns = 0, wait_ns = 0;
     } frame_cost;
     unsigned slow_frames_said = 0;
+    // What is only kept for later, destroyed.
+    void give_back_spares() {
+        const std::lock_guard lock(image_lock);
+        for (Spare& sp : spares)
+            if (sp.image.image != shown) destroy_image(sp.image);
+        std::erase_if(spares, [](const Spare& sp) { return !sp.image.image; });
+    }
     // An image of this size and use: a spare one if there is one.
     Image obtain(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
         if (Image found = spare(w, h, levels, usage, shown); found.image) return found;
@@ -608,12 +615,7 @@ struct Renderer::Impl {
         const auto make = [&] { return pooled(usage) ? create_pooled(w, h, levels, usage) : Image::try_create(gpu, w, h, kColor, usage, levels); };
         Image made = make();
         if (!made.image) {  // no memory: what is only kept for later goes first
-            {
-                const std::lock_guard lock(image_lock);
-                for (Spare& sp : spares)
-                    if (sp.image.image != shown) destroy_image(sp.image);
-                std::erase_if(spares, [](const Spare& sp) { return !sp.image.image; });
-            }
+            give_back_spares();
             made = make();
         }
         frame_cost.images++, frame_cost.image_ns += gx::now_ns() - t0;
@@ -1068,7 +1070,7 @@ struct Renderer::Impl {
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si.commandBufferInfoCount = 1;
         si.pCommandBufferInfos = &cbi;
-        check(vkQueueSubmit2(gpu.queue, 1, &si, s.fence), "vkQueueSubmit2");
+        host::queue_submit(gpu, si, s.fence, [this] { give_back_spares(); });
     }
 
     VkPipeline make_pipeline(VkShaderModule vs, VkShaderModule fs, VkPipelineLayout layout, bool vertices, VkPrimitiveTopology topology,
@@ -1733,11 +1735,28 @@ struct Renderer::Impl {
         if (specialize != Specialize::kOff) {
             cache_path = host::user_folder() / "pipelines.bin";
             remove_stale_cache_temporaries(host::user_folder());
-            if (FILE* f = rt::open_file(cache_path, "rb")) {
-                char buf[65536];
-                // (Up to 1 GB: a longer file is no cache of this game's.)
-                for (size_t n; data.size() < (1u << 30) && (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
-                std::fclose(f);
+            const auto read = [&] {
+                data.clear();
+                if (FILE* f = rt::open_file(cache_path, "rb")) {
+                    char buf[65536];
+                    // (Up to 1 GB: a longer file is no cache of this game's.)
+                    for (size_t n; data.size() < (1u << 30) && (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
+                    std::fclose(f);
+                }
+            };
+            read();
+            // Another card's: it stays for that one, and this one has a file of its own (a laptop's two,
+            // a card chosen in the menu: each change threw the other's away, and the stutter of the first
+            // start came back). Another driver's of the same card is written over.
+            uint32_t header[4] = {};
+            const std::string_view there = host::cache_file::unsealed({data.data(), data.size()}).value_or(std::string_view{});
+            if (there.size() >= 32) std::memcpy(header, there.data(), sizeof header);
+            if (header[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+                (header[2] != gpu.properties.vendorID || header[3] != gpu.properties.deviceID)) {
+                char own[48];
+                std::snprintf(own, sizeof own, "pipelines-%04x-%04x.bin", gpu.properties.vendorID, gpu.properties.deviceID);
+                cache_path = host::user_folder() / own;
+                read();
             }
         }
         // (Its hash first: a driver looks at the header alone, and one given damaged data may crash, at
@@ -2011,6 +2030,7 @@ struct Renderer::Impl {
         return set;
     }
 
+    bool convert_said = false;
     // The EFB's picture read as the other pixel format (gx::Packet::kConvert): drawn from
     // the EFB into its twin by the copy shader, pixel for pixel, and the twin is the EFB from
     // then on. (In the middle of the EFB's rendering, like a copy.) With multisampling, from
@@ -2020,7 +2040,12 @@ struct Renderer::Impl {
         barrier(cmd);
         const bool ms = samples > 1;
         if (!ms && !efb_other.image) {
-            efb_other = Image::create(gpu, efb.width, efb.height, kColor, kEfbUsage);
+            efb_other = Image::try_create(gpu, efb.width, efb.height, kColor, kEfbUsage);
+            if (!efb_other.image) {
+                if (!std::exchange(convert_said, true)) rt::log("render: not enough graphics memory to read the EFB as another pixel format: left as it is");
+                begin_efb(cmd);
+                return;
+            }
             host::transition(cmd, efb_other.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         }
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};

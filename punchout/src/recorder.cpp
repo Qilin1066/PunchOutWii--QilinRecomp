@@ -42,6 +42,9 @@ namespace {
 
 RecorderStats g_stats;
 std::unique_ptr<Frame> g_frame = std::make_unique<Frame>();
+// How the picture being recorded holds its bits across the EFB's format changes (record_pixel_format):
+// 0 RGB8's, 1 RGBA6's; 0xFF until the frame's first change says.
+uint32_t g_held_format = 0xFFu;
 
 // Every shape seen, by its words, and by id for the renderer's threads.
 struct ShapeHash {
@@ -1715,17 +1718,23 @@ void tev_register_writes(const Registers& r, uint32_t out[16]) {
 // RGB8 (0) and RGBA6 (1) are two readings of one pixel's 24 bits, and the renderer turns
 // its picture from one into the other. RGB565 (2, with 16-bit depth, the antialiased
 // modes' format) lays a pixel out differently again, in a way with no source to check
-// against: the picture is left as it is there, and said once.
+// against: the picture is left as it is there, and said once. Z24 (3, set for a copy of the
+// depth) and the YUV formats (4-7) leave the picture held as it was: it is turned when the EFB
+// next takes RGB8 or RGBA6, if that reads it the other way (a game in RGB8 that copies depth and
+// then draws in RGBA6; one in RGBA6 that copies depth and goes back is left alone, as before).
 void record_pixel_format(uint32_t from, uint32_t to) {
-    if (from > 1 || to > 1) {
+    uint32_t& held = g_held_format;
+    if (held == 0xFFu) held = from == 1 ? 1u : 0u;
+    {
         if ((from == 2 || to == 2) && from <= 2 && to <= 2) {
             static bool said = false;
             if (!said) rt::log("gx: the EFB's pixel format changes to or from RGB565 (%u to %u): what was drawn before is kept as it was (the console would reinterpret its bits)", from, to);
             said = true;
         }
-        return;
     }
-    g_frame->packets.push_back({Packet::kConvert, from == 0 ? 0u : 1u});
+    if (to > 1) return;
+    if (from != 2 && held != to) g_frame->packets.push_back({Packet::kConvert, held == 0 ? 0u : 1u});
+    held = to;
 }
 
 void record_tlut_load(const Registers& r, uint32_t command) {
@@ -1788,8 +1797,10 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
     c.clear = (command >> 11) & 1;
     c.from_depth = (r.bp[0x43] & 7) == 3;  // Z24: the EFB copy reads depth
     c.efb_alpha = (r.bp[0x43] & 7) == 1;   // RGBA6_Z24: the only format that keeps alpha
+    // Gamma is the display copy's: a copy to a texture is never corrected (the SDK leaves the bits
+    // clear for one; a stray 0x52 write tinted it).
     static constexpr float kGamma[4] = {1.0f, 1.7f, 2.2f, 2.2f};
-    c.gamma = kGamma[(command >> 7) & 3];
+    c.gamma = c.to_xfb ? kGamma[(command >> 7) & 3] : 1.0f;
     // The copy filter, which every EFB copy (to a texture or the frame buffer)
     // applies: GX's vertical filter, used for deflicker and to blend
     // alternate-line patterns. Weights w0-w3 in BP 0x53, w4-w6 in BP 0x54.
@@ -1843,6 +1854,7 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         submit(std::move(g_frame));
         latency::frame_handed(serial);  // PUNCHOUT_LATENCY (latency.hpp)
         g_frame = spare_frame();
+        g_held_format = 0xFFu;
         g_dirty = true;
         g_join.valid = false;
         std::fill(std::begin(g_slot_load), std::end(g_slot_load), kNoLoad);  // loads don't outlive their frame

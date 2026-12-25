@@ -28,4 +28,23 @@ private:
     Time last_{}, since_{};
 };
 
+// How long something has gone on failing, counting only while it is tried: a break of two seconds or
+// more (the window minimised, the PC asleep) starts the time anew, or one refusal, a minute away from
+// the game and one more refusal would count as a minute of them.
+class FailingFor {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+    std::chrono::steady_clock::duration failed(Time now) {
+        if (!failing_ || now - last_ > std::chrono::seconds(2)) since_ = now;
+        failing_ = true;
+        last_ = now;
+        return now - since_;
+    }
+    void worked() { failing_ = false; }
+
+private:
+    bool failing_ = false;
+    Time since_{}, last_{};
+};
+
 }  // namespace qilin::host

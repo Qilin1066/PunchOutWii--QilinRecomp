@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "qilin/host/card_choice.hpp"
 
@@ -100,6 +102,33 @@ void check(VkResult r, const char* what) {
     die("Vulkan: %s failed with %s (%d)%s", what, result_name(r), static_cast<int>(r), hint);
 }
 
+void queue_submit(const Gpu& gpu, const VkSubmitInfo2& info, VkFence fence, const std::function<void()>& make_room) {
+    constexpr int kTries = 60;
+    const auto short_of_memory = [](VkResult r) { return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY; };
+    VkResult r = vkQueueSubmit2(gpu.queue, 1, &info, fence);
+    for (int k = 0; short_of_memory(r) && k < kTries; ++k) {
+        if (k == 0) {
+            // (It can be so at every frame for as long as the other program holds the memory.)
+            static std::atomic<int64_t> said{0};
+            const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (const int64_t before = said.load(); before == 0 || now - before >= 60) {
+                said = now;
+                note("Vulkan: %s has no memory for a frame's work just now: trying again for %d seconds (said once a minute)", gpu.name.c_str(), kTries / 20);
+            }
+            (void)vkQueueWaitIdle(gpu.queue);
+            if (make_room) make_room();
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        r = vkQueueSubmit2(gpu.queue, 1, &info, fence);
+    }
+    check(r, "vkQueueSubmit2");
+}
+
+namespace {
+std::atomic<bool> g_software{false};  // the processor draws: slow, but not hung
+}
+
 void wait_fence(VkDevice device, VkFence fence, const char* what) {
     // In one-second waits, counted (not the clock: a PC asleep part way through isn't the GPU's time).
     constexpr unsigned kSaid = 5, kGiveUp = 30;
@@ -111,7 +140,7 @@ void wait_fence(VkDevice device, VkFence fence, const char* what) {
         }
         if (r != VK_TIMEOUT) check(r, what);
         if (waited + 1 == kSaid) note("Vulkan: the GPU hasn't finished %s in %u s (still waiting)", what, kSaid);
-        if (waited + 1 == kGiveUp)
+        if (waited + 1 == kGiveUp && !g_software)
             die("Vulkan: the GPU hasn't finished %s in %u s: the graphics driver has hung, or a Vulkan layer of another "
                 "program's (an overlay or recorder: Steam's, OBS's, RivaTuner's...; the log lists them) holds the GPU. "
                 "Start the game again; if it happens again, close those programs or start the game with "
@@ -398,6 +427,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
             g.not_preferred = preferred_why.empty() ? "it isn't here" : "it is here but can't be used: " + preferred_why;
             note("the settings' graphics device \"%s\": %s. Using %s", g_preferred.c_str(), g.not_preferred.c_str(), g.name.c_str());
         }
+        g_software = cards[size_t(chosen)].software;
         if (cards[size_t(chosen)].software) note("Vulkan: %s is a software renderer (the processor draws): slow. The graphics card's own driver isn't installed, or lacks Vulkan 1.3", g.name.c_str());
         vkGetPhysicalDeviceMemoryProperties(g.physical, &g.memory);
 
@@ -702,6 +732,14 @@ void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageL
 
 std::vector<uint8_t> read_image(const Gpu& gpu, const Image& image) {
     if (!image.image || image.width == 0 || image.height == 0) return {};
+    // Four bytes a pixel, which the buffer below is sized for: another format's copy would run past its
+    // end, and a depth image needs the depth aspect.
+    switch (image.format) {
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32: break;
+    default: return {};
+    }
     Buffer out = Buffer::host_readable(gpu, VkDeviceSize{image.width} * image.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -746,7 +784,7 @@ std::vector<uint8_t> read_image(const Gpu& gpu, const Image& image) {
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
-    check(vkQueueSubmit2(gpu.queue, 1, &si, fence), "vkQueueSubmit2");
+    queue_submit(gpu, si, fence);
     wait_fence(gpu.device, fence, "a picture's copy");
     const auto* bytes = static_cast<const uint8_t*>(out.mapped);
     std::vector<uint8_t> pixels(bytes, bytes + out.size);

@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <span>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,13 @@ struct Gpu {
     // header: Vulkan takes only such data, and some drivers fail badly on another's or a damaged one.
     bool pipeline_cache_fits(const void* data, size_t size) const;
 };
+
+// vkQueueSubmit2, asked again for three seconds where the card has no memory for the work just now (on
+// Windows a submission is where a card that another program has filled says so: nothing of it has run
+// then, and it may go through once the frames before are done). `make_room` gives back what is only
+// kept for later. Any other failure, or no memory after that, ends the game as check does. From the
+// thread that owns the queue.
+void queue_submit(const Gpu& gpu, const VkSubmitInfo2& info, VkFence fence, const std::function<void()>& make_room = {});
 
 // Saving the pipeline cache and its keys: a save that fails is tried again later, but once
 // kTries in a row have failed (a read-only or full folder) not again this session.
