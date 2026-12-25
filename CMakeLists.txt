@@ -642,6 +642,9 @@ set_tests_properties(punchout_threads_test PROPERTIES TIMEOUT 300)
 add_test(NAME punchout_threads_test_shutdown COMMAND punchout_threads_test)
 set_tests_properties(punchout_threads_test_shutdown PROPERTIES TIMEOUT 300 ENVIRONMENT THREADS_TEST_LEAVE=shutdown
                      PASS_REGULAR_EXPRESSION "the game chose to power off: closing")
+add_test(NAME punchout_threads_test_cancel_main COMMAND punchout_threads_test)
+set_tests_properties(punchout_threads_test_cancel_main PROPERTIES TIMEOUT 300 ENVIRONMENT THREADS_TEST_LEAVE=cancel-main
+                     PASS_REGULAR_EXPRESSION "the game chose to power off: closing")
 add_test(NAME punchout_threads_test_restart COMMAND punchout_threads_test)
 set_tests_properties(punchout_threads_test_restart PROPERTIES TIMEOUT 300 ENVIRONMENT THREADS_TEST_LEAVE=restart
                      PASS_REGULAR_EXPRESSION "OSRestart started the program again(.|\n)*all passed")

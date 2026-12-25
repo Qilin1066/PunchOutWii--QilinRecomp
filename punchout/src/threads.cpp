@@ -174,7 +174,16 @@ void switch_to(Thread* next, bool leaving = false) {
     if (leaving) return;
     std::unique_lock l(g_lock);
     me->cv.wait(l, [me] { return me->go || me->cancelled; });
-    if (me->cancelled) throw ThreadCancelled{};
+    if (me->cancelled) {
+        // The main thread, cancelled by another: Wii Party's shut-down does so before
+        // OSShutdownSystem. It runs outside host_main, where ThreadCancelled is caught, and closing the
+        // window ended in a crash report: it never runs again, and waits here for the program's end.
+        if (me->guest == g_default_thread) {
+            l.unlock();
+            for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
+        }
+        throw ThreadCancelled{};
+    }
     me->go = false;
     l.unlock();
     set_interrupts_enabled(me->enabled);
