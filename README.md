@@ -300,4 +300,4 @@ Punch-Out!! itself, its code and data, belong to Nintendo and are not covered by
 - **The SDK's hardware-facing libraries are replaced natively:** OS, DVD, VI, WPAD (with its Bluetooth stack) and NAND. GX, AI, AX and DSP are lifted, with the GPU's command stream and the DSP's AX microcode emulated under them. The C/C++ runtime, the SDK's software libraries, THP, the HOME Button Menu, Audiokinetic Wwise and Next Level Games' engine are lifted with the game.
 - **Ground truth is Dolphin** running the original game, reaction timing included: cue-to-attack timing and dodge windows are behaviour in Punch-Out!!.
 
-See [`docs/`](docs/) for the roadmap and the analysis notes.
+See [`docs/`](docs/) for the roadmap and the analysis notes. Before changing anything, read [docs/shared-lessons.md](docs/shared-lessons.md): how faults are found, how improvements are judged, and what each fault taught, for all 18 sister ports.
