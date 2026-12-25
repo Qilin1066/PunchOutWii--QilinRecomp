@@ -87,6 +87,7 @@ struct Thread {
     uint32_t entry = 0;
     bool started = false, go = false;
     bool cancelled = false;  // under g_lock: wake a parked host so it can unwind
+    bool cancel_pending = false;  // cancelled by an interrupt's handler while it ran: it ends when the interrupt is over
     uint64_t sleep_generation = 0;
     std::condition_variable cv;
     std::vector<uint32_t> mutexes;  // held, for OSExitThread's unlock
@@ -179,6 +180,15 @@ void switch_to(Thread* next, bool leaving = false) {
     set_interrupts_enabled(me->enabled);
 }
 
+// A thread an interrupt's handler cancelled while it ran (OSCancelThread) ends as it gets the CPU
+// back with the interrupt over, its exit value left as it was, as the OS's cancel leaves it.
+void end_if_cancelled(Thread* t) {
+    if (t->cancel_pending && !in_interrupt()) {
+        t->cancel_pending = false;  // (once: what its end runs isn't cancelled again)
+        throw ThreadExit{rt::peek32(t->guest + kVal)};
+    }
+}
+
 // The running thread can't go on (it waits, is suspended, or has exited): run
 // another, or, with none ready, act as the OS's idle loop until an interrupt
 // readies one. Returns when this thread runs again (never if `leaving`).
@@ -190,9 +200,11 @@ void block(Cpu& c, bool leaving = false) {
                 unready(me);
                 me->state = kRunning;
                 store(me);
+                if (!leaving) end_if_cancelled(me);
                 return;
             }
             switch_to(next, leaving);
+            if (!leaving) end_if_cancelled(me);
             return;
         }
         if (deliver_interrupts_idle(c)) continue;
@@ -241,15 +253,29 @@ bool wake_waiters(uint32_t queue) {
     return true;
 }
 
-void sleep_on(Cpu& c, uint32_t queue) {
+void leave_queue(Thread* t) {
+    if (!t->waiting_on) return;
+    auto& q = g_waiters[t->waiting_on];
+    for (auto it = q.begin(); it != q.end(); ++it)
+        if (*it == t) {
+            q.erase(it);
+            break;
+        }
+}
+// The running thread put to sleep on `queue`; `block_now`: another runs from here (else the interrupt
+// whose handler this is switches at its end, preempt).
+void enqueue_self(Cpu& c, uint32_t queue, bool block_now) {
     Thread* me = g_current;
+    unready(me);  // (woken again already, by the same handler)
+    leave_queue(me);
     me->state = kWaiting;
     me->waiting_on = queue;
     store(me);
     g_waiters[queue].push_back(me);
     if (g_owned.contains(queue)) recompute_priorities();
-    block(c);
+    if (block_now) block(c);
 }
+void sleep_on(Cpu& c, uint32_t queue) { enqueue_self(c, queue, true); }
 
 // Switch to a thread readied by the running one, if it outranks it.
 void reschedule(Cpu& c) {
@@ -439,9 +465,13 @@ void OSSuspendThread(Cpu& c) {  // (thread) -> the suspend count before
     c.r[3] = static_cast<uint32_t>(was);
     if (was == 0) {
         if (t == g_current) {
-            t->state = kReady;  // ready, but held until resumed
+            if (t->state == kReady) unready(t);           // (woken by the same handler)
+            if (t->state != kWaiting) t->state = kReady;  // ready, but held until resumed
             store(t);
             recompute_priorities();
+            // In an interrupt's handler the switch waits for the handler's end (preempt): switched here,
+            // the next thread ran as if inside the interrupt, and nothing was delivered to it. (Wii Fit's.)
+            if (in_interrupt()) return;
             block(c);
             c.r[3] = static_cast<uint32_t>(was);
             return;
@@ -457,6 +487,7 @@ void OSYieldThread(Cpu& c) {
     // A yield is how the guest waits for others in a loop: a safe point, so an
     // interrupt (a read finishing, the retrace) can arrive, as it would mid-loop.
     deliver_interrupts(c);
+    if (in_interrupt()) return;  // (a handler's yield: the interrupt's end switches, if anything)
     Thread* me = g_current;
     Thread* best = best_ready();
     if (best && best->priority <= me->priority) {
@@ -480,16 +511,22 @@ void OSCancelThread(Cpu& c) {
     // (The main thread runs outside host_main, where ThreadExit is caught: said, as OSExitThread
     // says it, rather than ending the program on an exception nothing catches.)
     if (t == g_current && t->guest == g_default_thread) rt::fatal(&c, "the main thread cancelled itself (OSCancelThread)");
-    if (t == g_current) throw ThreadExit{rt::peek32(t->guest + kVal)};  // the OS's leaves the value alone
-    if (t->state == kReady) unready(t);
-    if (t->waiting_on) {
-        auto& q = g_waiters[t->waiting_on];
-        for (auto it = q.begin(); it != q.end(); ++it)
-            if (*it == t) {
-                q.erase(it);
-                break;
-            }
+    if (t == g_current) {
+        if (in_interrupt()) {
+            // An interrupt's handler (an alarm's) cancels the thread it interrupted. That thread's stack
+            // is under the handler's: unwound from here, the handler went no further, and no interrupt was
+            // delivered again (the game stood still). It ends when the interrupt is over, as the OS's
+            // reschedule at the interrupt's end leaves it; asleep or held, it wakes to end.
+            t->cancel_pending = true;
+            t->suspend = 0;
+            if (t->state == kWaiting) leave_queue(t);
+            if (t->state != kRunning) unready(t), make_ready(t);
+            return;
+        }
+        throw ThreadExit{rt::peek32(t->guest + kVal)};  // the OS's leaves the value alone
     }
+    if (t->state == kReady) unready(t);
+    leave_queue(t);
     // Unlock and wake without switching until cancellation is fully recorded.
     for (uint32_t m : std::vector(t->mutexes)) {
         release_mutex(t, m);
@@ -535,7 +572,7 @@ void OSJoinThread(Cpu& c) {
     c.r[3] = 1;
 }
 
-void OSSleepThread(Cpu& c) { sleep_on(c, c.r[3]); }
+void OSSleepThread(Cpu& c) { enqueue_self(c, c.r[3], !in_interrupt()); }  // (in a handler: at its end)
 void OSWakeupThread(Cpu& c) { wake_all(c, c.r[3]); }
 void OSInitThreadQueue(Cpu& c) {  // (also OSInitCond)
     rt::poke32(c.r[3], 0);
@@ -556,6 +593,7 @@ void OSSleepTicks(Cpu& c) {
     g_sleepers.push_back({time_base() + ticks, me->guest, generation, ++g_order});
     c.r[3] = me->guest;
     OSSuspendThread(c);
+    if (in_interrupt()) return;  // (a handler's: the interrupted thread sleeps from its end on, until the time)
     std::erase_if(g_sleepers, [generation](const Wake& wake) { return wake.generation == generation; });
     me->sleep_generation = 0;
 }
@@ -600,6 +638,9 @@ void OSInitMutex(Cpu& c) {
     std::memset(rt::guest_ptr(c.r[3]), 0, 0x18);
     g_waiters.erase(c.r[3]);
     g_owned.erase(c.r[3]);
+    // A mutex made again while a thread still held it is no longer that thread's: left on its list,
+    // the thread's end (or cancel) released it again later, taking it from whoever held it by then.
+    for (auto& entry : g_threads) std::erase(entry.second->mutexes, c.r[3]);
 }
 void lock_mutex(Cpu& c, uint32_t m) {
     Thread* me = g_current;
@@ -867,12 +908,17 @@ void run_on_host_thread(void (*fn)(void*), void* arg) {
 
 void preempt(Cpu& c) {
     if (!g_current) return;
+    end_if_cancelled(g_current);         // (the interrupts' work is over here)
+    if (g_current->state != kRunning) {  // a handler put it to sleep or suspended it
+        block(c);
+        return;
+    }
     Thread* best = best_ready();
     if (best && best->priority < g_current->priority) {
         make_ready(g_current);
         switch_to(best);
+        end_if_cancelled(g_current);
     }
-    (void)c;
 }
 
 void finish_thread(Cpu& c, uint32_t value) {
