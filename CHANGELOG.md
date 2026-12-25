@@ -19,6 +19,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: closing the app from the list of recent apps gives the game up to five seconds to finish what it is writing, also a save it was in the middle of.
 - The launcher (now version 42), on Linux: started from another launcher that is an AppImage, the build and the game no longer get that program's own libraries; the bundled compiler ignores a developer's include and library settings; when the system's security rules (SELinux, AppArmor) refuse to start the compiler, the message says so; on Bazzite and Fedora Atomic it suggests rpm-ostree for Vulkan, and a disc kept in the download folder is found again after the folder is moved.
 - Plainer words for discs of another region or revision: they aren't officially supported, and the message says what is known of them.
+- RecompLauncher shows a plain disc image (.iso) that matches Redump's record of the Europe/Australia disc, revision 1, as verified.
 
 ## [0.27.0] - 2026-12-25
 

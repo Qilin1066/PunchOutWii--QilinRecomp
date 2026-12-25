@@ -31,6 +31,13 @@
           "type": "file",
           "extensions": ["dol"]
         }
+      ],
+      "dumps": [
+        {
+          "name": "Punch-Out!! (Europe, Australia) (En,Fr,De,Es,It) (Rev 1)",
+          "size": 4699979776,
+          "crc32": "4d837073"
+        }
       ]
     },
     {
