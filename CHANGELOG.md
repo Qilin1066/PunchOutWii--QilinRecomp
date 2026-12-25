@@ -13,6 +13,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [0.27.1] - 2026-12-25
 
+- Saves: a save that a virus scanner, a cloud program or a backup has open is waited for (two seconds at most). If it is still held then, the game says on screen which file it is, and nothing writes over it, moves it or deletes it before the game has read it: your save stays as it is, and is there again at the next start. Before, a game could take it for damaged and make a new one over it.
+- Miis: the Mii collection the games share is no longer set aside as damaged, with starter Miis put in its place, because another program had it open as the game started.
 - Phones, tablets and iPads: leaving the game for another app or the home screen stops it properly again. The picture, the sound and the game's time stand still, after a save under way is finished (three seconds at most), your settings are written at once, and the game goes on where it was when you come back. The system's message that the app is leaving didn't reach the game before.
 - Android: closing the app from the list of recent apps gives the game up to five seconds to finish what it is writing, also a save it was in the middle of.
 - The launcher (now version 42), on Linux: started from another launcher that is an AppImage, the build and the game no longer get that program's own libraries; the bundled compiler ignores a developer's include and library settings; when the system's security rules (SELinux, AppArmor) refuse to start the compiler, the message says so; on Bazzite and Fedora Atomic it suggests rpm-ostree for Vulkan, and a disc kept in the download folder is found again after the folder is moved.

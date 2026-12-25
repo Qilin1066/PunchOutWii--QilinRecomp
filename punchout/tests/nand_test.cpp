@@ -6,6 +6,7 @@
 #include "threads.hpp"
 #include "save_history.hpp"
 #include "mii_db.hpp"
+#include "held_save_cases.hpp"
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -111,6 +112,37 @@ int main() {
     pending.clear();
     std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "save.dat");
     check(call("NANDCreate", path) == 0 && call("NANDCreate", path) == -6, "create and duplicate");
+#if defined(_WIN32)
+    {
+        constexpr uint32_t held_path = 0x80140000, held_info = held_path + 0x100, held_dir = held_path + 0x180, held_buffer = held_path + 0x200;
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(held_path)), "held.bin");
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(held_dir)), "/tmp");
+        held_cases::Game game;
+        game.create = [&] { return call("NANDCreate", held_path); };
+        game.type = [&] { return call("NANDGetType", held_path, held_buffer); };
+        game.remove = [&] { return call("NANDDelete", held_path); };
+        game.move = [&] { return call("NANDMove", held_path, held_dir); };
+        game.close = [&] { return call("NANDClose", held_info); };
+        game.open = [&](uint32_t mode) { return call("NANDOpen", held_path, held_info, mode); };
+        game.safe_open = [&] {
+            const int32_t started = call("NANDPrivateSafeOpenAsync", held_path, held_info, 3, held_buffer, 32, 123, block);
+            if (started != 0) return started;
+            const auto due = std::exchange(pending, {});
+            for (const auto& fn : due) fn(cpu);
+            return static_cast<int32_t>(last_callback_result);
+        };
+        game.read = [&](uint32_t size) {
+            const int32_t got = call("NANDRead", held_info, held_buffer, size);
+            return got > 0 ? std::string(reinterpret_cast<const char*>(rt::guest_ptr(held_buffer)), static_cast<size_t>(got)) : std::string();
+        };
+        game.write = [&](const std::string& bytes) {
+            std::memcpy(rt::guest_ptr(held_buffer), bytes.data(), bytes.size());
+            return call("NANDWrite", held_info, held_buffer, static_cast<uint32_t>(bytes.size()));
+        };
+        held_cases::run(game, folder / "nand", check);
+        callbacks = 0;
+    }
+#endif
     check(call("NANDOpen", path, info, 0) == -8 && call("NANDOpen", path, info, 4) == -8, "invalid open modes rejected");
     // A name a host would read as a separator or a drive never reaches the host's folders.
     std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(buffer)), "..\\..\\outside.dat");

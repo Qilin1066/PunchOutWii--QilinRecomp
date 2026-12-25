@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 
+#include "qilin/host/held_save.hpp"
 #include "qilin/host/paths.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
@@ -499,8 +500,15 @@ Raw random_mii(std::span<const uint8_t> db, std::mt19937& rng, int64_t unix_seco
 }
 
 // ---- files
-bool read_all(const fs::path& p, std::vector<uint8_t>& out) {
-    FILE* f = qilin::rt::open_file(p, "rb");
+// Waited for while another program holds it, `wait` at most; `unread`, if given, is set when the file is
+// there and still can't be opened: it may be good, and isn't to be taken for a damaged or missing one.
+constexpr std::chrono::milliseconds kStartWait{2000}, kMenuWait{250};  // (the settings menu's thread draws)
+static bool read_waiting(const fs::path& p, std::vector<uint8_t>& out, bool* unread, std::chrono::milliseconds wait) {
+    FILE* f = qilin::rt::open_file_waiting(p, "rb", wait);
+    if (unread) {
+        std::error_code ec;
+        *unread = !f && fs::status(p, ec).type() != fs::file_type::not_found;
+    }
     if (!f) return false;
     std::vector<uint8_t> loaded;
     uint8_t buf[65536];
@@ -520,6 +528,7 @@ bool read_all(const fs::path& p, std::vector<uint8_t>& out) {
     if (ok) out.swap(loaded);
     return ok;
 }
+bool read_all(const fs::path& p, std::vector<uint8_t>& out) { return read_waiting(p, out, nullptr, kStartWait); }
 
 bool write_all(const fs::path& p, std::span<const uint8_t> data) {
     const auto bytes = data.empty() ? std::string_view{} : std::string_view(reinterpret_cast<const char*>(data.data()), data.size());
@@ -620,10 +629,14 @@ std::vector<uint8_t> whole(std::vector<uint8_t> d) {
     d.resize(kFileSize, 0);
     return d;
 }
-bool read_valid(const fs::path& p, std::vector<uint8_t>& d) {
+bool read_valid(const fs::path& p, std::vector<uint8_t>& d, bool* unread = nullptr, std::chrono::milliseconds wait = kStartWait) {
     std::string why;
     std::error_code ec;
-    return fs::is_regular_file(p, ec) && read_all(p, d) && valid_database(d, why);
+    if (const fs::file_type type = fs::status(p, ec).type(); type != fs::file_type::regular) {
+        if (unread) *unread = type == fs::file_type::none;
+        return false;
+    }
+    return read_waiting(p, d, unread, wait) && valid_database(d, why);
 }
 bool has_database_header(std::span<const uint8_t> db) {
     return db.size() >= kDatabaseSize && be32(db, 0) == 0x524E4F44u && be32(db, kHiddenAt) == 0x524E4844u;
@@ -723,7 +736,9 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
         std::vector<uint8_t> own;
         std::error_code e;
         g_given_hidden.clear();
-        if (fs::is_regular_file(nand / kDatabasePath, e) && read_all(nand / kDatabasePath, own)) g_given_hidden = hidden_part(own);
+        if (!fs::is_regular_file(nand / kDatabasePath, e)) return;
+        // (Its copy can't be read: not known, which no hidden part equals, so that the shared ones are kept.)
+        g_given_hidden = read_all(nand / kDatabasePath, own) ? hidden_part(own) : std::vector<uint8_t>{0};
     };
     const SharedWriteLock lock(shared_dir);
     if (!lock) {
@@ -736,6 +751,17 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     fs::create_directories(target.parent_path(), ec);
+
+    // A database another program holds (a virus scanner, a cloud folder) for longer than it is waited for is
+    // left as it is, said on screen, and this start changes nothing: a good one was set aside as damaged,
+    // and starter Miis took its place.
+    const auto leave = [&](const fs::path& held) {
+        log("Miis: " + qilin::utf8_path(held) + " can't be opened (another program holds it): left as it is, and this game "
+            "plays with its own Miis this time");
+        qilin::saves::unread_saves().add(held);
+        keep_own();
+    };
+    bool unread = false;
 
     // 0. The game's copy restored from its save history (Game, Previous saves): its Miis become the
     // shared ones. Step 4 put the shared ones back over it (filing the restored copy in the history
@@ -756,7 +782,12 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
 
     // 2. No shared database yet, or a damaged one.
     std::vector<uint8_t> shared;
-    if (!read_valid(file, shared)) {
+    if (!read_valid(file, shared, &unread)) {
+        if (unread) {
+            // (A game with no database of its own yet is given one to go on with; the shared one replaces it.)
+            if (std::error_code own_ec; fs::status(target, own_ec).type() == fs::file_type::not_found) (void)write_all(target, starter_database());
+            return leave(file);
+        }
         // Set aside, or left alone: one that couldn't be moved (held open by another program) was
         // said to be set aside all the same, and then replaced below, kept nowhere.
         bool in_the_way = false;
@@ -775,7 +806,9 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
             }
         }
         std::vector<uint8_t> own;
-        if (read_valid(target, own) && count_miis(own) > 0) {
+        const bool own_valid = read_valid(target, own, &unread);
+        if (unread) return leave(target);
+        if (own_valid && count_miis(own) > 0) {
             shared = whole(own);
             log("Miis: this game's " + std::to_string(count_miis(own)) + " Miis are now shared with the other games");
         } else {
@@ -803,7 +836,8 @@ void prepare(const fs::path& nand, const fs::path& data_folder, const fs::path& 
     // earlier version) goes to the game's save history first.
     shared = whole(std::move(shared));
     std::vector<uint8_t> own;
-    const bool have = fs::is_regular_file(target, ec) && read_all(target, own);
+    const bool have = fs::is_regular_file(target, ec) && read_waiting(target, own, &unread, kStartWait);
+    if (unread) return leave(target);
     if (!have || own != shared) {
         std::string error;
         if (have && count_miis(own) > 0 && !std::equal(own.data(), own.data() + std::min<size_t>(own.size(), kHiddenAt), shared.data()) &&
@@ -842,7 +876,14 @@ void game_wrote(const Log& log) {
     const std::vector<uint8_t> game_hidden = hidden_part(whole(game));
     if (!g_given_hidden.empty() && game_hidden == g_given_hidden) return;
     std::vector<uint8_t> out = whole(game);
-    if (read_valid(shared_file(g_shared_dir), shared)) {
+    bool unread = false;
+    const bool there = read_valid(shared_file(g_shared_dir), shared, &unread);
+    if (unread) {
+        log("Miis: " + qilin::utf8_path(shared_file(g_shared_dir)) + " can't be opened (another program holds it): left as it is, and the game's "
+            "change isn't shared");
+        return;
+    }
+    if (there) {
         shared = whole(shared);
         if (!g_given_hidden.empty() && hidden_part(shared) != g_given_hidden) {
             log("Miis: the shared database's hidden Miis changed while the game ran (another game, or an import): kept, "
@@ -861,7 +902,12 @@ void game_wrote(const Log& log) {
 std::vector<uint8_t> load_shared(const fs::path& shared_dir) {
     std::lock_guard hold(g_lock);
     std::vector<uint8_t> d;
-    return read_valid(shared_file(shared_dir), d) ? whole(d) : starter_database();
+    bool unread = false;
+    if (read_valid(shared_file(shared_dir), d, &unread, kMenuWait)) return whole(d);
+    // (Held by another program: the game's own copy shows the same Miis; what is changed is put into the
+    // shared one once that can be read, save_shared_edits.)
+    if (unread && !g_nand.empty() && read_valid(g_nand / kDatabasePath, d, nullptr, kMenuWait)) return whole(d);
+    return starter_database();
 }
 
 bool save_shared(const fs::path& shared_dir, std::span<const uint8_t> db, std::string& error) {
@@ -876,7 +922,12 @@ bool save_shared(const fs::path& shared_dir, std::span<const uint8_t> db, std::s
         return false;
     }
     std::vector<uint8_t> out;
-    if (!read_valid(shared_file(shared_dir), out)) out = empty_database();
+    bool unread = false;
+    if (!read_valid(shared_file(shared_dir), out, &unread, kMenuWait)) out = empty_database();
+    if (unread) {
+        error = qilin::utf8_path(shared_file(shared_dir)) + " can't be opened (another program may have it open): try again in a moment";
+        return false;
+    }
     out = whole(out);
     std::copy(db.begin(), db.begin() + kHiddenAt, out.begin());
     seal(out);
@@ -898,7 +949,12 @@ bool save_shared_edits(const fs::path& shared_dir, std::span<const uint8_t> orig
         return false;
     }
     std::vector<uint8_t> current;
-    if (!read_valid(shared_file(shared_dir), current)) current = starter_database();
+    bool unread = false;
+    if (!read_valid(shared_file(shared_dir), current, &unread, kMenuWait)) current = starter_database();
+    if (unread) {
+        error = qilin::utf8_path(shared_file(shared_dir)) + " can't be opened (another program may have it open): try again in a moment";
+        return false;
+    }
     current = whole(std::move(current));
     auto merged = current;
     for (unsigned i = 0; i < kSlots; ++i) {
@@ -922,7 +978,12 @@ bool save_shared_edits(const fs::path& shared_dir, std::span<const uint8_t> orig
 bool export_shared(const fs::path& shared_dir, fs::path& written, std::string& error) {
     std::lock_guard hold(g_lock);
     std::vector<uint8_t> d;
-    if (!read_valid(shared_file(shared_dir), d)) {
+    bool unread = false;
+    if (!read_valid(shared_file(shared_dir), d, &unread, kMenuWait)) {
+        if (unread) {
+            error = qilin::utf8_path(shared_file(shared_dir)) + " can't be opened (another program may have it open): try again in a moment";
+            return false;
+        }
         error = "there is no shared Mii database yet (it is made when a game starts)";
         return false;
     }

@@ -25,6 +25,13 @@ symlinked paths. A request that cannot be carried out is reported before
 boot and set aside as `restore-save.failed.txt`, so the next start plays the
 current save instead of stopping at the same request again.
 
+A save another program holds (a virus scanner, a cloud folder, a backup) is
+waited for, two seconds at most. The game is then told ACCESS, never that the
+save isn't there; the player is told on screen; and writing, moving and
+deleting it are refused until the game has read it
+(`host/include/qilin/host/held_save.hpp`, the same file in the sister ports).
+The shared Mii database held so is left as it is for that start.
+
 This is file history. A multi-file game's transaction boundaries are not
 inferred, and this is not a general NAND save-state system. Each entry shows
 which file will be restored and its backup time (the computer's own time).

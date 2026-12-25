@@ -118,7 +118,15 @@ bool plain_path(const fs::path& root, const fs::path& relative) {
 // `why`, if given: the system's error when the copy fails (a full disk, say).
 bool copy_flushed(const fs::path& from, const fs::path& to, std::string& error, std::error_code* why = nullptr) {
     std::error_code ec;
+    // Waited for while another program holds it (a virus scanner, a sync client), and then kept open, so that
+    // nothing takes it from under the copy: the copy failed, and the save or delete waiting on it with it.
+    FILE* source = qilin::rt::open_file_waiting(from, "rb");
+    if (!source) {
+        if (why) *why = std::make_error_code(std::errc::permission_denied);
+        return fail(error, "cannot open the save to copy it (another program may have it open)");
+    }
     fs::copy_file(from, to, fs::copy_options::none, ec);
+    std::fclose(source);
     if (ec) {
         const std::error_code copy_error = ec;
         if (why) *why = copy_error;
@@ -129,7 +137,7 @@ bool copy_flushed(const fs::path& from, const fs::path& to, std::string& error, 
     // backup) was copied read-only and couldn't be opened to flush, so it could be neither kept (nor
     // then deleted by the game) nor restored.
     fs::permissions(to, fs::perms::owner_write, fs::perm_options::add, ec);
-    FILE* f = qilin::rt::open_file(to, "r+b");
+    FILE* f = qilin::rt::open_file_waiting(to, "r+b");
     if (!f) { fs::remove(to, ec); return fail(error, "cannot flush save copy"); }
     errno = 0;
     bool ok = qilin::rt::sync_file(f);

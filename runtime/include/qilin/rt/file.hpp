@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -76,6 +77,11 @@ inline size_t read_file_to_guest(FILE* file, void* out, size_t bytes) {
     }
     return done;
 }
+// open_file, waited for while another program holds the file (Windows: a virus scanner, a sync client, a
+// backup reading it), for `limit` at most: a save was taken for one that isn't there. A file that isn't
+// there, or may not be opened, is answered at once.
+FILE* open_file_waiting(const std::filesystem::path& path, const char* mode,
+                        std::chrono::milliseconds limit = std::chrono::milliseconds{2000});
 // `from` renamed over `to`, the rename itself on the disk before it returns (MoveFileEx's write
 // through on Windows, the folder synced elsewhere): a file synced and swapped in this way is the
 // new one after a power cut that follows, not the one it replaced. ec as std::filesystem::rename's.

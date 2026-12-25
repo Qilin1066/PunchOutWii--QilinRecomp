@@ -9,6 +9,7 @@
 // instructions), on the bit-fields of RFLiCharData (RFLi_Types.h) as the
 // compiler lays them out: the first field in the top bits of its halfword.
 #include "mii_db.hpp"
+#include "held_save_cases.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -548,7 +549,7 @@ int main() {
         mii::prepare(play / "nand", play, shared, log);
         if (held) std::fclose(held);
         bool told = false;
-        for (const std::string& line : said) told = told || line.find("can't be set aside") != std::string::npos;
+        for (const std::string& line : said) told = told || line.find("left as it is") != std::string::npos;
         check(told && file(shared_db) == s && file(aside) == previous_aside,
               "held throughout, the shared database and last recovery copy are preserved");
 #endif
@@ -634,6 +635,48 @@ int main() {
               "a save can retry once the database lock is released");
 #endif
     }
+
+#if defined(_WIN32)
+    {
+        // The shared database held by another program (a virus scanner, a cloud folder) as a game starts: a good
+        // one was set aside as damaged once it was let go, and starter Miis put in its place.
+        const fs::path home = folder / "held-miis", shared = home / "miis", first = home / "first", second = home / "second";
+        const auto log = [](const std::string&) {};
+        const auto bytes_of = held_cases::text_of;
+        mii::prepare(first / "nand", first, shared, log);
+        std::vector<uint8_t> db = mii::load_shared(shared);
+        mii::Raw renamed = mii::slot(db, 0);
+        mii::set_name(renamed, u"Theirs");
+        mii::put_slot(db, 0, renamed);
+        mii::seal(db);
+        std::string error;
+        check(mii::save_shared(shared, db, error), "held: a shared database with the player's own Mii");
+        mii::prepare(first / "nand", first, shared, log);
+        const fs::path file = mii::shared_file(shared);
+        const std::string before = bytes_of(file);
+        fs::path damaged = file;
+        damaged += ".damaged";
+        {
+            held_cases::Held held(file);
+            std::thread release([&] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); held.release(); });
+            mii::prepare(second / "nand", second, shared, log);
+            release.join();
+            check(bytes_of(file) == before && !fs::exists(damaged) && bytes_of(second / "nand" / mii::kDatabasePath) == before,
+                  "held: for a moment, it is waited for, and the game gets its Miis");
+        }
+        {
+            held_cases::Held held(file);
+            mii::prepare(first / "nand", first, shared, log);
+            check(qilin::saves::unread_saves().take_note().find("RFL_DB.dat") != std::string::npos, "held: for longer, the player is told");
+            check(mii::load_shared(shared) == db, "held: the Mii page shows the game's own copy, not the starters");
+            std::vector<uint8_t> edited = db;
+            check(!mii::save_shared_edits(shared, db, edited, error) && error.find("can't be opened") != std::string::npos,
+                  "held: and saves nothing over what it can't read");
+        }
+        check(bytes_of(file) == before && !fs::exists(damaged) && bytes_of(first / "nand" / mii::kDatabasePath) == before,
+              "held: the shared database and the game's copy are as they were");
+    }
+#endif
 
     std::error_code ec;
     fs::remove_all(folder, ec);
