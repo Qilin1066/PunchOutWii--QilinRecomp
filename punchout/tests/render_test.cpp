@@ -2888,20 +2888,33 @@ void copy_filters(Target& t, Stream& st) {
     }
 }
 
-// Gamma 1.7 and 2.2: 255 (n / 255)^(1 / gamma), to the nearest (observed). 30, 100, 200: 72.4, 147.0, 221.0 and 96.4, 166.6, 228.3.
+// Gamma: the shader's curve, seen in copies to the frame buffer; a texture copy's command has the same bits, which the recorder
+// leaves out.
 void copy_gamma(Target& t, Stream& st) {
-    CopyCases c(t, st, 0);
-    c.patch(0x1E64C8FFu);
-    c.copy(6), c.look("1.0", 30, 100, 200, 255);
-    c.copy(6, CopyCases::kGamma17), c.look("1.7", 72, 147, 221, 255);
-    c.copy(6, CopyCases::kGamma22), c.look("2.2", 96, 167, 228, 255);
-    // Luma after gamma: 6336 + 21543 + 5700 = 33579: 131.2 + 16.
-    c.copy(1, CopyCases::kGamma22 | CopyCases::kIntensity), c.look("2.2, then luma", 147, 147, 147, 147);
-    c.patch(0x00FF00FFu), c.copy(6, CopyCases::kGamma22), c.look("2.2 of nothing and of all", 0, 255, 0, 255);
-    // Gamma after the filter: 200 and black by halves is 100, then 167 (the other way 114).
-    c.patch(0x000000FFu), c.paint(-4, 10, 40, 1, 0xC8C8C8FFu), c.weights(32, 32, 0);
-    c.copy(6, CopyCases::kGamma22), c.look("2.2 after the filter", 167, 167, 167, 255, 4, 11);
-    c.finish("copies with gamma");
+    {
+        CopyCases c(t, st, 0);
+        c.patch(0x1E64C8FFu);
+        c.copy(6), c.look("1.0", 30, 100, 200, 255);
+        c.copy(6, CopyCases::kGamma17), c.look("1.7's bits", 30, 100, 200, 255);
+        c.copy(6, CopyCases::kGamma22), c.look("2.2's bits", 30, 100, 200, 255);
+        c.finish("texture copies, which have no gamma");
+    }
+    struct Case { const char* what; uint32_t bits; int r, g, b, mixed; };
+    for (const Case& k : {Case{"1.0", 0, 30, 100, 200, 100}, Case{"1.7", CopyCases::kGamma17, 72, 147, 221, 147}, Case{"2.2", CopyCases::kGamma22, 96, 167, 228, 167}}) {
+        CopyCases c(t, st, 0);
+        stream_quad(st, 0, 0, 100, 100, -0.5f, 0x1E64C8FFu), stream_quad(st, 100, 0, 200, 100, -0.5f, 0x00FF00FFu);
+        // After the filter: 200 and black by halves is 100, then 167 at 2.2 (the other way 114).
+        stream_quad(st, 200, 50, 300, 51, -0.5f, 0xC8C8C8FFu), c.weights(32, 32, 0);
+        st.bp(0x49, 0), st.bp(0x4A, 639u | (527u << 10)), st.bp(0x4B, kXfb >> 5), st.bp(0x4D, 640 / 16), st.bp(0x4E, 256);
+        st.bp(0x52, 1u << 14 | 1u << 11 | k.bits);
+        c.weights(0, 64, 0);
+        st.send();
+        const auto px = t.shown();
+        check(near(at(px, 50, 50), k.r, k.g, k.b, 0) && near(at(px, 150, 50), 0, 255, 0, 0) && near(at(px, 250, 50), k.mixed, k.mixed, k.mixed, 0),
+              std::string("a frame buffer copy with gamma ") + k.what + ": " + rgb(at(px, 50, 50)) + ", nothing and all " + rgb(at(px, 150, 50)) +
+                  ", after the filter " + rgb(at(px, 250, 50)));
+    }
+    stream_begin(st);
 }
 
 // True colour (Renderer::set_true_color): RGBA6 keeps eight bits, and the copies in 16 bits aren't narrowed.
