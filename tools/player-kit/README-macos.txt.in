@@ -180,6 +180,7 @@ changed. A failed build leaves the working game as it was; the one before a
 new build is kept as work/@EXE@.previous until the new one has run and
 closed normally. "Build again from scratch" compiles everything anew.
 
-Before the game writes a save, the copy it replaces is kept: up to five of
-each save file. The settings menu's Game page, Previous saves, restores one
-and restarts (backing up the current save first).
+Before the game writes a save, the copy it replaces is kept: the newest five
+of each save file, and the newest of each of the seven days before them, so
+a save can go back a day or a week. The settings menu's Game page, Previous
+saves, restores one and restarts (backing up the current save first).

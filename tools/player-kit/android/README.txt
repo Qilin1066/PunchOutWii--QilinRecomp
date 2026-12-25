@@ -49,7 +49,9 @@ Remote held sideways, as the game is played: the stick on the left is the
 cross pad (left and right dodge, up blocks, down ducks), 1 and 2
 on the right punch with the left and right hand, A above them throws a star
 punch, and -, Home and + are along the top. A touch on the picture moves the
-pointer only; switch Tap to A to have it press A as well. Tap Settings in-game for the touch-operated settings menu. Controls & setup
+pointer only; switch Tap to A to have it press A as well. Tap Settings in-game, or go Back, for the touch-operated
+settings menu, which has Quit the game too. The touch controls step aside while you use a controller and come back at the
+next touch; the start screen sets their size and opacity, or switches them off. Controls & setup
 help has the details. The game's reset, and restoring a save, close the
 game for a moment; it opens again by itself.
 
@@ -101,7 +103,9 @@ the copies kept from before each save, and the settings) into one zip you
 keep wherever you choose, before uninstalling or to keep a copy.
 Import saves puts such a zip back (after reinstalling, or on another phone):
 the saves it holds replace those here, and the game uses them when it next
-starts.
+starts. What it replaces is kept until the next import: Import saves, Undo
+the last import puts it back. Remove the game from this device frees the
+disc's copy and keeps the saves.
 
 Source: https://github.com/Qilin1066/PunchOutWii--QilinRecomp
 The release's matching source archive/tag includes the runtime and build
