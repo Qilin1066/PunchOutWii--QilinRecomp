@@ -166,9 +166,21 @@ target_link_libraries(qilin_dol PUBLIC qilin_paths PRIVATE qilin_warnings)
 # points nowhere) so its test programs stay out of the build; its CHD library
 # is never built (nothing links it). Runtime code: no std::format.
 include(FetchContent)
-FetchContent_Declare(libchdr
-    URL https://github.com/rtissera/libchdr/archive/93d8c239ff0d4e8d7722985992649fce12d2463b.tar.gz
-    URL_HASH SHA256=f38fb1b3e907c8927271a57ad6e3c02347eaa2d5803f910880b4b3c3021b3657
+include(cmake/fetch_file.cmake)
+# A pinned archive for FetchContent's `name`, downloaded by qilin_fetch_file (which tries again after
+# a pause: FetchContent's own tries stop at the first refusal by the server) unless its source is given.
+function(qilin_fetch_archive name url sha256)
+    string(TOUPPER ${name} upper)
+    set(archive "${CMAKE_BINARY_DIR}/third_party/${name}.tar.gz")
+    if(NOT FETCHCONTENT_SOURCE_DIR_${upper})
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/third_party")
+        qilin_fetch_file(${url} "${archive}" ${sha256})
+    endif()
+    FetchContent_Declare(${name} URL "${archive}" URL_HASH SHA256=${sha256} ${ARGN})
+endfunction()
+qilin_fetch_archive(libchdr
+    https://github.com/rtissera/libchdr/archive/93d8c239ff0d4e8d7722985992649fce12d2463b.tar.gz
+    f38fb1b3e907c8927271a57ad6e3c02347eaa2d5803f910880b4b3c3021b3657
     SOURCE_SUBDIR no-cmake)
 FetchContent_MakeAvailable(libchdr)
 set(qilin_saved_shared ${BUILD_SHARED_LIBS})
@@ -179,9 +191,9 @@ set(WITH_LZMA_ASM OFF CACHE BOOL "" FORCE)  # plain C: no assembler needed on an
 add_subdirectory(${libchdr_SOURCE_DIR} ${libchdr_BINARY_DIR} EXCLUDE_FROM_ALL SYSTEM)
 set(BUILD_SHARED_LIBS ${qilin_saved_shared})
 # bzip2 is a separate dependency for WIA and RVZ. Build the library only.
-FetchContent_Declare(bzip2
-    URL https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
-    URL_HASH SHA256=ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+qilin_fetch_archive(bzip2
+    https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+    ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
     SOURCE_SUBDIR no-cmake)
 FetchContent_MakeAvailable(bzip2)
 add_library(qilin_bzip2 STATIC
@@ -213,7 +225,6 @@ set_target_properties(qilin_compressed PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # downloads' LICENSES folder (libchdr's LICENSE.txt, the LZMA SDK's LICENSE and
 # miniz's notice at the top of miniz.c are in ${libchdr_SOURCE_DIR}).
 set(QILIN_ZSTD_LICENSE "${CMAKE_BINARY_DIR}/_deps/zstd-LICENSE.txt")
-include(cmake/fetch_file.cmake)
 qilin_fetch_file(https://raw.githubusercontent.com/facebook/zstd/v1.5.7/LICENSE "${QILIN_ZSTD_LICENSE}"
                  7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8)
 
@@ -338,9 +349,9 @@ if(QILIN_HOST)
     # theirs: the same commit (v1.93.0), its core and its SDL3 and Vulkan
     # backends, fetched and pinned. Its Vulkan backend loads its functions
     # through volk (no prototypes).
-    FetchContent_Declare(imgui
-        URL https://github.com/ocornut/imgui/archive/c1aaac65e896a45f81f47a4d68f9959e0f86c859.tar.gz
-        URL_HASH SHA256=b3d8f99838bb3ff05e14185562345f85e00c032da4d8fc277608d7898d847114)
+    qilin_fetch_archive(imgui
+        https://github.com/ocornut/imgui/archive/c1aaac65e896a45f81f47a4d68f9959e0f86c859.tar.gz
+        b3d8f99838bb3ff05e14185562345f85e00c032da4d8fc277608d7898d847114)
     FetchContent_MakeAvailable(imgui)
     add_library(qilin_imgui STATIC
         ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp
