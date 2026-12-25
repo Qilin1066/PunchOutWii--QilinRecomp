@@ -11,6 +11,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-25
+
 - Closing the window, the menu's Quit and Ctrl+C can no longer end in a crash report when a game's own shut-down cancels its main thread first (from Wii Party).
 - Android: importing saves is all or nothing. If the phone runs full or a file can't be replaced half-way, the saves you had are put back, and a folder where a save belongs is left alone; Undo also takes away the files the import had added.
 - Saves: a disk that fills up while a save is being finished is told to the game as a full console.
