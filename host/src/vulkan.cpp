@@ -437,6 +437,9 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         qci.queueCount = 1;
         qci.pQueuePriorities = &priority;
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        // What `discard` becomes in shaders built for Vulkan 1.3. Every 1.3 device has it, but it has to
+        // be asked for.
+        f13.shaderTerminateInvocation = VK_TRUE;
         for (const auto& r : kRequired13) f13.*r.f13 = VK_TRUE;
         // The shaders' discard is SPIR-V's demote to a helper invocation (glslang's for Vulkan 1.3): a
         // feature every 1.3 device has, but one to enable (VUID-VkShaderModuleCreateInfo-pCode-08740).
