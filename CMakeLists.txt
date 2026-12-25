@@ -429,7 +429,7 @@ if(QILIN_HOST)
     set_tests_properties(qilin_padtest PROPERTIES SKIP_RETURN_CODE 77)
     # The game's renderer end to end, without the game: GX register writes through
     # the recorder and renderer, the frame read back (skipped without Vulkan 1.3).
-    add_executable(punchout_render_test punchout/tests/render_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/texture.cpp
+    add_executable(punchout_render_test punchout/tests/render_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp
                    punchout/src/renderer.cpp punchout/src/interp.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
     target_include_directories(punchout_render_test PRIVATE punchout/src)
     target_link_libraries(punchout_render_test PRIVATE qilin_host qilin_rt qilin_warnings)
@@ -666,7 +666,7 @@ add_test(NAME punchout_settings_test COMMAND punchout_settings_test)
 # (The recorder's texture packs read and write PNG files through the host layer.)
 if(TARGET qilin_host)
     add_executable(punchout_enhance_test punchout/tests/enhance_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp
-                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
+                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
     target_include_directories(punchout_enhance_test PRIVATE punchout/src host/include)
     target_link_libraries(punchout_enhance_test PRIVATE qilin_host qilin_rt qilin_warnings)
     qilin_tool(punchout_enhance_test)
@@ -750,7 +750,7 @@ if(Python3_FOUND)
 endif()
 
 # The game's runtime: everything in punchout but the code lifted from main.dol.
-set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
+set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
 if(ANDROID)
     list(APPEND punchout_runtime_sources punchout/src/android_touch.cpp)  # the app's touch controls and their JNI natives
 endif()
@@ -827,7 +827,7 @@ if(QILIN_GAME_DOL)
     endif()
     target_compile_definitions(punchout PRIVATE PUNCHOUT_VERSION="${PROJECT_VERSION}")
     # Our own sources get the warning set; the lifter's output doesn't (unused labels and locals).
-    set_source_files_properties(punchout/src/main.cpp punchout/src/mii_db.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/settings.cpp punchout/src/latency.cpp
+    set_source_files_properties(punchout/src/main.cpp punchout/src/mii_db.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/settings.cpp punchout/src/latency.cpp
         PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4;/permissive-,-Wall;-Wextra;-Wpedantic;-Wshadow>")
     # The renderer writes Vulkan structures {sType} with the rest zeroed, as the host layer does.
     set_source_files_properties(punchout/src/renderer.cpp punchout/src/menu.cpp
@@ -840,7 +840,20 @@ if(QILIN_GAME_DOL)
         # (cmake --build --parallel runs projects side by side, not one project's files).
         # Bounded: a lifted file's compiler takes up to about 1 GB, and unbounded /MP with several
         # builds at once ran a 32 GB PC out of memory (Mario Kart's and Simpsons' measurement).
-        set(QILIN_MSVC_MP 6 CACHE STRING "Files of the game MSVC compiles at once (/MP<n>)")
+        # So as many as the memory holds beside 3 GB for Windows and Visual Studio, six at most, and
+        # no more than the processor has threads.
+        cmake_host_system_information(RESULT qilin_memory_mb QUERY TOTAL_PHYSICAL_MEMORY)
+        cmake_host_system_information(RESULT qilin_mp QUERY NUMBER_OF_LOGICAL_CORES)
+        math(EXPR qilin_mp_memory "(${qilin_memory_mb} - 3000) / 1000")
+        foreach(qilin_most ${qilin_mp_memory} 6)
+            if(qilin_mp GREATER qilin_most)
+                set(qilin_mp ${qilin_most})
+            endif()
+        endforeach()
+        if(qilin_mp LESS 1)
+            set(qilin_mp 1)
+        endif()
+        set(QILIN_MSVC_MP ${qilin_mp} CACHE STRING "Files of the game MSVC compiles at once (/MP<n>)")
         if(CMAKE_GENERATOR MATCHES "Visual Studio")
             target_compile_options(punchout PRIVATE /MP${QILIN_MSVC_MP})
         endif()
@@ -1007,6 +1020,13 @@ target_include_directories(punchout_save_history_test PRIVATE punchout/src)
 target_link_libraries(punchout_save_history_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_save_history_test)
 add_test(NAME punchout_save_history_test COMMAND punchout_save_history_test)
+
+# The names of texture packs made for Dolphin (pack_names.hpp).
+add_executable(punchout_pack_names_test punchout/tests/pack_names_test.cpp punchout/src/pack_names.cpp)
+target_include_directories(punchout_pack_names_test PRIVATE punchout/src host/include runtime/include)
+target_link_libraries(punchout_pack_names_test PRIVATE qilin_warnings)
+qilin_tool(punchout_pack_names_test)
+add_test(NAME punchout_pack_names_test COMMAND punchout_pack_names_test)
 
 # The GPU command stream's scan (the display lists copied as called): in pieces as a byte at a time.
 add_executable(punchout_command_scan_test punchout/tests/command_scan_test.cpp)

@@ -6,6 +6,8 @@
 // and 14-bit indices into a palette in TMEM; CMPR as 2x2 DXT1-like blocks
 // with the console's own blends.
 #include "texture.hpp"
+
+#include "pack_names.hpp"
 #include "recorder.hpp"
 
 #include <algorithm>
@@ -767,7 +769,9 @@ struct PackFile {
     std::vector<PackLevel> mips;
     bool operator==(const PackFile&) const = default;
 };
-using PackFiles = std::unordered_map<PackId, PackFile, PackIdHash>;
+struct PackFiles : std::unordered_map<PackId, PackFile, PackIdHash> {
+    bool foreign = false;  // some have the names of pack_names.hpp: textures are looked for by those too
+};
 
 // A replacement made ready: every level, the largest first.
 struct Replacement {
@@ -1056,7 +1060,9 @@ private:
             if (!it->is_regular_file(entry_error)) continue;
             PackId id;
             unsigned level = 0;
-            if (!parse_pack_name(utf8(it->path().filename()), id, &level)) {
+            if (const std::string name = utf8(it->path().filename()); parse_foreign_pack_name(name, id)) {
+                files->foreign = true;
+            } else if (!parse_pack_name(name, id, &level)) {
                 ++others;
                 continue;
             }
@@ -1347,6 +1353,12 @@ bool pack_texture(Texture& t, PackId& id, unsigned format, uint32_t address, con
     if (!g_packs.dump.empty() && kFormatNames[format]) dump_texture(t, id, format, address);
     if (!g_packs.files) return false;
     const PackFile* file = pack_file(id);
+    if (!file && g_packs.files->foreign) {  // a pack's with the other names (pack_names.hpp)
+        const PackId other = foreign_pack_id(format, t.width, t.height, data, texture_bytes(format, t.width, t.height), palette, palette_bytes);
+        auto at = g_packs.files->find(other);
+        if (at == g_packs.files->end()) at = g_packs.files->find(foreign_any_palette(other));
+        if (at != g_packs.files->end()) id = at->first, file = &at->second;
+    }
     if (!file) return false;
     // Read ahead (texture_preload): made ready now, so the first frame that draws it has it.
     if (g_packs.preloaded && !g_packs.ready.contains(id)) {
@@ -1524,7 +1536,7 @@ void packs_retry_deferred(PackWorker* w) {
 // gone are made again, and those whose replacement was still being read (asked again under the new
 // generation); the replacements read and the textures drawn from them stay.
 void packs_reread(const PackFiles& now, const std::vector<PackId>& failed_dumps, Frame& frame) {
-    std::unordered_set<PackId, PackIdHash> changed;
+    std::unordered_set<PackId, PackIdHash> changed, again;  // (again: decoded again, its replacement kept)
     size_t gone = 0;
     for (const auto& [id, file] : now)
         if (const auto o = g_packs.files->find(id); o == g_packs.files->end() || !(o->second == file)) changed.insert(id);
@@ -1542,6 +1554,10 @@ void packs_reread(const PackFiles& now, const std::vector<PackId>& failed_dumps,
         for (const auto& [key, e] : g_cache)
             if (e.pack.palette && any_palette.contains(e.pack.texture)) changed.insert(e.pack);
     }
+    // Files with the other names (pack_names.hpp): which textures they are for isn't known until one is
+    // decoded, so all are, once.
+    if (!changed.empty() && (now.foreign || g_packs.files->foreign))
+        for (const auto& [key, e] : g_cache) again.insert(e.pack);
     for (const PackId& id : g_packs.requested)
         if (!g_packs.ready.contains(id)) changed.insert(id);
     for (const PackId& id : changed) {
@@ -1558,7 +1574,7 @@ void packs_reread(const PackFiles& now, const std::vector<PackId>& failed_dumps,
         changed.insert(id);
     }
     for (auto it = g_cache.begin(); it != g_cache.end();)
-        if (changed.contains(it->second.pack)) {
+        if (changed.contains(it->second.pack) || again.contains(it->second.pack)) {
             frame.released.push_back(it->second.id);
             it = g_cache.erase(it);
         } else {
