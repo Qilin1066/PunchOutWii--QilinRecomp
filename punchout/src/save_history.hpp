@@ -5,7 +5,8 @@
 #include <vector>
 namespace punchout {
 struct SaveBackup { std::filesystem::path file; std::string label; };
-// Keep the five most recent pre-write copies per NAND file.
+// Keep the five most recent pre-write copies per NAND file, and the newest of each of the seven days
+// before them.
 bool backup_save(const std::filesystem::path& nand, const std::filesystem::path& file, std::string& error);
 std::vector<SaveBackup> save_backups(const std::filesystem::path& folder);
 // A restore is applied on the next start, before any guest file is opened; apply_save_restore also

@@ -316,6 +316,36 @@ int main() {
         check(sorted.size() == 2 && sorted[0].file == z && sorted[1].file == a,
               "backups with matching timestamps have a stable path order");
     }
+    {
+        // Besides the newest five, the newest copy of each of the seven days before is kept: a game that
+        // saves often left only the last session's.
+        const fs::path daily = nand / "title/game/daily.dat", history = folder / "save-backups/title/game/daily.dat.history";
+        fs::create_directories(history);
+        const long long now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto name = [&](int days_ago) {
+            char text[32];
+            std::snprintf(text, sizeof text, "%020lld-000000.bak", now - days_ago * 86400LL * 1000000LL);
+            return history / text;
+        };
+        for (int d = 1; d <= 10; ++d) std::ofstream(name(d), std::ios::binary) << "day " << d;
+        for (int i = 0; i < 6; ++i) {
+            std::ofstream(daily, std::ios::binary) << "today " << i;
+            check(punchout::backup_save(nand, daily, error), "a backup of today's save");
+        }
+        const auto count = std::distance(fs::directory_iterator(history), fs::directory_iterator());
+        check(count == 12 && fs::exists(name(1)) && fs::exists(name(7)) && !fs::exists(name(8)) && !fs::exists(name(10)),
+              "the newest five and one a day for the week before are kept");
+    }
+    {
+        // A merged history's second copy of one moment ("-2") is the newer of the two, first in the list.
+        const fs::path merged = folder / "merged", history = merged / "save-backups/title/game/m.history";
+        fs::create_directories(history);
+        std::ofstream(history / "00000000000000000001-000000.bak", std::ios::binary) << "first";
+        std::ofstream(history / "00000000000000000001-000000-2.bak", std::ios::binary) << "second";
+        const auto sorted = punchout::save_backups(merged);
+        check(sorted.size() == 2 && sorted[0].file.filename() == "00000000000000000001-000000-2.bak",
+              "a copy with a collision suffix is the newer");
+    }
     fs::remove_all(folder);
     return failures ? 1 : 0;
 }
