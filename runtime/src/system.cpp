@@ -67,7 +67,7 @@ public:
             try {
                 std::thread([this] { loop(); }).detach();
                 started_ = true;
-            } catch (const std::system_error&) {
+            } catch (const std::exception&) {
                 refused_ = true;  // no thread to be had: each line written by the thread that says it
             }
         }
