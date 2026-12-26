@@ -361,7 +361,7 @@ if(QILIN_HOST)
     set(QILIN_POST_SOURCES ${CMAKE_BINARY_DIR}/_deps/qilin_post)
     qilin_fetch_pinned_sources("${CMAKE_CURRENT_SOURCE_DIR}/host/shaders/post/third_party.txt" "${QILIN_POST_SOURCES}")
     add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/fsr_constants.cpp
-                host/src/audio.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp host/src/session_end.cpp
+                host/src/audio.cpp host/src/thread_priority_desktop.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp host/src/session_end.cpp
                 host/src/screen_dark.cpp host/src/fsr3/fsr3_upscale.cpp host/src/fsr3/fsr3_fg.cpp host/src/fsr3/fsr3_inputs.cpp)
     # (host/src/fsr3: AMD FSR 3's upscaler, frame generation and inputs, which the renderer runs.)
     target_include_directories(qilin_host PUBLIC host/include host/src/fsr3 PRIVATE runtime/include ${QILIN_POST_SOURCES})  # (qilin/path.hpp)
@@ -420,7 +420,7 @@ if(QILIN_HOST)
     # The game's renderer end to end, without the game: GX register writes through
     # the recorder and renderer, the frame read back (skipped without Vulkan 1.3).
     add_executable(punchout_render_test punchout/tests/render_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp
-                   punchout/src/renderer.cpp punchout/src/interp.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
+                   punchout/src/renderer.cpp punchout/src/interp.cpp punchout/src/priority.cpp host/src/thread_priority.cpp punchout/src/latency.cpp)
     target_include_directories(punchout_render_test PRIVATE punchout/src)
     target_link_libraries(punchout_render_test PRIVATE qilin_host qilin_rt qilin_warnings)
     qilin_tool(punchout_render_test)
@@ -636,7 +636,7 @@ add_test(NAME qilin_audio_band_limit_test COMMAND qilin_audio_band_limit_test)
 
 # The thread model (the game's scheduler and interrupt layer) with guest
 # functions written in C++: no game files needed.
-add_executable(punchout_threads_test punchout/tests/threads_test.cpp punchout/src/threads.cpp punchout/src/os.cpp punchout/src/restart.cpp punchout/src/priority.cpp)
+add_executable(punchout_threads_test punchout/tests/threads_test.cpp punchout/src/threads.cpp punchout/src/os.cpp punchout/src/restart.cpp punchout/src/priority.cpp host/src/thread_priority.cpp)
 target_include_directories(punchout_threads_test PRIVATE punchout/src host/include)  # (priority.cpp: phone_cores.hpp)
 target_link_libraries(punchout_threads_test PRIVATE qilin_rt qilin_dol qilin_warnings)
 qilin_tool(punchout_threads_test)
@@ -701,7 +701,7 @@ add_test(NAME punchout_background_test COMMAND punchout_background_test)
 # (The recorder's texture packs read and write PNG files through the host layer.)
 if(TARGET qilin_host)
     add_executable(punchout_enhance_test punchout/tests/enhance_test.cpp punchout/src/recorder.cpp punchout/src/hud.cpp
-                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
+                   punchout/src/enhance.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/priority.cpp host/src/thread_priority.cpp punchout/src/latency.cpp)
     target_include_directories(punchout_enhance_test PRIVATE punchout/src host/include)
     target_link_libraries(punchout_enhance_test PRIVATE qilin_host qilin_rt qilin_warnings)
     qilin_tool(punchout_enhance_test)
@@ -787,7 +787,7 @@ if(Python3_FOUND)
 endif()
 
 # The game's runtime: everything in punchout but the code lifted from main.dol.
-set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp punchout/src/latency.cpp)
+set(punchout_runtime_sources punchout/src/save_history.cpp punchout/src/mii_db.cpp punchout/src/main.cpp punchout/src/boot.cpp punchout/src/os.cpp punchout/src/dvd.cpp punchout/src/vi.cpp punchout/src/threads.cpp punchout/src/sc.cpp punchout/src/gpu.cpp punchout/src/video.cpp punchout/src/wpad.cpp punchout/src/nand.cpp punchout/src/hw.cpp punchout/src/dsp.cpp punchout/src/ax.cpp punchout/src/recorder.cpp punchout/src/hud.cpp punchout/src/enhance.cpp punchout/src/interp.cpp punchout/src/mtxtag.cpp punchout/src/texture.cpp punchout/src/pack_names.cpp punchout/src/renderer.cpp punchout/src/settings.cpp punchout/src/restart.cpp punchout/src/profile.cpp punchout/src/menu.cpp punchout/src/priority.cpp host/src/thread_priority.cpp punchout/src/latency.cpp)
 if(ANDROID)
     list(APPEND punchout_runtime_sources punchout/src/android_touch.cpp)  # the app's touch controls and their JNI natives
 endif()
@@ -1222,3 +1222,11 @@ target_include_directories(qilin_dvd_fst_test PRIVATE punchout/src runtime/inclu
 target_link_libraries(qilin_dvd_fst_test PRIVATE qilin_warnings qilin_dol)  # dvd.cpp names its natives by the build's places
 qilin_tool(qilin_dvd_fst_test)
 add_test(NAME qilin_dvd_fst_test COMMAND qilin_dvd_fst_test "${CMAKE_CURRENT_BINARY_DIR}/dvd-fst-check-$<CONFIG>")
+
+# The threads a picture waits for, ahead of the rest (thread_priority.hpp).
+add_executable(qilin_thread_priority_test host/tests/thread_priority_test.cpp host/src/thread_priority.cpp)
+target_include_directories(qilin_thread_priority_test PRIVATE host/include)
+target_link_libraries(qilin_thread_priority_test PRIVATE qilin_warnings Threads::Threads ${CMAKE_DL_LIBS})
+add_test(NAME qilin_thread_priority_test COMMAND qilin_thread_priority_test)
+add_test(NAME qilin_thread_priority_off_test COMMAND qilin_thread_priority_test off)
+set_tests_properties(qilin_thread_priority_off_test PROPERTIES ENVIRONMENT "QILIN_PRIORITY=normal")
