@@ -1834,7 +1834,8 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
     const uint32_t ar = r.bp[0x4F], gb = r.bp[0x50];
     c.clear_rgba[0] = uint8_t(ar & 255), c.clear_rgba[3] = uint8_t((ar >> 8) & 255);
     c.clear_rgba[1] = uint8_t((gb >> 8) & 255), c.clear_rgba[2] = uint8_t(gb & 255);
-    if (!alpha_target) c.clear_rgba[3] = 255;
+    // (Alpha in RGB8: what those bits are as RGBA6's, for an EFB read as that by way of RGB565, which isn't converted.)
+    if (!alpha_target) c.clear_rgba[3] = rgb8 ? uint8_t((gb & 63) << 2 | (gb >> 4 & 3)) : 255;
     c.clear_z = r.bp[0x51] & 0xFFFFFF;
     if (c.to_xfb) {
         // The frame buffer's height after vertical scaling (BP 0x4E: 256 / scale).
