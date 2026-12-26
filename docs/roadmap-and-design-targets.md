@@ -77,7 +77,6 @@ All enhancements live behind a settings file with presets, e.g.:
 ### Open work, and what it takes
 - **A lost graphics card in the middle of the game** (a driver update, an unplugged dock): the game ends with a message. Going on needs every Vulkan object made again on a new device and the game's textures and copies sent anew; EFB copies that live only on the card would be lost. Large.
 - **Touch controls on an iPad, and arranging them by finger on Android:** a new overlay for one, an editor with saved places for the other.
-- **The menu and the Android app in the player's language:** some 130 labels here, each to be translated and checked for room.
 - **The game's clock following the computer's date** when it is changed or the computer has slept: every reader of `OSGetTime` would jump, some in the middle of a fight. Needs a run of the game to see which mind.
 - **Zip, 7z and other containers around a disc image:** the tool's side and the launcher's file filter together, and the terms of the code that opens them.
 - **Lifted files without the heavy standard headers:** measure one file's compile first; only if it pays.

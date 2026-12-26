@@ -780,6 +780,8 @@ if(Python3_FOUND)
     add_test(NAME qilin_fp_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/recomp/tests/fp/fp_check.py
              $<TARGET_FILE:qilin_fp_eval> --cases 40000)
     # cmake/fetch_file.cmake against a server of the test's own: refused twice, then right; wrong; gone.
+    # The Android app's texts: every one has a phrase in each language (tools/player-kit/android, Say.java).
+    add_test(NAME qilin_android_text_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_text_test.py)
     add_test(NAME qilin_fetch_file_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/fetch_file_test.py --cmake ${CMAKE_COMMAND})
     # PUNCHOUT_PROFILE's report naming lifted functions without a PDB (a synthetic image).
     add_test(NAME punchout_profile_report_test COMMAND Python3::Interpreter
