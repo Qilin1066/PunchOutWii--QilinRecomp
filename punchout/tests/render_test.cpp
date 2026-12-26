@@ -751,6 +751,9 @@ void lines_and_points(Target& t, Gx& g, bool wide, bool large, const char* how) 
 // clear before it, and leaves unwritten what the next clear wipes. What is outside, or not
 // cleared, must be there afterwards all the same, from one frame to the next.
 void planned_passes(Target& t, Gx& g) {
+    const char* const how = std::getenv("PUNCHOUT_EFB_PASSES");
+    const bool whole = how && std::strcmp(how, "whole") == 0;  // (nothing is planned: the pictures alone are checked)
+    if (whole) std::printf("skip the passes' counts and bytes: PUNCHOUT_EFB_PASSES=whole\n");
     const auto copy = [&](uint32_t dest, uint32_t y, uint32_t height, uint32_t cmd) {
         g.BP(0x49, y << 10), g.BP(0x4A, 639u | ((height - 1) << 10));
         g.BP(0x4B, dest >> 5), g.BP(0x4D, 640 / 16), g.BP(0x4E, 256);
@@ -824,7 +827,7 @@ void planned_passes(Target& t, Gx& g) {
     const punchout::EfbTraffic after = t.renderer.efb_traffic();
     const uint64_t passes = after.passes - before.passes, read = after.read - before.read, written = after.written - before.written;
     const uint64_t one = uint64_t{640} * 528 * 4 * t.renderer.scale() * t.renderer.scale();
-    check(is(at(px, 320, 264), 0, 0, 255) && passes == 1 && read == 0 && written == one,
+    check(is(at(px, 320, 264), 0, 0, 255) && (whole || (passes == 1 && read == 0 && written == one)),
           "a frame over a cleared EFB: " + std::to_string(passes) + " pass, " + std::to_string(read) + " bytes read, " + std::to_string(written) +
               " written (" + std::to_string(one) + ")");
     g.clear();
@@ -871,7 +874,7 @@ void planned_passes(Target& t, Gx& g) {
         copy(kXfb, 0, 528, kToXfb | kClears);
         px = t.shown();
         const uint64_t made = t.renderer.efb_traffic().passes - passes_before;
-        check(is(at(px, 300, 200), 0, 0, 0) && is(at(px, 624, 200), 0, 0, 255) && is(at(px, 300, 500), 0, 0, 255) && made == 3,
+        check(is(at(px, 300, 200), 0, 0, 0) && is(at(px, 624, 200), 0, 0, 255) && is(at(px, 300, 500), 0, 0, 255) && (whole || made == 3),
               "multisampling, a copy of a part that it clears: " + rgb(at(px, 300, 200)) + " | " + rgb(at(px, 624, 200)) + " | " + rgb(at(px, 300, 500)) + ", " +
                   std::to_string(made) + " passes");
         scissor(0, 0, 640, 528);
@@ -3400,6 +3403,26 @@ void early_depth(Target& t, Gx& g) {
     t.renderer.set_msaa(before);
 }
 
+// As on a GPU without dual-source blending: what reads the depth and what draws with a constant alpha,
+// once more, with the samples PUNCHOUT_MSAA says (the test of its own that runs it says 4).
+int without_dual_source(const host::Gpu& gpu) {
+    host::Gpu without = gpu;
+    without.dual_source = false;
+    Target t(without);
+    Gx g;
+    g.setup();
+    planned_passes(t, g);
+    depth_copy(t, g);
+    constant_alpha_ways(t, g, false, "approximated");
+    t.finish(g, false);
+    Stream st;
+    copy_depths(t, st);
+    stream_begin(st), st.end_frame(), st.send();
+    t.shown();
+    std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+    return g_failures ? 1 : 0;
+}
+
 }  // namespace
 
 // The device lost (Renderer::lose_device stands in for the driver): at a frame's end, in the middle of one, and
@@ -3557,6 +3580,11 @@ int main(int argc, char** argv) {
         gpu.destroy();
         std::printf("%s\n", g_failures ? "FAILED" : "all passed");
         return g_failures ? 1 : 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--no-dual-source-test") == 0) {
+        const int code = without_dual_source(gpu);
+        gpu.destroy();
+        return code;
     }
     if (argc >= 2 && std::strcmp(argv[1], "--scaled-copy-test") == 0) {
         scaled_copy_filter(gpu);
