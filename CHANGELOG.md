@@ -23,7 +23,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - When the game stops with an error, the launcher offers "Save crash report": one file with the logs and your newest F9 capture, to send with a report. Nothing is sent by itself.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
 - "Previous saves" lists each copy under the date it was made on, also after your computer's clock was ahead and then set right.
-- When another program (a virus scanner, a cloud folder, a backup) holds your saves, the message names every one of them, those very deep in folders too.
+- When another program (a virus scanner, a cloud folder, a backup) holds several of your saves, the message names them, those very deep in folders too. Of more than three it names two and says how many more there are.
 - An extracted disc whose sys/boot.bin another program (a virus scanner, a cloud folder) holds is named as that. The file was called missing or damaged.
 - A disc image that is empty, or that another program (a virus scanner, a download still running) has open, is named as that. It was called no Wii disc image. If main.dol can't be read, the message says why.
 - After later updates the game is built again only when its code has changed. This update builds it once more.
