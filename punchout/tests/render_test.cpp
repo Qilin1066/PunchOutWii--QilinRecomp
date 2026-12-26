@@ -1028,6 +1028,21 @@ void kept_runs(Target& t, Gx& g) {
     }
 }
 
+// A log of several frames played again by one thread, which takes them only at its end: it doesn't wait for
+// another to take them (it would have for ever, at the third).
+void frames_alone(Target& t, Gx& g) {
+    gx::set_rendering(true, true);
+    g.setup();
+    for (int i = 0; i < 4; ++i) {
+        g.BP(0x49, 0), g.BP(0x4A, 639u | (527u << 10)), g.BP(0x4B, kXfb >> 5), g.BP(0x4D, 640 / 16), g.BP(0x4E, 256), g.BP(0x52, 1u << 14);
+        gx::record_copy(g.regs(), 1u << 14);
+    }
+    int frames = 0;
+    while (auto f = gx::next_frame(0)) ++frames, t.renderer.render(*f), gx::recycle_frame(std::move(f));
+    check(frames == 4, "four frames recorded and then taken by one thread: " + std::to_string(frames));
+    gx::set_rendering(true);
+}
+
 void z_textures(Target& t, Gx& g) {
     for (int early = 0; early < 2; ++early) {
         i8_texture(kTexI8, 0x10);
@@ -3387,6 +3402,8 @@ int main(int argc, char** argv) {
         wild_viewports(t, g);
         strips_and_lists(t, g);
         kept_runs(t, g);  // (before any vertex has a tangent: the ones after it carry it on, and none is kept)
+        g.setup();
+        frames_alone(t, g);
         g.setup();
         z_textures(t, g);
         lod_bias(t, g);

@@ -573,7 +573,7 @@ LoadedDff load_dff(const char* dff_path) {
 void replay_dff(const char* dff_path, unsigned loops, const std::function<void(gx::Frame&)>& draw) {
     const LoadedDff dff = load_dff(dff_path);
     Cpu c = rt::new_cpu();
-    gx::set_rendering(true);
+    gx::set_rendering(true, true);
     {
         std::vector<uint8_t> start;
         const auto bp = [&](uint32_t reg, uint32_t value) {
@@ -616,10 +616,10 @@ int bench_recording(const char* dff_path, unsigned times) {
     const auto u32 = [&](uint64_t at) { return dff.u32(at); };
     const uint64_t bp_at = dff.bp_at, cp_at = dff.cp_at;
     Cpu c = rt::new_cpu();
-    gx::set_rendering(true);  // frames are queued (and taken back below), as when drawing
+    gx::set_rendering(true, true);  // frames are queued (and taken back below), as when drawing
     std::vector<double> ms;
     std::vector<uint64_t> ticks;  // this thread's CPU time (thread_cpu_ticks), which other programs' load moves less
-    uint64_t draws = 0, vertices = 0, states = 0, state_bytes = 0, hashed_before = 0;
+    uint64_t draws = 0, vertices = 0, states = 0, state_bytes = 0, hashed_before = 0, frames = 0;
     for (unsigned i = 0; i < times + 5; ++i) {
         if (i == 5) hashed_before = gx::recorder_stats().hashed_bytes.load();  // five to warm the caches up, not counted
         for (int b = 0; b < 256; ++b) g_bp[size_t(b)] = u32(bp_at + 4ull * b), g_cpmem[size_t(b)] = u32(cp_at + 4ull * b);
@@ -632,12 +632,19 @@ int bench_recording(const char* dff_path, unsigned times) {
         const uint64_t t1 = gx::now_ns(), c1 = punchout::thread_cpu_ticks();
         while (auto f = gx::next_frame(0)) {
             if (i >= 5)
-                draws += f->draws.size(), vertices += f->vertices.size() + f->small.size(), states += f->states.size(),
+                ++frames, draws += f->draws.size(), vertices += f->vertices.size() + f->small.size(), states += f->states.size(),
                     state_bytes += f->states.blocks() * gx::States::kBlock;
             gx::recycle_frame(std::move(f));
         }
         if (i >= 5) ms.push_back(double(t1 - t0) / 1e6), ticks.push_back(c1 - c0);
     }
+    // (A log of several frames: the times too are one frame's.)
+    if (const uint64_t n = frames / times; n > 1) {
+        std::printf("%llu frames in the log\n", static_cast<unsigned long long>(n));
+        for (double& v : ms) v /= double(n);
+        for (uint64_t& v : ticks) v /= n;
+    }
+    frames = std::max<uint64_t>(1, frames);
     std::sort(ms.begin(), ms.end());
     std::sort(ticks.begin(), ticks.end());
     double sum = 0;
@@ -645,9 +652,9 @@ int bench_recording(const char* dff_path, unsigned times) {
     std::printf("recording %s, %u times: median %.3f ms, fastest %.3f, slowest %.3f, mean %.3f; "
                 "%llu draws, %llu vertices and %llu states (%llu KB) a frame, %llu KB of textures checked\n",
                 dff_path, times, ms[ms.size() / 2], ms.front(), ms.back(), sum / double(ms.size()),
-                static_cast<unsigned long long>(draws / times), static_cast<unsigned long long>(vertices / times),
-                static_cast<unsigned long long>(states / times), static_cast<unsigned long long>(state_bytes / times / 1024),
-                static_cast<unsigned long long>((gx::recorder_stats().hashed_bytes.load() - hashed_before) / times / 1024));
+                static_cast<unsigned long long>(draws / frames), static_cast<unsigned long long>(vertices / frames),
+                static_cast<unsigned long long>(states / frames), static_cast<unsigned long long>(state_bytes / frames / 1024),
+                static_cast<unsigned long long>((gx::recorder_stats().hashed_bytes.load() - hashed_before) / frames / 1024));
     // (The quarter and median of the CPU time: on a busy machine the clock's times spread with others' load.)
     std::printf("recording thread's CPU time: median %.3f M%s, lower quarter %.3f M, fastest %.3f M\n", double(ticks[ticks.size() / 2]) / 1e6,
                 punchout::thread_cpu_unit(), double(ticks[ticks.size() / 4]) / 1e6, double(ticks.front()) / 1e6);

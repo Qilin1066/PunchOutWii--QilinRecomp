@@ -505,7 +505,8 @@ void wake_frame_waiter();
 // and copies as they grew.
 void recycle_frame(std::unique_ptr<Frame> frame);
 // The renderer is there to take frames (else they're dropped: --headless).
-void set_rendering(bool on);
+// (`alone`: the thread that records takes the frames too, only when all are recorded: it waits for no one.)
+void set_rendering(bool on, bool alone = false);
 // The renderer's images for new textures, made on the recording thread as a frame is handed over
 // (submit) rather than on the drawing thread as it is drawn; `drop` gives back those of a frame
 // that is never drawn (recycle_frame, or dropped with no renderer). Called under a lock that
