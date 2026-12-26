@@ -598,6 +598,19 @@ void test_identify() {
     CHECK(right.message == "This is Fixture!! (Europe, Australia), disc R7PP01 revision 1: the right disc.");
     CHECK(identify(disc.dir, "Fixture!! (Europe, Australia)", ours).code == 0);
     CHECK(identify(disc.dir, "No Such Build", ours).code == 2);
+#if defined(_WIN32)
+    {
+        // Half a UTF-16 pair in a file's name (Windows allows it): the disc beside it is read, and the file itself answered for.
+        FakeDisc beside("odd-name");
+        const std::filesystem::path odd = beside.dir / std::filesystem::path(L"odd\xD83D.sav");
+        std::ofstream(odd) << "x";
+        CHECK(identify(beside.dir, "", ours).code == 0);
+        CHECK(identify(odd, "", ours).code == 2);
+        CHECK(!Dol::load(odd).has_value());
+        std::error_code gone;
+        std::filesystem::remove(odd, gone);
+    }
+#endif
     {
         FakeDisc reissue("reissue");
         reissue.header("disc/header.bin", "R7PP01", 99, "Fixture");

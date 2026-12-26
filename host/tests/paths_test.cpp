@@ -97,6 +97,15 @@ int move_test() {
           "with the old folder whole, and nothing in the new place");
     check(qilin::host::move_old_folder(before, now, other_drive) == now && read(now / "nand" / "save.bin") == "held" && !fs::exists(before, ec),
           "the next start copies it");
+    // Half a UTF-16 pair in a name (Windows allows it), in the old folder and beside the new one: the copy is made (it
+    // ended the game at every start).
+    fs::remove_all(base, ec);
+    put(before / "nand" / "save.bin", "saved");
+    const fs::path odd = L"odd\xD83D.sav";
+    put(before / odd, "odd");
+    put(now.parent_path() / odd, "other");
+    check(qilin::host::move_old_folder(before, now, other_drive) == now && read(now / "nand" / "save.bin") == "saved" && read(now / odd) == "odd",
+          "a file with half a UTF-16 pair in its name comes with the rest");
 #endif
     fs::remove_all(base, ec);
     return failures ? 1 : 0;

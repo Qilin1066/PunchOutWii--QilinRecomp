@@ -37,8 +37,7 @@ constexpr size_t kPiece = 4u << 20;             // what a file is copied in
 uint32_t be32(const uint8_t* p) { return uint32_t{p[0]} << 24 | uint32_t{p[1]} << 16 | uint32_t{p[2]} << 8 | uint32_t{p[3]}; }
 
 std::string shown(const fs::path& p) {
-    const std::u8string text = p.u8string();
-    return {text.begin(), text.end()};
+    return qilin::utf8_path(p);
 }
 
 std::unexpected<std::string> fail(std::string message) { return std::unexpected(std::move(message)); }

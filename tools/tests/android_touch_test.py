@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/LostSource.java'),
                     str(root/'tools/tests/android/TroubleshootingTest.java'),
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/SaveArchive.java'),
+                    str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/WholeZip.java'),
                     str(root/'tools/tests/android/SaveArchiveTest.java'),
                     str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/ObjectCache.java'),
                     str(root/'tools/tests/android/ObjectCacheTest.java')],check=True)

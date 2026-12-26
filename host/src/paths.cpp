@@ -167,7 +167,7 @@ void copy_then_delete(const fs::path& before, const fs::path& now, std::error_co
     // A copy cut short before. (Stepped with an error code: the range-for's ++ throws on a read
     // error, which ended the game at start where the move is meant to fail softly.)
     for (fs::directory_iterator it(now.parent_path(), ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().filename().u8string().starts_with(staging_prefix)) {
+        if (it->path().filename().native().starts_with(fs::path(staging_prefix).native())) {
             std::error_code ignored;
             fs::remove_all(it->path(), ignored);
         }
