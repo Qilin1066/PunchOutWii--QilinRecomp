@@ -632,7 +632,7 @@ add_test(NAME qilin_audio_band_limit_test COMMAND qilin_audio_band_limit_test)
 # The thread model (the game's scheduler and interrupt layer) with guest
 # functions written in C++: no game files needed.
 add_executable(punchout_threads_test punchout/tests/threads_test.cpp punchout/src/threads.cpp punchout/src/os.cpp punchout/src/restart.cpp punchout/src/priority.cpp)
-target_include_directories(punchout_threads_test PRIVATE punchout/src)
+target_include_directories(punchout_threads_test PRIVATE punchout/src host/include)  # (priority.cpp: phone_cores.hpp)
 target_link_libraries(punchout_threads_test PRIVATE qilin_rt qilin_dol qilin_warnings)
 qilin_tool(punchout_threads_test)
 add_test(NAME punchout_threads_test COMMAND punchout_threads_test)
