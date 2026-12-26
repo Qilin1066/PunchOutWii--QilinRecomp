@@ -9,7 +9,9 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
+#include <utility>
 
 #include "qilin/host/card_choice.hpp"
 
@@ -577,6 +579,15 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
     }
 }
 
+// An instance done with. It stays until the next one is: NVIDIA's driver is unloaded with the last instance,
+// also while a thread of its own is still busy with a device just ended, and the game crashed there.
+static void let_go_of_instance(VkInstance instance) {
+    static std::mutex lock;
+    static VkInstance kept = VK_NULL_HANDLE;
+    const std::lock_guard l(lock);
+    if (const VkInstance before = std::exchange(kept, instance)) vkDestroyInstance(before, nullptr);
+}
+
 bool Gpu::offered([[maybe_unused]] bool software) {
     static int refused = [] {
         const char* n = std::getenv("QILIN_TEST_NO_CARD");
@@ -628,14 +639,14 @@ bool Gpu::offered([[maybe_unused]] bool software) {
             found = true;
             if (const auto end = reinterpret_cast<PFN_vkDestroyDevice>(vkGetDeviceProcAddr(made, "vkDestroyDevice"))) end(made, nullptr);
         }
-    vkDestroyInstance(instance, nullptr);
+    let_go_of_instance(instance);
     return found;
 #endif
 }
 
 void Gpu::destroy() {
     if (device) vkDestroyDevice(device, nullptr);
-    if (instance) vkDestroyInstance(instance, nullptr);
+    if (instance) let_go_of_instance(instance);
     device = VK_NULL_HANDLE;
     instance = VK_NULL_HANDLE;
 }
