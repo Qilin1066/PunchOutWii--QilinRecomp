@@ -22,6 +22,7 @@
 #include "interp.hpp"
 #include "menu_language.hpp"
 #include "menu_widgets.hpp"
+#include "pad_words.hpp"
 #include "os.hpp"
 #include "save_history.hpp"
 #include "qilin/host/audio.hpp"
@@ -530,6 +531,7 @@ void Menu::tick() {
     }
     if (open_) {
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, size_, s_.menu_size);
+        qilin::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if (!display_.focused() || peek_ || preview_input_.waiting())
@@ -553,6 +555,7 @@ void Menu::tick() {
 #endif
     if (hint_ || banner || no_controls_ || s_.performance_overlay) {
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, size_, s_.menu_size);
+        qilin::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if (!display_.focused() || peek_ || preview_input_.waiting())
