@@ -33,6 +33,7 @@
 // Runtime code: no std::format (macOS 10.15).
 #include "renderer.hpp"
 #include "qilin/host/cache_file.hpp"
+#include "qilin/host/phone_cores.hpp"
 #include "recorder.hpp"
 #include "texture.hpp"
 #include "priority.hpp"
@@ -1793,6 +1794,7 @@ struct Renderer::Impl {
             // Leave a core each for the game and the drawing thread; at most 8.
             const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
             unsigned n = std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 8u);
+            if (const unsigned slower = qilin::host::background_cpu_count()) n = std::min(n, slower);  // (they share these: more would only take turns)
             // PUNCHOUT_PIPELINE_WORKERS=n: that many instead (1-16), to compare.
             if (const auto w = rt::env_integer<int>("PUNCHOUT_PIPELINE_WORKERS")) n = static_cast<unsigned>(std::clamp(*w, 1, 16));
             warm_workers = std::min(n, 2u);

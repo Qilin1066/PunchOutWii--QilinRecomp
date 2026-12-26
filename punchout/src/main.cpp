@@ -286,6 +286,16 @@ void match_retrace_to_display(qilin::host::Display& display) {
     else
         rt::log("retraces at %.3f Hz, matching the display's %.3f Hz refresh", double(num) / double(den), display_hz);
 }
+#if defined(QILIN_ANDROID)
+// Once a second: tells GameActivity the rate the screen is asked to follow (host/pacing.hpp's wished_refresh), when it changed.
+static void wish_refresh(bool between_frames, double own_hz, double game_hz) {
+    static int told = 0;
+    if (const int rate = qilin::host::wished_refresh(between_frames, own_hz, game_hz); rate != told && SDL_SendAndroidMessage(0x8001, rate)) {
+        told = rate;
+        qilin::rt::log("display: asked Android for %d pictures a second (0: as the screen does)", rate);
+    }
+}
+#endif
 
 // PUNCHOUT_DUMP's files, written by a thread of their own. Each picture is 2.7 MB, written whole
 // and flushed to the disk (write_ppm), which took 100-250 ms on a busy disk; on the main thread
@@ -1781,6 +1791,10 @@ int main(int argc, char** argv) {
             static auto next_match = std::chrono::steady_clock::time_point{};
             if (const auto t = std::chrono::steady_clock::now(); t >= next_match) {
                 next_match = t + std::chrono::seconds(1);
+#if defined(QILIN_ANDROID)
+                wish_refresh(settings.frame_rate != punchout::FrameRate::original,
+                             settings.frame_rate == punchout::FrameRate::custom ? double(settings.frame_rate_hz) : 0.0, 60);
+#endif
                 match_retrace_to_display(*display);
             }
         }
