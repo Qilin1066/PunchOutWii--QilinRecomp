@@ -19,6 +19,7 @@
 // (main.cpp's steps), for checking that a recorder change leaves the pictures as they were.
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,7 @@
 #include <fstream>
 #include <iterator>
 #include <functional>
+#include <initializer_list>
 #include <span>
 #include <string>
 #include <thread>
@@ -487,6 +489,156 @@ int render_dff(const char* path, const char* out, unsigned loops) {
 
 }  // namespace
 
+// punchout_gpu_test --bench-draws [draws] [frames]: what a frame of many small draws, each with a state of its own,
+// costs to decode and record (F-Zero GX's race: 1,080 draws of 25 vertices, 1,076 states, 3.3 blocks a state).
+// Each draw is a display list of one strip with its matrices and its material before it, written as a game's
+// library does: whole, though most of it is what it was. A line for each kind of change alone, and all.
+// Before it, register writes of what is there already: a colour register and a konstant share an address, a write
+// under a mask touches only its bits (none, with a mask of 0), and the mask is gone after any write.
+namespace draws {
+constexpr uint32_t kLists = 0x00800000u, kPos = 0x00A00000u, kNrm = 0x00A40000u, kUv = 0x00AC0000u, kTex = 0x00B00000u, kElements = 4096;
+struct Stream {
+    std::vector<uint8_t> b;
+    void u8(uint32_t v) { b.push_back(uint8_t(v)); }
+    void u32(uint32_t v) { u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v); }
+    void f32(float f) { u32(std::bit_cast<uint32_t>(f)); }
+    void bp(uint32_t reg, uint32_t v) { u8(0x61), u32((reg << 24) | (v & 0xFFFFFFu)); }
+    void cp(uint32_t reg, uint32_t v) { u8(0x08), u8(reg), u32(v); }
+    void xf(uint32_t address, std::initializer_list<uint32_t> words) {
+        u8(0x10), u32((uint32_t(words.size() - 1) << 16) | address);
+        for (uint32_t w : words) u32(w);
+    }
+    void xff(uint32_t address, std::initializer_list<float> words) {
+        u8(0x10), u32((uint32_t(words.size() - 1) << 16) | address);
+        for (float w : words) f32(w);
+    }
+    void setup() {
+        bp(0x00, 1u << 4);
+        xff(0x101A, {320, -264, 16777215.0f, 342.0f + 320, 342.0f + 264, 16777215.0f});
+        xff(0x1020, {0.03f, 0, -0.04f, 0, -1.0f / 99.0f, -100.0f / 99.0f}), xf(0x1026, {0});
+        bp(0x20, 342u | (342u << 12)), bp(0x21, (342u + 527) | ((342u + 639) << 12)), bp(0x59, (342u >> 1) | ((342u >> 1) << 10));
+        xff(0x0000, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}), xff(30 * 4, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0});
+        cp(0x30, 30u << 6), cp(0x40, 0);
+        xf(0x1009, {1}), xf(0x100E, {1}), xf(0x1010, {1}), xf(0x103F, {1}), xf(0x1040, {5u << 7});
+        bp(0x43, 0), bp(0x53, 0x595000), bp(0x54, 0x15), bp(0x22, 6u | (6u << 8)), bp(0xF4, 0);
+    }
+    void texture(uint32_t address) {
+        bp(0x80, 0), bp(0x84, 0), bp(0x88, 63u | (63u << 10) | (1u << 20)), bp(0x94, address >> 5), bp(0x30, 63), bp(0x31, 63);
+        xf(0x103F, {1}), xf(0x1040, {5u << 7});
+        bp(0x28, 1u << 6), bp(0xC0, 15u | (8u << 4) | (10u << 8) | (15u << 12) | (1u << 19));
+    }
+    void end_frame() {
+        bp(0x4F, 0), bp(0x50, 0), bp(0x51, 0xFFFFFF), bp(0x49, 0), bp(0x4A, 607u | (447u << 10));
+        bp(0x4B, 0x00100000u >> 5), bp(0x4D, 38), bp(0x4E, 256), bp(0x52, (1u << 14) | (1u << 11));
+    }
+    void send() { punchout::decode_bytes(b.data(), b.size()), b.clear(); }
+};
+void bytes_at(uint32_t physical, const Stream& s) { std::memcpy(rt::guest_ptr(0x80000000u | physical), s.b.data(), s.b.size()); }
+
+void repeated_writes() {
+    Stream st;
+    st.setup();
+    const auto draw = [&] {
+        st.cp(0x50, 1u << 9), st.cp(0x60, 0), st.cp(0x70, 1u | (4u << 1));
+        st.u8(0x90), st.u8(0), st.u8(3);
+        for (const float f : {0.0f, 0.0f, -5.0f, 1.0f, 0.0f, -5.0f, 0.0f, 1.0f, -5.0f}) st.f32(f);
+    };
+    const uint32_t konst = 0x800000u | 0x11u, color = 0x22u;
+    st.bp(0xE0, konst), st.bp(0xE0, color), draw();
+    st.bp(0xE0, color), st.bp(0xE0, konst + 1), st.bp(0xE0, konst + 1), draw();
+    st.bp(0xE0, color + 1), st.bp(0xE0, color + 1), draw();
+    st.bp(0xF4, 0x123456u), draw();
+    st.bp(0xFE, 0x0000FFu), st.bp(0xF4, 0xABCDEFu), draw();                          // one byte of it
+    st.bp(0xFE, 0x0000FFu), st.bp(0xF4, 0x1234EFu), st.bp(0xF4, 0x654321u), draw();  // nothing new, but the mask is used up
+    st.bp(0xFE, 0), st.bp(0xF4, 0x111111u), st.bp(0xE0, color + 2), draw();        // none of it (the colour: a draw of its own)
+    st.bp(0xFE, 0), st.bp(0xF4, 0x654321u), st.bp(0xF4, 0x222222u), draw();          // nor here, and used up as well
+    st.end_frame();
+    st.send();
+    const auto f = gx::next_frame(0);
+    if (!f || f->draws.size() != 8) return check(false, "repeated register writes: eight draws");
+    struct Want {
+        int32_t color, konst;
+        uint32_t z;
+    };
+    static constexpr Want wants[8] = {{0x22, 0x11, 0}, {0x22, 0x12, 0}, {0x23, 0x12, 0}, {0x23, 0x12, 0x123456}, {0x23, 0x12, 0x1234EF}, {0x23, 0x12, 0x654321},
+                                      {0x24, 0x12, 0x654321}, {0x24, 0x12, 0x222222}};
+    bool right = true;
+    for (size_t i = 0; i < 8; ++i) {
+        const gx::State s = f->states[f->draws[i].state];
+        right &= s.tev_regs[0][0] == wants[i].color && s.konst[0][0] == wants[i].konst && s.bp[0xF4 / 4][0xF4 % 4] == wants[i].z;
+    }
+    check(right, "register writes of what is there already change nothing, and masks and shared addresses hold");
+}
+
+int bench(unsigned draws, unsigned frames) {
+    gx::set_rendering(true, true);
+    gx::state_changed();
+    repeated_writes();
+    // The arrays, sixteen textures, and 270 lists of a strip (each four times a frame).
+    Stream pos, nrm, uv, tex;
+    for (uint32_t i = 0; i < kElements; ++i) {
+        pos.f32(float((i * 37u) % 600u)), pos.f32(float((i * 91u) % 440u)), pos.f32(-0.5f - float(i % 100) / 400.0f);
+        nrm.u32(0), nrm.u8(0x40), nrm.u8(0), uv.u32(i * 0x00100004u);
+    }
+    for (uint32_t i = 0; i < 16 * 4096; ++i) tex.u8(i * (i / 4096 + 3));
+    bytes_at(kPos, pos), bytes_at(kNrm, nrm), bytes_at(kUv, uv), bytes_at(kTex, tex);
+    constexpr uint32_t kListBytes = 160, kParts = 270;  // (3 + 25 vertices of three 16-bit indices, padded)
+    for (uint32_t l = 0; l < kParts; ++l) {
+        Stream s;
+        s.u8(0x98), s.u8(0), s.u8(25);
+        for (uint32_t v = 0; v < 25; ++v)
+            for (int a = 0; a < 3; ++a) s.u8((l * 13 + v) >> 8), s.u8(l * 13 + v);
+        s.b.resize(kListBytes);
+        bytes_at(kLists + l * kListBytes, s);
+    }
+    Stream st;
+    enum : unsigned { kMatrix = 1, kNormal = 2, kColor = 4, kTexture = 8, kStages = 16 };
+    const auto frame = [&](unsigned changes, unsigned n) {
+        st.bp(0x66, 0);
+        st.cp(0xA0, kPos), st.cp(0xB0, 12), st.cp(0xA1, kNrm), st.cp(0xB1, 6), st.cp(0xA4, kUv), st.cp(0xB4, 4);
+        for (unsigned d = 0; d < draws; ++d) {
+            const auto of = [&](unsigned kind, uint32_t every = 1) { return changes & kind ? d / every : 0; };
+            const float move = float(of(kMatrix) + (changes & kMatrix ? n % 4 : 0)), turn = float(of(kNormal) % 100) / 100.0f;
+            st.xff(0x0000, {1, 0, 0, move, 0, 1, 0, move / 2, 0, 0, 1, -10}), st.xff(0x0400, {1, turn, 0, -turn, 1, 0, 0, 0, 1});
+            // The material: colours by the channels and the TEV's registers, a texture, the first of two stages.
+            const uint32_t color = of(kColor), stages = of(kStages, 4) % 5;
+            st.xf(0x100A, {0x202020FFu, 0x202020FFu, 0x808080FFu + (color << 8), 0xFFFFFFFFu});
+            st.bp(0x00, 1u | (1u << 4) | (1u << 10)), st.bp(0x40, 1u | (3u << 1) | (1u << 4)), st.bp(0x41, 1u << 3), st.bp(0xF3, (7u << 16) | (7u << 19));
+            for (uint32_t c = 0; c < 4; ++c) st.bp(0xE0 + 2 * c, 0x800000u | ((color + c) & 0xFF)), st.bp(0xE1 + 2 * c, 0x800000u | (color * 3 & 0xFF));
+            st.texture(kTex + (of(kTexture) % 16) * 4096);
+            st.bp(0xC1, (5u << 4) | (7u << 7) | (7u << 10) | (7u << 13) | (1u << 19));
+            st.bp(0xC2, 15u | (15u << 4) | (15u << 8) | (stages << 12) | (1u << 19)), st.bp(0xC3, (7u << 4) | (7u << 7) | (7u << 10) | (1u << 19));
+            for (uint32_t s = 0; s < 4; ++s) st.bp(0xF6 + 2 * s, 0 | (1u << 2)), st.bp(0xF7 + 2 * s, 2 | (3u << 2));
+            st.cp(0x50, (3u << 9) | (3u << 11)), st.cp(0x60, 3u);
+            st.cp(0x70, 1u | (4u << 1) | (3u << 10) | (1u << 13) | (5u << 14) | (1u << 21) | (3u << 22) | (8u << 25));
+            st.u8(0x40), st.u32(kLists + (d % kParts) * kListBytes), st.u32(kListBytes);
+        }
+        st.end_frame();
+    };
+    static constexpr struct {
+        const char* name;
+        unsigned changes;
+    } kKinds[] = {{"nothing changes", 0}, {"position matrix", kMatrix}, {"both matrices", kMatrix | kNormal}, {"colours", kColor},
+                  {"texture", kTexture}, {"stages", kStages}, {"matrices and texture", kMatrix | kNormal | kTexture}, {"all", 31}};
+    for (const auto& kind : kKinds) {
+        std::vector<double> ms;
+        size_t made = 0, states = 0, blocks = 0;
+        for (unsigned n = 0; n < frames + 10; ++n) {
+            frame(kind.changes, n);
+            const uint64_t t0 = gx::now_ns();
+            st.send();
+            const uint64_t t1 = gx::now_ns();
+            while (auto f = gx::next_frame(0)) made = f->draws.size(), states = f->states.size(), blocks = f->states.blocks(), gx::recycle_frame(std::move(f));
+            if (n >= 10) ms.push_back(double(t1 - t0) / 1e6);
+        }
+        std::sort(ms.begin(), ms.end());
+        std::printf("%-22s %.3f ms a frame (median; fastest %.3f); %llu draws, %llu states of %.2f new blocks\n", kind.name, ms[ms.size() / 2], ms.front(),
+                    static_cast<unsigned long long>(made), static_cast<unsigned long long>(states), double(blocks) / double(std::max<size_t>(1, states)));
+    }
+    return g_failures ? 1 : 0;
+}
+}  // namespace draws
+
 int main(int argc, char** argv) {
     // --watch-test: saves (the NAND read's) in a folder of its own, set before anything asks for it.
     const bool watch_test = argc >= 2 && std::strcmp(argv[1], "--watch-test") == 0;
@@ -506,6 +658,11 @@ int main(int argc, char** argv) {
     punchout::build::run_supported();  // (the natives at R7PP01's places)
     punchout::init_hardware();
     punchout::gx::set_rendering(true);  // frames are queued for a renderer, two at most
+    if (argc >= 2 && std::strcmp(argv[1], "--bench-draws") == 0) {
+        const int code = draws::bench(argc >= 3 ? unsigned(std::max(1, std::atoi(argv[2]))) : 1080, argc >= 4 ? unsigned(std::max(1, std::atoi(argv[3]))) : 300);
+        std::fflush(nullptr);
+        std::_Exit(code);  // (as below: the GPU thread is waiting)
+    }
     if (argc >= 3 && (std::strcmp(argv[1], "--bench-dff") == 0 || std::strcmp(argv[1], "--render-dff") == 0)) {
         punchout::start_profiler();  // (PUNCHOUT_PROFILE)
         const int code = std::strcmp(argv[1], "--bench-dff") == 0

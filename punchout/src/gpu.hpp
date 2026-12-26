@@ -46,6 +46,8 @@ uint8_t set_matrix_context(uint8_t context);
 // log). For measuring the recorder, the CPU's part of drawing. Returns the
 // exit code.
 int bench_recording(const char* dff_path, unsigned times);
+// Commands decoded and recorded at once, on this thread (tests: nothing sent through the pipe meanwhile).
+void decode_bytes(const uint8_t* bytes, size_t size);
 // --render-dff <file.dff> <out.ppm>: replay a captured frame `loops` times through the recorder,
 // giving each frame made to `draw` (main.cpp renders them and writes the last).
 void replay_dff(const char* dff_path, unsigned loops, const std::function<void(gx::Frame&)>& draw);

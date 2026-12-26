@@ -610,6 +610,12 @@ void replay_dff(const char* dff_path, unsigned loops, const std::function<void(g
     }
 }
 
+void decode_bytes(const uint8_t* bytes, size_t size) {
+    static Cpu c = rt::new_cpu();
+    size_t used = 0;
+    decode(c, bytes, size, used, false);
+}
+
 int bench_recording(const char* dff_path, unsigned times) {
     const LoadedDff dff = load_dff(dff_path);
     const std::vector<uint8_t>& commands = dff.commands;
