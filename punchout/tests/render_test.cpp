@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "gx.hpp"
+#include "kept_geometry.hpp"
 #include "recorder.hpp"
 #include "renderer.hpp"
 #include "texture.hpp"
@@ -956,6 +957,24 @@ void kept_runs(Target& t, Gx& g) {
     for (int i = 0; i < 6; ++i) px = frame(true, kept);
     check(kept == keeps, "and kept again");
     same(px, "the run with new commands");
+    // The kept geometry's room grows (the renderer makes its buffers anew): once with the graphics card
+    // refusing the memory for its own copies, where the draws read the mapped ones, and once giving it.
+    const auto grow = [](uint32_t vertices, uint32_t indices) {
+        gx::kept_geometry().place(gx::KeptGeometry::kSmall, vertices);
+        gx::kept_geometry().place(gx::KeptGeometry::kIndices, indices);
+    };
+    const bool copied = t.renderer.kept_copied();  // (not where the mapped memory is the GPU's own)
+    for (const bool refused : {true, false}) {
+        if (!keeps) break;
+        refused ? grow(1u << 17, 1u << 19) : grow(1u << 18, 1u << 20);  // (each more than there is: the next frame's)
+        check(frame(true, kept) == px && kept, "a kept run in the frame before");
+        if (refused) host::set_refused_images(1, 2);
+        const auto grown = frame(true, kept);
+        host::set_refused_images(0, 0);
+        check(kept && grown == px, refused ? "a kept run is drawn without graphics memory for its copy" : "and with a longer copy");
+        check(t.renderer.kept_copied() == (copied && !refused), refused ? "from the mapped buffers" : "from the copy again");
+        for (int k = 0; k < 2; ++k) check(frame(true, kept) == px && kept, "and in the frames after it");
+    }
 }
 
 void z_textures(Target& t, Gx& g) {

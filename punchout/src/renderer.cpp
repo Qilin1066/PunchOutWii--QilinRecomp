@@ -549,6 +549,7 @@ struct Renderer::Impl {
     Buffer kept_vertices, kept_indices, kept_local_vertices, kept_local_indices;
     gx::KeptGeometry::Held kept_held;
     std::vector<VkBufferCopy> kept_regions[2];
+    bool kept_refused = false;  // (said in the log)
     VkDeviceSize small_at = 0, zeros_at = 0;  // this frame's compact vertices and zeros, in the vertex buffer
     double spec_ms = 0;      // time the worker spent compiling (under spec_lock)
     unsigned warm_workers = 2;  // the workers that take remembered pipelines (compile_specialized)
@@ -1936,22 +1937,6 @@ struct Renderer::Impl {
         }
         return mapped_is_local != 0;
     }
-    void ensure_local(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage) {
-        if (b.size >= size) return;
-        b.destroy(gpu);
-        b.size = std::max<VkDeviceSize>(size + size / 2, 65536);
-        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bci.size = b.size;
-        bci.usage = usage;
-        check(vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer), "vkCreateBuffer");
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
-        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        mai.allocationSize = req.size;
-        mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
-        check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
-    }
     // The kept geometry up to what `f` draws of it. (A longer buffer is written anew, and the one before
     // goes when this slot comes round again: every frame that read it has been waited for by then.)
     void upload_kept(VkCommandBuffer cmd, Slot& s, const gx::Frame& f) {
@@ -1965,7 +1950,9 @@ struct Renderer::Impl {
             for (Buffer* old : {&b, &own})
                 if (old->size) s.old_buffers.push_back(*old), *old = {};
             b = Buffer::host_visible(gpu, bytes, usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-            if (local) ensure_local(own, bytes, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            // (Refused, on a full card: the draws read the mapped buffer, until a longer one is made.)
+            if (local && !(own = Buffer::try_local(gpu, bytes, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT)).size && !std::exchange(kept_refused, true))
+                rt::log("render: no graphics memory for a copy of the kept geometry: the GPU reads it from the host's");
             kept_held.room[row] = 0;
         };
         room(kept_vertices, kept_local_vertices, f.kept_small, gx::KeptGeometry::kSmall, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
@@ -1977,7 +1964,7 @@ struct Renderer::Impl {
         const Buffer* from[] = {&kept_vertices, &kept_indices};
         const Buffer* own[] = {&kept_local_vertices, &kept_local_indices};
         for (unsigned r = 0; r < 2; ++r)
-            if (!kept_regions[r].empty())
+            if (own[r]->size && !kept_regions[r].empty())
                 vkCmdCopyBuffer(cmd, from[r]->buffer, own[r]->buffer, uint32_t(kept_regions[r].size()), kept_regions[r].data());
         barrier(cmd);
     }
@@ -3869,6 +3856,7 @@ void Renderer::save_now() {
     }
     impl_->save_now(keys);
 }
+bool Renderer::kept_copied() const { return impl_->kept_local_vertices.size && impl_->kept_local_indices.size; }
 Renderer::~Renderer() { impl_->destroy(); }
 void Renderer::render(gx::Frame& frame) {
     const uint64_t t0 = gx::now_ns();
