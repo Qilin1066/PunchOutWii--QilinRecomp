@@ -1329,7 +1329,7 @@ struct Renderer::Impl {
                 gx::ShapeWords w;
                 std::memcpy(w.data(), p + one, sizeof w);
                 const SpecKey key{k, gx::intern_shape(w), samples};
-                if (!k.depth_out && requested.insert(key).second) spec.push_back({false, key});
+                if (k.depth_out != gx::kDepthFromShader && requested.insert(key).second) spec.push_back({false, key});
                 p += one + sizeof w, n -= one + sizeof w;
             } else {
                 return;  // damaged: keep what was read
@@ -1549,7 +1549,7 @@ struct Renderer::Impl {
     VkPipeline gx_pipeline_lookup(const gx::PipelineKey& raw, uint32_t shape) {
         ++draws_total;
         const gx::PipelineKey k = base_key(raw);
-        if (specialize != Specialize::kOff && specialize_on && !k.depth_out) {  // depth-writing and early-depth draws (rare) keep the ubershader
+        if (specialize != Specialize::kOff && specialize_on && k.depth_out != gx::kDepthFromShader) {  // depth-writing draws (rare) keep the ubershader
             const SpecKey key{k, shape, samples};
             if (auto it = specialized.find(key); it != specialized.end()) {
                 ++draws_specialized;
