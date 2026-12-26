@@ -1577,11 +1577,13 @@ bool Display::mouse_moved(float& x, float& y) const {
 }
 
 int Display::joined_pads() const { return static_cast<int>(std::count_if(impl_->pads.begin(), impl_->pads.end(), [](const Impl::Pad& pad) { return pad.pressed; })); }
-#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
+#if defined(QILIN_IOS)
 // The app's only window has the input whenever the app is in front.
 bool Display::focused() const { return impl_->window && !impl_->background; }
 #else
-bool Display::focused() const { return impl_->window && (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_INPUT_FOCUS); }
+// (Android's too: the other app in split screen, the notifications and a call's screen take it. The keyboard on the
+// screen and the touch controls don't.)
+bool Display::focused() const { return impl_->window && !impl_->background && (SDL_GetWindowFlags(impl_->window) & SDL_WINDOW_INPUT_FOCUS); }
 #endif
 bool Display::in_background() const { return impl_->background; }
 std::vector<Display::Controller> Display::controllers() const {

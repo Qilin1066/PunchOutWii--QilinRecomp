@@ -1084,6 +1084,8 @@ void Menu::display_page() {
         if (ImGui::Combo("Mouse cursor while playing", &cursor, kCursor, 3)) s_.hide_cursor = HideCursor(cursor);
     }
     ImGui::TextDisabled("(the window's size and place are kept for the next start)");
+#elif defined(QILIN_ANDROID)  // (iPadOS holds an app out of the front by itself)
+    ImGui::Checkbox("Pause when another app is in front", &s_.pause_unfocused);  // (split screen, the notifications, a call's screen)
 #endif
 
     ImGui::SeparatorText("Picture");
