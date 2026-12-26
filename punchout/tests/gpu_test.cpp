@@ -452,6 +452,7 @@ int render_dff(const char* path, const char* out, unsigned loops) {
     unsigned scale = 1;
     if (const char* e = std::getenv("PUNCHOUT_SCALE")) scale = static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8));
     punchout::Renderer renderer(display.gpu(), scale, 1);
+    if (const char* e = std::getenv("PUNCHOUT_MSAA")) renderer.set_msaa(static_cast<unsigned>(std::clamp(std::atoi(e), 1, 8)));
     renderer.set_true_color(std::getenv("PUNCHOUT_TRUE_COLOR") != nullptr);
     uint32_t shown_w = 0, shown_h = 0;
     punchout::replay_dff(path, loops, [&](punchout::gx::Frame& f) {
