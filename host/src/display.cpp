@@ -40,6 +40,7 @@
 
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <cerrno>
+#include <optional>
 #include <unistd.h>
 #endif
 
@@ -315,6 +316,18 @@ struct Display::Impl {
     std::array<std::string, 2> selected;
     std::vector<std::string> joined;   // in the order each first had a button pressed
     ControllerPaths last_paths;
+    // The controllers from a display to the one made in its place (Display::leave_pads).
+    struct KeptPads {
+        std::vector<Pad> pads;
+        std::vector<std::string> joined;
+        ControllerPaths last_paths;
+        decltype(Impl::selected) selected;
+    };
+    static std::optional<KeptPads>& kept_pads() {
+        static std::optional<KeptPads> kept;
+        return kept;
+    }
+    bool pads_left = false;  // left for the next display: SDL's gamepads aren't stopped with this one
     bool controller_history_warned = false;
     bool log_input = false;    // PUNCHOUT_INPUT_LOG: every change of the buttons
     uint32_t logged = 0;
@@ -1099,6 +1112,12 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         d.log_input = std::getenv("PUNCHOUT_INPUT_LOG") != nullptr;
         list_controllers();
         d.last_paths = load_controller_paths(options.controller_history);
+        if (auto kept = std::exchange(Impl::kept_pads(), std::nullopt)) {
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);  // (counted twice now: once is this display's)
+            d.pads = std::move(kept->pads), d.joined = std::move(kept->joined), d.last_paths = std::move(kept->last_paths);
+            d.selected = std::move(kept->selected);
+            d.pad_topology_changed = true;  // (the players' lights and places)
+        }
         d.open_all_pads();  // those already connected (not only the ones SDL announces later)
         const SDL_DisplayID on = display_named(options.monitor);
         // Where it was last left, if a display still shows that corner and the window's middle, and
@@ -1224,7 +1243,7 @@ Display::~Display() {
         SDL_DestroyWindow(d.window);
         // Only what this display started: SDL_Quit would also end the sound
         // output's audio subsystem, which it owns and quits itself.
-        SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+        SDL_QuitSubSystem(d.pads_left ? SDL_INIT_VIDEO : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
     }
 }
 
@@ -1579,6 +1598,16 @@ void Display::set_player_controllers(const std::string& first, const std::string
     impl_->selected = {first, second};
     impl_->remember_bound_controllers();
     impl_->fill_automatic_places();
+}
+void Display::leave_pads() {
+    Impl& d = *impl_;
+    if (!d.window || d.pads_left) return;
+    rumble(false);
+    Impl::KeptPads kept;
+    kept.pads = std::exchange(d.pads, {}), kept.joined = std::exchange(d.joined, {}), kept.last_paths = d.last_paths;
+    kept.selected = d.selected;
+    Impl::kept_pads() = std::move(kept);
+    d.pads_left = true;
 }
 void Display::reset_player_order() {
     rumble(false);
