@@ -1616,6 +1616,7 @@ constexpr uint32_t kFewestKept = 12;             // vertices; fewer are decoded 
 constexpr size_t kMostRunBytes = 32u << 20;      // the bytes runs were made from, in all; past it no more are kept until some go
 constexpr size_t kMostRuns = 16384;
 constexpr uint64_t kRunFrames = 600;             // kept this long unused
+constexpr uint64_t kFullFrames = 120;            // with no room left, asked for again after as many
 struct KeptRun {
     // What it was decoded under: its place in memory, the format, the matrix indices the vertices take
     // where they have none, and base and stride of each array it reads.
@@ -1730,13 +1731,23 @@ bool keep_run(const Registers& r, KeptRun& k, const VertexDecoder& decoder, cons
         k.never = true;
         return false;
     }
-    if (g_run_bytes > kMostRunBytes) return false;
+    // No room: not asked for again (the run counted through, for nothing) before there may be some. Where the
+    // geometry only grows between two frames, that is the next one.
+    if (g_run_bytes > kMostRunBytes) {
+        k.retry = g_run_frame + kFullFrames;
+        return false;
+    }
     KeptGeometry& kept = kept_geometry();
+    const auto no_room = [&] { k.retry = g_run_frame + (kept.take_full() ? kFullFrames : 1); };
     const uint32_t first_vertex = kept.place(KeptGeometry::kSmall, vertices);
-    if (first_vertex == KeptGeometry::kNone) return false;  // (no room yet: there is from the next frame on)
+    if (first_vertex == KeptGeometry::kNone) {
+        no_room();
+        return false;
+    }
     const uint32_t first_index = kept.place(KeptGeometry::kIndices, uint32_t(triangles));
     if (first_index == KeptGeometry::kNone) {
         kept.release(KeptGeometry::kSmall, first_vertex, vertices, 0);
+        no_room();
         return false;
     }
     static PodBuffer<SmallVertex>& decoded = *new PodBuffer<SmallVertex>;
