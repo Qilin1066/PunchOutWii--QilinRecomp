@@ -968,20 +968,26 @@ State g_built{};
 // matrices, and BP registers by bit. A state then copies those alone (most draws load a matrix or two
 // and change a few colours).
 uint32_t g_pos_lo = 0, g_pos_hi = 256;
+uint32_t g_normal_lo = 0, g_normal_hi = 32;  // (the normal matrices' rows)
 uint64_t g_bp_dirty[4] = {~0ull, ~0ull, ~0ull, ~0ull};
 void build_whole(const Registers& r, State& s) {
     build_state(r, s, kPartAll);
     g_pos_lo = 256, g_pos_hi = 0;
+    g_normal_lo = 32, g_normal_hi = 0;
     std::fill(std::begin(g_bp_dirty), std::end(g_bp_dirty), 0ull);
 }
 // build_state(r, s, parts) on the state last built, copying only what was written; returns the blocks it may have changed.
 uint32_t build_changed(const Registers& r, State& s, uint32_t parts) {
-    uint32_t blocks = blocks_of(parts & (kPartNormal | kPartPost | kPartLights | kPartXfRegs));
+    uint32_t blocks = blocks_of(parts & (kPartPost | kPartLights | kPartXfRegs));
     if ((parts & kPartPos) && g_pos_lo < g_pos_hi) {
         std::memcpy(&s.posmtx[0][0] + g_pos_lo, r.xf + g_pos_lo, (g_pos_hi - g_pos_lo) * 4);  // (floats by their bits)
         blocks |= blocks_in(offsetof(State, posmtx) + 4 * g_pos_lo, offsetof(State, posmtx) + 4 * g_pos_hi);
     }
-    build_state(r, s, parts & (kPartNormal | kPartPost | kPartLights));
+    if ((parts & kPartNormal) && g_normal_lo < g_normal_hi) {
+        for (uint32_t i = g_normal_lo; i < g_normal_hi; ++i) std::memcpy(s.nrmmtx[i], r.xf + 0x400 + 3 * i, 12);
+        blocks |= blocks_in(offsetof(State, nrmmtx) + 16 * g_normal_lo, offsetof(State, nrmmtx) + 16 * g_normal_hi);
+    }
+    build_state(r, s, parts & (kPartPost | kPartLights));
     if (parts & kPartXfRegs) build_xf_regs(r.xf, s);
     if (parts & kPartBp)
         for (unsigned w = 0; w < 4; ++w)
@@ -997,6 +1003,7 @@ uint32_t build_changed(const Registers& r, State& s, uint32_t parts) {
         blocks |= blocks_in(offsetof(State, bp) + 4 * 0xFE, sizeof(State));
     }
     g_pos_lo = 256, g_pos_hi = 0;
+    g_normal_lo = 32, g_normal_hi = 0;
     std::fill(std::begin(g_bp_dirty), std::end(g_bp_dirty), 0ull);
     return blocks;
 }
@@ -1388,11 +1395,14 @@ void xf_changed(uint32_t address, uint32_t count) {
     const auto overlaps = [&](uint32_t lo, uint32_t hi) { return address < hi && end > lo; };
     // A partial or untagged write supersedes the old object's load too.
     // Full tagged loads follow this call and install their new provenance.
-    for (unsigned slot = 0; slot < kMatrixSlots; ++slot)
-        if (overlaps(slot * 12, (slot + 1) * 12)) g_slot_load[slot] = kNoLoad;
+    for (uint32_t slot = address / 12; slot < kMatrixSlots && slot * 12 < end; ++slot) g_slot_load[slot] = kNoLoad;
     uint32_t parts = 0;
     if (overlaps(0x000, 0x100)) parts |= kPartPos, g_pos_lo = std::min(g_pos_lo, address), g_pos_hi = std::max(g_pos_hi, std::min(end, 0x100u));
-    if (overlaps(0x400, 0x460)) parts |= kPartNormal;
+    if (overlaps(0x400, 0x460)) {
+        parts |= kPartNormal;
+        g_normal_lo = std::min(g_normal_lo, (std::max(address, 0x400u) - 0x400u) / 3);
+        g_normal_hi = std::max(g_normal_hi, (std::min(end, 0x460u) - 0x400u + 2) / 3);
+    }
     if (overlaps(0x500, 0x600)) parts |= kPartPost;
     if (overlaps(0x600, 0x680)) parts |= kPartLights;
     if (overlaps(0x1000, 0x1060)) parts |= kPartXfRegs;

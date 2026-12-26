@@ -914,9 +914,9 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
             if (left < 5) return;
             const uint32_t reg = p[1], value = be32(p + 1) & 0xFFFFFFu;
             if (g_bp_mask == 0xFFFFFFu && !kBpActs[reg]) [[likely]] {  // (on_bp's work for one it doesn't act on, without its call)
-                const uint32_t before = g_bp[reg];
-                g_bp[reg] = (before & 0xFF000000u) | value;
-                gx::bp_written(reg, g_bp[reg], g_bp[reg] != before);
+                // (What a game's material code writes is mostly there already: nothing to do, then, but for the textures' invalidation.)
+                const uint32_t before = g_bp[reg], now = (before & 0xFF000000u) | value;
+                if (now != before || reg == 0x66) g_bp[reg] = now, gx::bp_written(reg, now, now != before);
             } else {
                 on_bp(c, reg, value);
             }
