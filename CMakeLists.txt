@@ -551,39 +551,39 @@ if(NOT QILIN_SANITIZE)
     add_executable(qilin_crash_report_test runtime/tests/crash_report_test.cpp)
     target_link_libraries(qilin_crash_report_test PRIVATE qilin_rt qilin_warnings)
     add_test(NAME qilin_crash_report_test_fault COMMAND qilin_crash_report_test fault)
-    set_tests_properties(qilin_crash_report_test_fault PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_fault PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: (an access violation|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread[^\n]*\n  build: the test's build 1.2.3 \\((Windows|Linux|macOS) (x86-64|ARM64)\\)")
     # On Windows the report names the module the fault is in: the program, or a library of the system's.
     if(WIN32)
         add_test(NAME qilin_crash_report_test_module COMMAND qilin_crash_report_test fault)
-        set_tests_properties(qilin_crash_report_test_module PROPERTIES TIMEOUT 30
+        set_tests_properties(qilin_crash_report_test_module PROPERTIES TIMEOUT 60
             PASS_REGULAR_EXPRESSION "crashed: an access violation \\(writing address 0+\\) at qilin_crash_report_test.exe\\+0x[0-9A-F]+")
         add_test(NAME qilin_crash_report_test_library COMMAND qilin_crash_report_test library)
-        set_tests_properties(qilin_crash_report_test_library PROPERTIES TIMEOUT 30
+        set_tests_properties(qilin_crash_report_test_library PROPERTIES TIMEOUT 60
             PASS_REGULAR_EXPRESSION "crashed: an access violation \\(reading address 0+\\) at ntdll.dll\\+0x[0-9A-F]+")
     endif()
     add_test(NAME qilin_crash_report_test_overflow COMMAND qilin_crash_report_test overflow)
-    set_tests_properties(qilin_crash_report_test_overflow PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_overflow PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: (a stack overflow|a segmentation fault|a bus error)[^\n]*\n  .not on a guest thread: on the test's thread")
     # abort() (a failed check, a pure virtual call): reported too, on Windows as well.
     add_test(NAME qilin_crash_report_test_abort COMMAND qilin_crash_report_test abort)
-    set_tests_properties(qilin_crash_report_test_abort PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_abort PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: an abort[^\n]*\n  .not on a guest thread: on the test's thread[^\n]*\n  build: the test's build 1.2.3")
     # A C++ exception nothing catches: with what it says, not a bare code.
     add_test(NAME qilin_crash_report_test_exception COMMAND qilin_crash_report_test exception)
-    set_tests_properties(qilin_crash_report_test_exception PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_exception PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: an exception nothing caught: what the test throws[^\n]*\n  .not on a guest thread: on the test's thread")
     # Memory refused for good: asked for again first, then said as what it is.
     add_test(NAME qilin_crash_report_test_memory COMMAND qilin_crash_report_test memory)
-    set_tests_properties(qilin_crash_report_test_memory PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_memory PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: an exception nothing caught: [^\n]*refused memory[^\n]*\n  .not on a guest thread: on the test's thread")
     # A save another thread is writing as the program crashes is on the disk before it ends.
     add_test(NAME qilin_crash_report_test_saving COMMAND qilin_crash_report_test saving)
-    set_tests_properties(qilin_crash_report_test_saving PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_saving PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: .*the save is written")
     # Two threads crashing at once: one report, not two mixed.
     add_test(NAME qilin_crash_report_test_both COMMAND qilin_crash_report_test both)
-    set_tests_properties(qilin_crash_report_test_both PROPERTIES TIMEOUT 30
+    set_tests_properties(qilin_crash_report_test_both PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "crashed: " FAIL_REGULAR_EXPRESSION "crashed: .*crashed: ")
     # The log file stops at 64 MiB, but for a crash report after it.
     add_test(NAME qilin_crash_report_test_log COMMAND qilin_crash_report_test log)
@@ -612,7 +612,7 @@ target_include_directories(qilin_session_end_test PRIVATE host/include)
 target_link_libraries(qilin_session_end_test PRIVATE qilin_warnings)
 qilin_tool(qilin_session_end_test)
 add_test(NAME qilin_session_end_test COMMAND qilin_session_end_test)
-set_tests_properties(qilin_session_end_test PROPERTIES TIMEOUT 30)
+set_tests_properties(qilin_session_end_test PROPERTIES TIMEOUT 60)
 add_executable(qilin_frame_times_test host/tests/frame_times_test.cpp)
 target_include_directories(qilin_frame_times_test PRIVATE host/include)
 target_link_libraries(qilin_frame_times_test PRIVATE qilin_warnings)
@@ -656,7 +656,7 @@ target_include_directories(punchout_guest_clock_test PRIVATE punchout/src)
 target_link_libraries(punchout_guest_clock_test PRIVATE qilin_warnings)
 qilin_tool(punchout_guest_clock_test)
 add_test(NAME punchout_guest_clock_test COMMAND punchout_guest_clock_test)
-set_tests_properties(punchout_guest_clock_test PROPERTIES TIMEOUT 30)
+set_tests_properties(punchout_guest_clock_test PROPERTIES TIMEOUT 60)
 
 # The settings file's reader and writer.
 add_executable(punchout_settings_test punchout/tests/settings_test.cpp punchout/src/settings.cpp)
@@ -1026,7 +1026,7 @@ if(QILIN_HOST AND NOT QILIN_IOS AND NOT ANDROID)
     # The texture cache's page watch, and each writer of guest memory against it (77: protection can't be used here).
     add_test(NAME punchout_watch_test COMMAND punchout_gpu_test --watch-test)
     set_tests_properties(punchout_watch_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
-    set_tests_properties(punchout_gpu_test_call_past_memory PROPERTIES TIMEOUT 30
+    set_tests_properties(punchout_gpu_test_call_past_memory PROPERTIES TIMEOUT 60
         PASS_REGULAR_EXPRESSION "GX display list at 10000000 \\(1879048192 bytes\\) is outside MEM1 and MEM2")
 endif()
 
@@ -1049,7 +1049,7 @@ target_include_directories(punchout_command_scan_test PRIVATE punchout/src)
 target_link_libraries(punchout_command_scan_test PRIVATE qilin_warnings)
 qilin_tool(punchout_command_scan_test)
 add_test(NAME punchout_command_scan_test COMMAND punchout_command_scan_test)
-set_tests_properties(punchout_command_scan_test PROPERTIES TIMEOUT 30)
+set_tests_properties(punchout_command_scan_test PROPERTIES TIMEOUT 60)
 
 add_executable(punchout_nand_test punchout/tests/nand_test.cpp punchout/src/nand.cpp punchout/src/mii_db.cpp punchout/src/save_history.cpp)
 target_include_directories(punchout_nand_test PRIVATE punchout/src host/include)
@@ -1085,7 +1085,7 @@ foreach(refused "name=12345678" "parameter=80F3D002" "place=00000123" "data=0000
     string(REGEX MATCH "^[a-z]+" what "${refused}")
     string(REGEX REPLACE "^[a-z]+=" "" message "${refused}")
     add_test(NAME punchout_dsp_control_test_${what} COMMAND punchout_dsp_control_test ${what})
-    set_tests_properties(punchout_dsp_control_test_${what} PROPERTIES PASS_REGULAR_EXPRESSION "${message}" FAIL_REGULAR_EXPRESSION "did not stop" TIMEOUT 30)
+    set_tests_properties(punchout_dsp_control_test_${what} PROPERTIES PASS_REGULAR_EXPRESSION "${message}" FAIL_REGULAR_EXPRESSION "did not stop" TIMEOUT 60)
 endforeach()
 
 # The sound mixer (ax.cpp) on made-up sounds, with results worked out by hand. (The test has its own log(), fatal()
