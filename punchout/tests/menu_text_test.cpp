@@ -221,7 +221,8 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
         " (capture ended when the game closed)\n", " (capture ended while settings paused the game)\n",
         " (the game stopped drawing before capture completed)\n", "frames shown so far: ", "\nSystem: ", " threads, ", " MB of memory\nGraphics: ",
         "\nInternal resolution: ", ")\nGraphics: ", "Window: ", "\nWindow: ", ", full screen", ", full screen, ", "Computer: ",
-        " processor threads, ", " MB of memory\nSettings changed from the defaults: ", ", low", "x\nSettings not at their defaults:\n", "%d ms",
+        " Hz\nSettings not at their defaults: ", " processor threads, ", " MB of memory\nSettings changed from the defaults: ", ", low",
+        "x\nSettings not at their defaults:\n", "%d ms",
         "frame times: %.1f fps (%.2f ms), 1%% low %.1f, 0.1%% low %.1f, worst %.1f ms over %u frames\n",
         };
     std::string all = texts_of(folder);

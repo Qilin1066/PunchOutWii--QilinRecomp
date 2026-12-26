@@ -52,7 +52,11 @@ inline void place(float width) {
     const ImGuiWindowTempData& now = ::ImGui::GetCurrentWindow()->DC;
     if (!now.IsSameLine) return;
     const float room = has_edge() ? ::ImGui::GetContentRegionAvail().x : now.TextWrapPos > 0.0f ? now.TextWrapPos - ::ImGui::GetCursorPosX() : width;
-    if (width > room) ::ImGui::NewLine();
+    if (width <= room) return;
+    // (SameLine's step past the last widget isn't a widget: the row before is no wider for it.)
+    const float widest = now.CursorMaxPos.x;
+    ::ImGui::NewLine();
+    ::ImGui::GetCurrentWindow()->DC.CursorMaxPos.x = widest;
 }
 inline float width_of(const char* label) { return ::ImGui::CalcTextSize(named(label).c_str(), nullptr, true).x; }
 inline void place_button(const char* label) { place(width_of(label) + 2 * ::ImGui::GetStyle().FramePadding.x); }
