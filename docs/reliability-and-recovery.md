@@ -82,7 +82,7 @@ shows what the game's memory holds there, blank as a rule, until the game makes 
 
 The controllers stay open meanwhile (`Display::leave_pads`): SDL's gamepad part goes on while the window is made anew, and the next display takes them over with their ids, in the order the players joined.
 
-`PUNCHOUT_TEST_DEVICE_LOST=<seconds of game time>[,<seconds>...]` takes the driver's answer to a frame then for a lost device.
+`PUNCHOUT_TEST_DEVICE_LOST=<seconds of game time>[,<seconds>...]` takes the driver's answer to a frame then for a lost device. Until a card can be drawn with again the window waits and can be closed (`Display::wait_for_card`); `QILIN_TEST_NO_CARD=<n>` answers the first `n` looks for one with no.
 `punchout_render_test --lost-device` loses it at a frame's end, in the middle of one and while pipelines are made, and compares
 the picture after it with that of a renderer that lost nothing; and one copied once long before.
 

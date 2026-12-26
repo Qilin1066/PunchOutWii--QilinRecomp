@@ -197,12 +197,44 @@ int save_failures_test() {
     return failures;
 }
 
+// After a lost device: the display lets go of it and waits for a card (wait_for_card), here one that
+// isn't there at the first look; a wait can be ended, and the next display draws.
+static int card_wait_test() {
+    using qilin::host::Display;
+    int failures = 0;
+    const auto check = [&](bool ok, const char* what) {
+        if (!ok) std::printf("vktest: the wait for a card: %s\n", what), ++failures;
+    };
+#if defined(_WIN32)
+    _putenv_s("QILIN_TEST_NO_CARD", "1");
+#else
+    setenv("QILIN_TEST_NO_CARD", "1", 1);
+#endif
+    Display::Options o;
+    o.headless = true;
+    o.width = 64, o.height = 36;
+    unsigned steps = 0, missing = 0;
+    {
+        Display lost(o);
+        const auto end = lost.wait_for_card([&](unsigned none_yet) {
+            ++steps, missing = std::max(missing, none_yet);
+            return true;
+        });
+        check(end == Display::CardWait::Back && missing == 1 && steps > 10, "it goes on once there is one, having asked again");
+    }
+    Display next(o);
+    check(next.gpu().device != VK_NULL_HANDLE, "the next display has a device");
+    check(next.wait_for_card([](unsigned) { return false; }) == Display::CardWait::Closed, "it ends when it is told to");
+    return failures;
+}
+
 int main() {
     if (const int failures = controller_db_test() + save_failures_test() + mouse_off_window_test() + mouse_report_test() + controller_key_test() + surface_format_test()) return failures;
     if (!vulkan_13_device()) {
         std::puts("vktest: no Vulkan 1.3 device here: skipped");
         return std::getenv("QILIN_REQUIRE_GRAPHICS") ? 1 : 77;
     }
+    if (const int failures = card_wait_test()) return failures;
     qilin::host::Display::Options o;
     o.headless = true;
     o.width = 64;
