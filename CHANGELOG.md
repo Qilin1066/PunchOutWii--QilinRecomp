@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- A frame stretched to a PAL picture size was taken one line too tall, which reached into the game's own memory.
 - The game needs less of the processor, with the same pictures and sound: models that don't change are prepared once and kept, and the console's matrix routines run faster. In the first 3D scenes of a career, preparing a picture took about half the time (0.9 to 1.2 ms, where it was 1.8 to 2.2 ms).
 - The first time you start the game, its language is your system's, if your disc has it. It was always English. A language you have chosen stays.
 - Phones and tablets: a new installation pauses the game when a call or another app comes over it. The setting is in the menu, as before.
@@ -50,6 +51,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: graphics work that can wait stays off the phone's fastest cores, which are left to the game.
 - The download has the full licence texts of the Vulkan headers.
 - The screen may turn off, as in other programs, once the game has been paused and untouched for a minute: its menu is open or it waits behind another window. The game kept it lit, on a phone until the battery was empty. The game and its sound wait where they were.
+- Mac: for a `.wbfs`, `.iso`, `.gcz` or `.ciso` image the launcher says what works: convert it to `.rvz` in Dolphin, or extract the disc there. It downloaded Dolphin for its disc tool, which the Mac version doesn't have, and then blamed the internet connection.
 
 ## [0.27.1] - 2026-12-25
 

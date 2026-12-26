@@ -43,7 +43,7 @@
     {
       "id": "dolphin",
       "label": "Dolphin (optional: only if this computer is offline)",
-      "help": "Not needed: setup reads .rvz and .wia images itself, and downloads Dolphin's disc tool (once, from dolphin-emu.org) for the others. Pick an installed Dolphin here (Dolphin.exe, Dolphin.app or the folder holding it) only if setup can't download it, or on Linux, where Dolphin has no download to fetch.",
+      "help": "Not needed: setup reads .rvz and .wia images itself, and on Windows downloads Dolphin's disc tool (once, from dolphin-emu.org) for the others. On a Mac, whose Dolphin comes without that tool, convert the image to .rvz in Dolphin, or extract the disc there. Pick an installed Dolphin here (Dolphin.exe, Dolphin.app or the folder holding it) only if setup can't download it, or on Linux, where Dolphin has no download to fetch.",
       "role": "other",
       "optional": true,
       "formats": [
