@@ -55,6 +55,8 @@ public:
     void request_toggle() {
         if (ok_) toggle();
     }
+    // Closed at once, its changes kept and the game free to go on (the device was lost: main.cpp makes another menu).
+    void close_now() { close(); }
     // Once per pass of the main loop, after the display's poll: opens once
     // the game has parked, builds the menu's (or the hint's) drawing.
     void tick();

@@ -2127,6 +2127,7 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         submit(std::move(g_frame));
         latency::frame_handed(serial);  // PUNCHOUT_LATENCY (latency.hpp)
         g_frame = spare_frame();
+        textures_begin_frame(*g_frame);
         g_held_format = 0xFFu;
         g_dirty = true;
         g_join.valid = false;
