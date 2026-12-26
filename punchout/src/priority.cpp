@@ -2,6 +2,10 @@
 #include "priority.hpp"
 
 #include "qilin/host/phone_cores.hpp"
+#include "qilin/host/thread_priority.hpp"
+
+#include <cstdlib>
+#include <cstring>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -14,8 +18,6 @@
 #include <dwmapi.h>  // the types only: the function is looked up at run time
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #elif defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -39,33 +41,50 @@ F from_dll(const wchar_t* dll, const char* name) {
 }  // namespace
 #endif
 
+#if !defined(_WIN32)
+namespace {
+bool raise_for_a_frame(Priority p) {
+    return qilin::host::raise_this_thread(p == Priority::clock ? qilin::host::ThreadRole::clock : qilin::host::ThreadRole::game);
+}
+}  // namespace
+#endif
+
 bool set_this_thread_priority(Priority p) {
 #if defined(_WIN32)
-    if (p == Priority::high) {
+    if (p != Priority::background) {
         using Av = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
         static const Av av = from_dll<Av>(L"avrt.dll", "AvSetMmThreadCharacteristicsW");
         DWORD task = 0;
         if (av) av(L"Games", &task);  // without the scheduler service: no change
     }
     return SetThreadPriority(GetCurrentThread(),
-                             p == Priority::high ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL) != 0;
+                             p != Priority::background ? THREAD_PRIORITY_ABOVE_NORMAL : THREAD_PRIORITY_BELOW_NORMAL) != 0;
 #elif defined(__APPLE__)
-    return pthread_set_qos_class_self_np(p == Priority::high ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_UTILITY, 0) == 0;
+    if (p != Priority::background) return raise_for_a_frame(p);
+    return pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0;
 #else
-    if (p == Priority::background) qilin::host::keep_to_slower_cpus();  // (on Android)
+    if (p != Priority::background) return raise_for_a_frame(p);
+    qilin::host::keep_to_slower_cpus();  // (on Android)
     const id_t tid = static_cast<id_t>(syscall(SYS_gettid));  // per thread on Linux
-    return setpriority(PRIO_PROCESS, tid, p == Priority::high ? -5 : 10) == 0;
+    return setpriority(PRIO_PROCESS, tid, 10) == 0;
 #endif
 }
 
 void tune_process() {
+    // The game's own switch says the same as the shared one (thread_priority.hpp), which every thread reads.
+    if (const char* own = std::getenv("PUNCHOUT_PRIORITY"); own && std::strcmp(own, "normal") == 0) {
 #if defined(_WIN32)
-    // Above normal (PUNCHOUT_PRIORITY=normal: not), so that a busy machine's other programs at
+        _putenv_s("QILIN_PRIORITY", "normal");
+#else
+        setenv("QILIN_PRIORITY", "normal", 1);
+#endif
+    }
+#if defined(_WIN32)
+    // Above normal (PUNCHOUT_PRIORITY=normal or QILIN_PRIORITY=normal: not), so that a busy machine's other programs at
     // normal priority (a build, say) don't take the core from the game's threads: their
     // threads at normal or above outrank anything of a normal process, and the retrace or a
     // frame then waits for them. The background threads stay below the high ones as before.
-    const char* e = std::getenv("PUNCHOUT_PRIORITY");
-    if (!(e && std::strcmp(e, "normal") == 0) && !SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+    if (qilin::host::priorities_raised() && !SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         std::fprintf(stderr, "punchout: the process's priority stays normal (error %lu)\n", static_cast<unsigned long>(GetLastError()));
 #endif
 #if defined(_WIN32) && defined(PROCESS_POWER_THROTTLING_CURRENT_VERSION)

@@ -129,6 +129,7 @@
 // lifted code (the Windows download's prebuilt part, tools/player-kit).
 #include "qilin/host/screen_dark.hpp"
 #include "qilin/host/session_end.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "qilin/host/sleep_watch.hpp"  // (last: Windows' header)
 
 namespace qilin::gen {
@@ -670,6 +671,7 @@ int main(int argc, char** argv) {
     timeBeginPeriod(1);
 #endif
     punchout::tune_process();  // Windows: above-normal priority; no throttling when the window is hidden or covered
+    qilin::host::raise_through_desktop();  // (Linux: where the player has no right to one)
     // The main loop presents frames: ahead of shader compiles and cache saves.
     punchout::set_this_thread_priority(punchout::Priority::high);
     bool headless = false, offscreen = false;
