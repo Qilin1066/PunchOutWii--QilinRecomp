@@ -896,6 +896,68 @@ void strips_and_lists(Target& t, Gx& g) {
 // A texture of one I8 value, 8x4 (one tile), in guest memory.
 void i8_texture(uint32_t phys, uint8_t value) { std::memset(rt::guest_ptr(0x80000000u | phys), value, 32); }
 
+// A display list's run of primitives kept decoded (record_kept_run): from its second time it comes from
+// the geometry kept for all frames, with the picture decoding it gives; one whose array elements or
+// commands were written is decoded anew, and kept again some frames later.
+void kept_runs(Target& t, Gx& g) {
+    const char* const off = std::getenv("PUNCHOUT_KEEP_LISTS");
+    const bool keeps = !(off && *off == '0') && !std::getenv("PUNCHOUT_FULL_VERTICES");
+    g.setup();
+    g.CP(0x50, (2u << 9) | (1u << 11) | (1u << 13));                     // position by an 8-bit index, normal and colour direct
+    g.CP(0x70, 1u | (4u << 1) | (1u << 10) | (1u << 13) | (5u << 14));   // xyz f32, a normal of s8, RGBA8
+    constexpr uint32_t kPlaces = 0x00680000u;
+    g.CP(0xA0, kPlaces), g.CP(0xB0, 12);
+    // Four squares side by side, a primitive each.
+    const auto place = [&](uint32_t i, float x, float y) {
+        const uint32_t words[3] = {f2u(x), f2u(y), f2u(-0.5f)};
+        for (uint32_t w = 0; w < 3; ++w)
+            for (uint32_t b = 0; b < 4; ++b) rt::guest_ptr(0x80000000u | kPlaces)[12 * i + 4 * w + b] = uint8_t(words[w] >> (24 - 8 * b));
+    };
+    std::vector<uint8_t> list;
+    for (uint32_t q = 0; q < 4; ++q) {
+        const float x = 40.0f + 100.0f * float(q);
+        place(4 * q, x, 40), place(4 * q + 1, x + 60, 40), place(4 * q + 2, x + 60, 100), place(4 * q + 3, x, 100);
+        list.insert(list.end(), {0x80, 0, 4});
+        for (uint32_t v = 0; v < 4; ++v) list.insert(list.end(), {uint8_t(4 * q + v), 0, 0, 64, uint8_t(50 * (q + 1)), 100, 30, 255});
+    }
+    uint32_t serial = 1000;
+    const auto frame = [&](bool may_keep, bool& kept) {
+        gx::RunDrawn run{};
+        kept = may_keep && gx::record_kept_run(g.regs(), list.data(), list.size(), 0x00690000u, ++serial, false, run);
+        if (kept) check(run.bytes == list.size() && run.primitives == 4 && run.vertices == 16, "a kept run is its four primitives");
+        else
+            for (size_t at_ = 0; at_ < list.size(); at_ += 35) gx::record_primitive(g.regs(), list[at_], &list[at_ + 3], 4);
+        return t.finish(g);
+    };
+    const auto same = [&](const std::vector<uint8_t>& px, const char* what) {
+        bool kept;
+        check(px == frame(false, kept), std::string("the picture of ") + what + " is the one decoding gives");
+    };
+    bool kept;
+    auto px = frame(true, kept);
+    check(!kept && near(at(px, 70, 70), 50, 100, 30) && near(at(px, 370, 70), 200, 100, 30), "a run's first time is decoded");
+    frame(true, kept), frame(true, kept);  // (the kept geometry makes its first room, for vertices and then for indices)
+    for (int i = 0; i < 3; ++i) {
+        px = frame(true, kept);
+        check(kept == keeps, "a run's next times come from the kept geometry");
+    }
+    same(px, "a kept run");
+    // One place moved down: this frame already shows it.
+    place(2, 100, 200), place(3, 40, 200);
+    px = frame(true, kept);
+    check(!kept && near(at(px, 70, 150), 50, 100, 30), "a run whose array was written is decoded anew");
+    for (int i = 0; i < 4; ++i) px = frame(true, kept);
+    check(kept == keeps && near(at(px, 70, 150), 50, 100, 30), "and kept again some frames later");
+    same(px, "the run kept again");
+    list[3 + 4] = 255;  // the first corner's red
+    list[3 + 8 + 4] = list[3 + 16 + 4] = list[3 + 24 + 4] = 255;
+    px = frame(true, kept);
+    check(!kept && near(at(px, 70, 70), 255, 100, 30), "a run whose commands changed is decoded anew");
+    for (int i = 0; i < 6; ++i) px = frame(true, kept);
+    check(kept == keeps, "and kept again");
+    same(px, "the run with new commands");
+}
+
 void z_textures(Target& t, Gx& g) {
     for (int early = 0; early < 2; ++early) {
         i8_texture(kTexI8, 0x10);
@@ -3221,6 +3283,8 @@ int main(int argc, char** argv) {
         planned_passes(t, g);
         wild_viewports(t, g);
         strips_and_lists(t, g);
+        kept_runs(t, g);  // (before any vertex has a tangent: the ones after it carry it on, and none is kept)
+        g.setup();
         z_textures(t, g);
         lod_bias(t, g);
         many_textures(t, g);
