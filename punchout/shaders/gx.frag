@@ -26,6 +26,7 @@ layout(location = 2) in vec3 coord[8];
 layout(location = 10) noperspective in vec2 middle;
 #endif
 layout(location = 0) out vec4 target;
+layout(location = 1) out vec4 factor;  // the TEV's own alpha in all four, to blend by (renderer.cpp's with_dual_source)
 #ifdef EARLY_Z
 layout(early_fragment_tests) in;
 #endif
@@ -537,6 +538,7 @@ void main() {
     int stored = (word & OUT_ALPHA) != 0u && (flags & FLAG_BLENDS_BY_ALPHA) == 0u ? int(constant_alpha() & 0xFFu) : pixel.a;
     ivec4 bytes = ivec4(pixel.rgb, stored);
     target = six_bits ? vec4(bytes >> 2) / 63.0 : vec4(bytes) / 255.0;
+    factor = vec4(six_bits ? float(pixel.a >> 2) / 63.0 : float(pixel.a) / 255.0);
 
     // Help for a logic op made by blending (renderer.cpp's kLogicBlend).
     uint help = (flags >> 4u) & 3u;

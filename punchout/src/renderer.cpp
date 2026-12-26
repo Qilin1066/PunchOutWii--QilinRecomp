@@ -249,6 +249,43 @@ std::vector<uint32_t> with_centroid(const uint32_t* code, size_t bytes) {
     return spv;
 }
 
+// gx.frag's second output (`factor`, at location 1, where no attachment is) made dual-source
+// blending's second source: location 0, index 1 (SPIR-V's Location 0 and Index 1), for a device
+// with dualSrcBlend. Constant destination alpha (BP 0x42) with a blend that reads the source's
+// alpha then writes the constant to the frame buffer's alpha, as the console does, while the
+// colour blends by the TEV's alpha (the factors SRC1_ALPHA: recorder.cpp's pipeline_key). One
+// decoration changed and one added, rather than another copy of every module in shaders.inc.
+std::vector<uint32_t> with_dual_source(std::vector<uint32_t> spv) {
+    std::set<uint32_t> outputs;
+    size_t location = 0;
+    for (size_t i = 5; i < spv.size() && (spv[i] >> 16);) {
+        const uint32_t op = spv[i] & 0xFFFFu, words = spv[i] >> 16;
+        if (op == 59 && words >= 4 && i + 3 < spv.size() && spv[i + 3] == 3) outputs.insert(spv[i + 2]);  // OpVariable, Output
+        i += words;
+    }
+    for (size_t i = 5; i < spv.size() && (spv[i] >> 16);) {
+        const uint32_t op = spv[i] & 0xFFFFu, words = spv[i] >> 16;
+        if (op == 71 && words == 4 && spv[i + 2] == 30 && spv[i + 3] == 1 && outputs.contains(spv[i + 1])) location = i;  // Location 1
+        i += words;
+    }
+    if (!location) rt::fatal(nullptr, "render: a pixel shader with no second output for dual-source blending");
+    const uint32_t id = spv[location + 1];
+    spv[location + 3] = 0;
+    const uint32_t index[4] = {(4u << 16) | 71u, id, 32u, 1u};  // OpDecorate %id Index 1
+    spv.insert(spv.begin() + long(location + 4), index, index + 4);
+    return spv;
+}
+
+// Dual-source blending's factors as the plain ones (a device without dualSrcBlend: the shader's
+// second source is never read, and the blend takes the TEV's alpha from the first).
+constexpr uint8_t single_source(uint8_t f) {
+    return f == VK_BLEND_FACTOR_SRC1_COLOR             ? uint8_t(VK_BLEND_FACTOR_SRC_COLOR)
+           : f == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR ? uint8_t(VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR)
+           : f == VK_BLEND_FACTOR_SRC1_ALPHA           ? uint8_t(VK_BLEND_FACTOR_SRC_ALPHA)
+           : f == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA ? uint8_t(VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+                                                       : f;
+}
+
 VkShaderModule module(VkDevice dev, const uint32_t* code, size_t bytes) {
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = bytes;
@@ -1039,18 +1076,24 @@ struct Renderer::Impl {
             s.descriptors = descriptor_pool();
         }
         gx_vert = module(gpu.device, kGxVert, sizeof kGxVert);
-        gx_frag = module(gpu.device, kGxFrag, sizeof kGxFrag);
-        gx_frag_depth = module(gpu.device, kGxFragDepth, sizeof kGxFragDepth);
-        gx_frag_early = module(gpu.device, kGxFragEarlyZ, sizeof kGxFragEarlyZ);
+        // Every GX pixel shader: where the device blends with two sources, its second output made
+        // the second source (with_dual_source).
+        const auto pixel_module = [&](std::vector<uint32_t> spv) {
+            if (gpu.dual_source) spv = with_dual_source(std::move(spv));
+            return module(gpu.device, spv.data(), spv.size() * 4);
+        };
+        const auto as_built = [&](const uint32_t* code, size_t bytes) { return pixel_module(std::vector<uint32_t>(code, code + bytes / 4)); };
+        gx_frag = as_built(kGxFrag, sizeof kGxFrag);
+        gx_frag_depth = as_built(kGxFragDepth, sizeof kGxFragDepth);
+        gx_frag_early = as_built(kGxFragEarlyZ, sizeof kGxFragEarlyZ);
         static constexpr struct {
             const uint32_t* code;
             size_t bytes;
         } kStages[16] = {{kGxFragStages1, sizeof kGxFragStages1}, {kGxFragStages2, sizeof kGxFragStages2}, {kGxFragStages3, sizeof kGxFragStages3}, {kGxFragStages4, sizeof kGxFragStages4}, {kGxFragStages5, sizeof kGxFragStages5}, {kGxFragStages6, sizeof kGxFragStages6}, {kGxFragStages7, sizeof kGxFragStages7}, {kGxFragStages8, sizeof kGxFragStages8}, {kGxFragStages9, sizeof kGxFragStages9}, {kGxFragStages10, sizeof kGxFragStages10}, {kGxFragStages11, sizeof kGxFragStages11}, {kGxFragStages12, sizeof kGxFragStages12}, {kGxFragStages13, sizeof kGxFragStages13}, {kGxFragStages14, sizeof kGxFragStages14}, {kGxFragStages15, sizeof kGxFragStages15}, {kGxFragStages16, sizeof kGxFragStages16}};
-        for (unsigned i = 0; i < 16; ++i) gx_frag_stages[i] = module(gpu.device, kStages[i].code, kStages[i].bytes);
+        for (unsigned i = 0; i < 16; ++i) gx_frag_stages[i] = as_built(kStages[i].code, kStages[i].bytes);
         // With centroid inputs (with_centroid): for multisampled draws; the cover modules are only ever that.
         const auto centroid = [&](const uint32_t* code, size_t bytes) {
-            const std::vector<uint32_t> spv = with_centroid(code, bytes);
-            return module(gpu.device, spv.data(), spv.size() * 4);
+            return pixel_module(with_centroid(code, bytes));
         };
         gx_frag_ms = centroid(kGxFrag, sizeof kGxFrag);
         gx_frag_depth_ms = centroid(kGxFragDepth, sizeof kGxFragDepth);
@@ -1243,6 +1286,17 @@ struct Renderer::Impl {
         return p;
     }
 
+    // Whether a draw blends by the first source's alpha (gx.frag's flag 1): the TEV's is then written
+    // and not constant destination alpha. With dual-source blending the blend reads the second
+    // source's under a constant, which is kept.
+    bool blends_by_first(const gx::PipelineKey& k) const {
+        const auto first = [this](uint8_t factor) {
+            if (!gpu.dual_source) factor = single_source(factor);
+            return factor == VK_BLEND_FACTOR_SRC_ALPHA || factor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        };
+        return k.blend && (first(k.src) || first(k.dst));
+    }
+
     // The blend state for a key, and its logic op (-1: none, or approximated
     // by blending where the GPU has no logic ops).
     VkPipelineColorBlendAttachmentState blend_for(const gx::PipelineKey& k, int& logic) const {
@@ -1255,6 +1309,13 @@ struct Renderer::Impl {
         b.dstAlphaBlendFactor = VkBlendFactor(k.dst_alpha);
         b.alphaBlendOp = VkBlendOp(k.op_alpha);
         b.colorWriteMask = k.write_mask;
+        if (!gpu.dual_source && (single_source(k.src) != k.src || single_source(k.dst) != k.dst)) {
+            // (The TEV's alpha is then the first source's, and the constant is lost: blends_by_first.)
+            b.srcColorBlendFactor = VkBlendFactor(single_source(k.src));
+            b.dstColorBlendFactor = VkBlendFactor(single_source(k.dst));
+            static bool said = false;
+            if (k.blend) approximated(said, "constant destination alpha under a blend that reads the source's alpha keeps the source's: this GPU has no dual-source blending");
+        }
         logic = -1;
         if (k.logic) {
             const unsigned op = k.logic - 1u;
@@ -1368,7 +1429,7 @@ struct Renderer::Impl {
             // A record cut short (the program stopped, or the disk full, mid-append) puts every one
             // appended after it out of step: its fields would index the tables here (kTopology,
             // kLogicBlend) and reach Vulkan as invalid enums. Stop there, keeping what came before.
-            const auto factor = [](uint8_t f) { return f <= VK_BLEND_FACTOR_SRC_ALPHA_SATURATE; };
+            const auto factor = [](uint8_t f) { return f <= VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA; };  // (SRC1: constant destination alpha)
             if (k.topology >= 3 || k.blend > 1 || !factor(k.src) || !factor(k.dst) || !factor(k.src_alpha) || !factor(k.dst_alpha) ||
                 k.op > VK_BLEND_OP_MAX || k.op_alpha > VK_BLEND_OP_MAX || k.write_mask > 15 || k.logic > 16 || k.depth_out > gx::kDepthEarly ||
                 k.small_vertices > 1)
@@ -2965,8 +3026,7 @@ struct Renderer::Impl {
                 }
             }
             Push push{d.state, d.has, 0u, sc, point};
-            const auto reads_src_alpha = [](uint8_t factor) { return factor == VK_BLEND_FACTOR_SRC_ALPHA || factor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; };
-            if (d.pipeline.blend && (reads_src_alpha(d.pipeline.src) || reads_src_alpha(d.pipeline.dst))) push.flags |= 1u;
+            if (blends_by_first(d.pipeline)) push.flags |= 1u;
             if (d.pipeline.logic && !gpu.logic_op) push.flags |= kLogicBlend[d.pipeline.logic - 1u].help << 4;
             if (true_color) push.flags |= 0x100u;
             if (!gpu.sampler_lod_bias) push.flags |= shader_lod_bias();
@@ -3748,7 +3808,6 @@ struct Renderer::Impl {
         gx::PipelineKey blend_key{};
         uint8_t bound_geometry = 0;
         const float sc = float(scale);
-        const auto reads_src_alpha = [](uint8_t factor) { return factor == VK_BLEND_FACTOR_SRC_ALPHA || factor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; };
         for (size_t pi = 0; pi < f.packets.size(); ++pi) {
             const gx::Packet& pk = f.packets[pi];
             if (pk.kind != gx::Packet::kDraw && samples > 1) efb_resolve = resolve_need[pi + 1];  // (for the pass it begins, if it ends one)
@@ -3792,7 +3851,7 @@ struct Renderer::Impl {
             if (d.pipeline.topology == 1 && gpu.wide_lines) vkCmdSetLineWidth(cmd, std::clamp(float(d.line_width) / 6.0f * sc, 1.0f, gpu.max_line_width));
             else if (d.pipeline.topology == 2) point = std::clamp(float(d.point_size) / 6.0f * sc, 1.0f, gpu.max_point_size);
             Push push{d.state, d.has, 0u, sc, point};
-            if (d.pipeline.blend && (reads_src_alpha(d.pipeline.src) || reads_src_alpha(d.pipeline.dst))) push.flags |= 1u;
+            if (blends_by_first(d.pipeline)) push.flags |= 1u;
             if (d.pipeline.logic && !gpu.logic_op) push.flags |= kLogicBlend[d.pipeline.logic - 1u].help << 4;
             if (true_color) push.flags |= 0x100u;
             if (!gpu.sampler_lod_bias) push.flags |= shader_lod_bias();

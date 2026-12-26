@@ -1161,7 +1161,16 @@ PipelineKey pipeline_key(const uint32_t* bp, bool& alpha_target) {
             const unsigned da = d == 2 ? 4 : d == 3 ? 5 : d;
             src_a = kSrcFactor[sa];
             dst_a = kDstFactor[da];
-            if (constant_alpha) src_a = 1, dst_a = 0;
+            if (constant_alpha) {
+                // The frame buffer's alpha is the constant (BP 0x42), while the colour still blends
+                // by the TEV's alpha: that alpha from dual-source blending's second source (gx.frag's
+                // factor; renderer.cpp's single_source where the device has none).
+                src_a = 1, dst_a = 0;
+                const auto second = [](uint8_t f) {
+                    return f == 6 ? uint8_t(17) : f == 7 ? uint8_t(18) : f;  // SRC_ALPHA, ONE_MINUS_SRC_ALPHA: their SRC1 forms
+                };
+                src = second(src), dst = second(dst);
+            }
         }
     } else if ((blend >> 1) & 1) {
         const unsigned op = (blend >> 12) & 15;
