@@ -101,7 +101,9 @@ public:
         uint32_t room[kRows] = {};  // how far each row has been brought up to `serial`
     };
     // Bring a buffer's rows (their first element at to[]) up to what frame `f` draws. Returns the bytes written.
-    size_t copy(const Frame& f, Held& held, uint8_t* const (&to)[kRows]) {
+    // (`wrote`: the row, the byte and how many of each write.)
+    template <class Wrote>
+    size_t copy(const Frame& f, Held& held, uint8_t* const (&to)[kRows], const Wrote& wrote) {
         const uint32_t room[kRows] = {f.kept_small, f.kept_indices};
         if (room[kSmall] == 0 && room[kIndices] == 0) return 0;
         std::lock_guard l(lock_);
@@ -111,6 +113,7 @@ public:
             n = std::min(n, end - first);
             std::memcpy(to[r] + size_t(first) * kBytes[r], data_[r].bytes.data() + size_t(first) * kBytes[r], size_t(n) * kBytes[r]);
             bytes += size_t(n) * kBytes[r];
+            wrote(r, size_t(first) * kBytes[r], size_t(n) * kBytes[r]);
         };
         if (held.serial < log_from_) std::fill(std::begin(held.room), std::end(held.room), 0u);
         // What was written since to the room it knows; and of a row's new room all that has been written.
