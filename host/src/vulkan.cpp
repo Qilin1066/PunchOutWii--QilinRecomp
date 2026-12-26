@@ -471,6 +471,11 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         g.storage_without_format = have.shaderStorageImageReadWithoutFormat && have.shaderStorageImageWriteWithoutFormat;
         if (have.samplerAnisotropy) g.max_anisotropy = g.properties.limits.maxSamplerAnisotropy;
         g.logic_op = have.logicOp;
+        {
+            const char* off = std::getenv("QILIN_NO_DUAL_SOURCE");
+            g.dual_source = have.dualSrcBlend && g.properties.limits.maxFragmentDualSrcAttachments >= 1 && !(off && *off && *off != '0');
+            f2.features.dualSrcBlend = g.dual_source;
+        }
         g.wide_lines = have.wideLines;
         g.large_points = have.largePoints;
         if (g.wide_lines) g.max_line_width = g.properties.limits.lineWidthRange[1];

@@ -751,6 +751,9 @@ void lines_and_points(Target& t, Gx& g, bool wide, bool large, const char* how) 
 // clear before it, and leaves unwritten what the next clear wipes. What is outside, or not
 // cleared, must be there afterwards all the same, from one frame to the next.
 void planned_passes(Target& t, Gx& g) {
+    const char* const how = std::getenv("PUNCHOUT_EFB_PASSES");
+    const bool whole = how && std::strcmp(how, "whole") == 0;  // (nothing is planned: the pictures alone are checked)
+    if (whole) std::printf("skip the passes' counts and bytes: PUNCHOUT_EFB_PASSES=whole\n");
     const auto copy = [&](uint32_t dest, uint32_t y, uint32_t height, uint32_t cmd) {
         g.BP(0x49, y << 10), g.BP(0x4A, 639u | ((height - 1) << 10));
         g.BP(0x4B, dest >> 5), g.BP(0x4D, 640 / 16), g.BP(0x4E, 256);
@@ -824,7 +827,7 @@ void planned_passes(Target& t, Gx& g) {
     const punchout::EfbTraffic after = t.renderer.efb_traffic();
     const uint64_t passes = after.passes - before.passes, read = after.read - before.read, written = after.written - before.written;
     const uint64_t one = uint64_t{640} * 528 * 4 * t.renderer.scale() * t.renderer.scale();
-    check(is(at(px, 320, 264), 0, 0, 255) && passes == 1 && read == 0 && written == one,
+    check(is(at(px, 320, 264), 0, 0, 255) && (whole || (passes == 1 && read == 0 && written == one)),
           "a frame over a cleared EFB: " + std::to_string(passes) + " pass, " + std::to_string(read) + " bytes read, " + std::to_string(written) +
               " written (" + std::to_string(one) + ")");
     g.clear();
@@ -871,7 +874,7 @@ void planned_passes(Target& t, Gx& g) {
         copy(kXfb, 0, 528, kToXfb | kClears);
         px = t.shown();
         const uint64_t made = t.renderer.efb_traffic().passes - passes_before;
-        check(is(at(px, 300, 200), 0, 0, 0) && is(at(px, 624, 200), 0, 0, 255) && is(at(px, 300, 500), 0, 0, 255) && made == 3,
+        check(is(at(px, 300, 200), 0, 0, 0) && is(at(px, 624, 200), 0, 0, 255) && is(at(px, 300, 500), 0, 0, 255) && (whole || made == 3),
               "multisampling, a copy of a part that it clears: " + rgb(at(px, 300, 200)) + " | " + rgb(at(px, 624, 200)) + " | " + rgb(at(px, 300, 500)) + ", " +
                   std::to_string(made) + " passes");
         scissor(0, 0, 640, 528);
@@ -2601,6 +2604,51 @@ void steep_cutout(Target& t, Gx& g) {
     t.renderer.set_msaa(before);
 }
 
+// Constant alpha (BP 0x42) with every kind of blending, over a depth that hides the draw on the right: the colour
+// blends by the TEV's alpha, and the EFB's alpha is the constant where the draw is seen, there alone. Colours are in
+// red; then green is added by the EFB's alpha, which shows it (six bits: 90 is 89). `exact` false: a device without
+// dual-source blending, where a blend by the source's alpha keeps that alpha (64 is 65).
+void constant_alpha_ways(Target& t, Gx& g, bool exact, const char* how) {
+    constexpr uint32_t kOn = 1u << 3 | 1u << 4;  // colour and alpha written
+    struct Way {
+        const char* name;
+        uint32_t blend;
+        int red;
+        bool by_source;
+    };
+    constexpr Way kWays[] = {{"no blending", 0, 100, false},
+                             {"added", 1u | 1u << 5 | 1u << 8, 150, false},
+                             {"by the source's alpha", 1u | 5u << 5 | 4u << 8, 62, true},
+                             {"by both alphas", 1u | 7u << 5 | 4u << 8, 45, true},
+                             {"subtracted", 1u | 1u << 11, 0, false}};
+    const auto rect = [&](float x0, float x1, float z, uint8_t r, uint8_t gr, uint8_t a) {
+        draw(g, 0x80, {{x0, 100, z, r, gr, 0, a}, {x1, 100, z, r, gr, 0, a}, {x1, 200, z, r, gr, 0, a}, {x0, 200, z, r, gr, 0, a}});
+    };
+    for (const Way& w : kWays) {
+        g.BP(0x43, 1), g.BP(0x41, kOn);  // RGBA6_Z24
+        rect(100, 300, -0.5f, 48, 0, 150), rect(200, 300, -0.1f, 48, 0, 150);
+        g.BP(0x42, 1u << 8 | 90u), g.BP(0x41, kOn | w.blend);
+        rect(100, 300, -0.3f, 100, 0, 64);
+        g.BP(0x42, 0), g.BP(0x40, 0), g.BP(0x41, 1u | 1u << 3 | 1u << 5 | 6u << 8);  // by the EFB's alpha, added
+        rect(100, 300, -0.3f, 0, 255, 255);
+        g.BP(0x40, 1u | 3u << 1 | 1u << 4), g.BP(0x41, 1u << 3), g.BP(0x43, 0);
+        const auto px = t.finish(g);
+        const uint8_t *seen = at(px, 150, 150), *hidden = at(px, 250, 150);
+        check(near(seen, w.red, exact || !w.by_source ? 89 : 65, 0, 5) && near(hidden, 48, 150, 0, 5),
+              std::string("a constant alpha, ") + w.name + ", " + how + ": " + rgb(seen) + " | behind " + rgb(hidden));
+    }
+}
+
+// Frames that end with nothing drawn or copied since the one before: the picture stays, and what comes after is drawn.
+void nothing_drawn(Target& t, Gx& g) {
+    quad(g, 100, 100, 200, 200, -0.5f, 10, 200, 30);
+    const auto first = t.finish(g, false), second = t.finish(g, false), third = t.finish(g, true);
+    check(near(at(first, 150, 150), 10, 200, 30) && first == second && second == third, "two frames in a row with nothing drawn keep the picture");
+    quad(g, 100, 100, 200, 200, -0.5f, 200, 10, 30);
+    const auto after = t.finish(g);
+    check(near(at(after, 150, 150), 200, 10, 30) && near(at(after, 50, 150), 0, 0, 0), "and the next is drawn");
+}
+
 // A cut-out whose depth is tested, and written, before texturing (BP 0x43 bit 6).
 void early_edge(Target& t, Gx& g) {
     const unsigned before = t.renderer.msaa();
@@ -3355,6 +3403,26 @@ void early_depth(Target& t, Gx& g) {
     t.renderer.set_msaa(before);
 }
 
+// As on a GPU without dual-source blending: what reads the depth and what draws with a constant alpha,
+// once more, with the samples PUNCHOUT_MSAA says (the test of its own that runs it says 4).
+int without_dual_source(const host::Gpu& gpu) {
+    host::Gpu without = gpu;
+    without.dual_source = false;
+    Target t(without);
+    Gx g;
+    g.setup();
+    planned_passes(t, g);
+    depth_copy(t, g);
+    constant_alpha_ways(t, g, false, "approximated");
+    t.finish(g, false);
+    Stream st;
+    copy_depths(t, st);
+    stream_begin(st), st.end_frame(), st.send();
+    t.shown();
+    std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+    return g_failures ? 1 : 0;
+}
+
 }  // namespace
 
 // The device lost (Renderer::lose_device stands in for the driver): at a frame's end, in the middle of one, and
@@ -3513,6 +3581,11 @@ int main(int argc, char** argv) {
         std::printf("%s\n", g_failures ? "FAILED" : "all passed");
         return g_failures ? 1 : 0;
     }
+    if (argc >= 2 && std::strcmp(argv[1], "--no-dual-source-test") == 0) {
+        const int code = without_dual_source(gpu);
+        gpu.destroy();
+        return code;
+    }
     if (argc >= 2 && std::strcmp(argv[1], "--scaled-copy-test") == 0) {
         scaled_copy_filter(gpu);
         gpu.destroy();
@@ -3585,6 +3658,8 @@ int main(int argc, char** argv) {
         cover_counts(t, plain);
         steep_cutout(t, plain);
         early_edge(t, plain);
+        constant_alpha_ways(t, plain, gpu.dual_source, gpu.dual_source ? "dual-source" : "approximated");
+        nothing_drawn(t, plain);
         early_depth(t, plain);
         motion_pass(gpu);
         take_over(g);
@@ -3594,13 +3669,14 @@ int main(int argc, char** argv) {
     {
         // As on a GPU without the optional features (Apple's, through MoltenVK).
         host::Gpu without = gpu;
-        without.logic_op = without.wide_lines = without.large_points = false;
+        without.logic_op = without.wide_lines = without.large_points = without.dual_source = false;
         without.max_line_width = without.max_point_size = 1.0f;
         Target t(without);
         Gx g;
         g.scratch = 0x00700000u;
         g.setup();
         logic_ops(t, g, true, "approximated");
+        constant_alpha_ways(t, g, false, "approximated");
         lines_and_points(t, g, false, false, "fallback");
         t.finish(g, false);
     }

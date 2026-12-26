@@ -80,6 +80,9 @@ struct Gpu {
     // approximates without them, and says so once): GX's logic ops, its line
     // widths and its point sizes.
     bool logic_op = false, wide_lines = false, large_points = false;
+    // Dual-source blending (dualSrcBlend, with at least one attachment): GX's constant destination
+    // alpha under a blend that reads the source's alpha. QILIN_NO_DUAL_SOURCE=1: off.
+    bool dual_source = false;
     float max_line_width = 1.0f, max_point_size = 1.0f;
     // VK_KHR_present_id + VK_KHR_present_wait: the display can wait until a
     // frame is on screen, to keep at most one queued behind it (latency).
