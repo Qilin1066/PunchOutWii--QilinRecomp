@@ -51,12 +51,16 @@ constexpr const char* kHint = "Back + Start (a keyboard's Esc): settings";
 // for as long (tick).
 constexpr const char* kNoControls = "Connect a controller to play (Xbox, PlayStation or made for iPhone), or a keyboard";
 #elif defined(QILIN_MENU_HANDHELD)
-constexpr const char* kHint = "Settings, at the top right (controller: Back + Start): settings";
+constexpr const char* kHint = "Settings: at the top right (controller: Back + Start)";
 #else
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
 #endif
 // (A controller's Start closes the menu too: said, as nothing else did.)
+#if defined(QILIN_MENU_HANDHELD)
+constexpr const char* kCloseLabel = "Close";
+#else
 constexpr const char* kCloseLabel = "Close (Esc or Start)";
+#endif
 constexpr uint64_t kBannerMs = 6000;    // how long a capture's file name shows
 constexpr unsigned kCaptureFrames = 4;  // F9: this many pictures in a row
 constexpr const char* kLanguages[] = {"", "English", "German", "French", "Spanish", "Italian"};

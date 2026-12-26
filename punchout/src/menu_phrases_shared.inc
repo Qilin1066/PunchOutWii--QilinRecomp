@@ -7,8 +7,9 @@
 // The pages.
 {"Back + Start (a keyboard's Esc): settings", {"Back + Start (Tastatur: Esc): Einstellungen", "Back + Start (clavier : Échap) : réglages", "Back + Start (teclado: Esc): ajustes", "Back + Start (tastiera: Esc): impostazioni"}},
 {"Connect a controller to play (Xbox, PlayStation or made for iPhone), or a keyboard", {"Zum Spielen einen Controller (Xbox, PlayStation oder für das iPhone gemacht) oder eine Tastatur anschließen", "Connectez une manette pour jouer (Xbox, PlayStation ou conçue pour iPhone), ou un clavier", "Conecta un mando para jugar (Xbox, PlayStation o hecho para iPhone) o un teclado", "Collega un controller per giocare (Xbox, PlayStation o fatto per iPhone) o una tastiera"}},
-{"Settings, at the top right (controller: Back + Start): settings", {"Einstellungen, oben rechts (Controller: Back + Start): Einstellungen", "Réglages, en haut à droite (manette : Back + Start) : réglages", "Ajustes, arriba a la derecha (mando: Back + Start): ajustes", "Impostazioni, in alto a destra (controller: Back + Start): impostazioni"}},
+{"Settings: at the top right (controller: Back + Start)", {"Einstellungen: oben rechts (Controller: Back + Start)", "Réglages : en haut à droite (manette : Back + Start)", "Ajustes: arriba a la derecha (mando: Back + Start)", "Impostazioni: in alto a destra (controller: Back + Start)"}},
 {"F1 or Esc (controller: Back + Start): settings", {"F1 oder Esc (Controller: Back + Start): Einstellungen", "F1 ou Échap (manette : Back + Start) : réglages", "F1 o Esc (mando: Back + Start): ajustes", "F1 o Esc (controller: Back + Start): impostazioni"}},
+{"Close", {"Schließen", "Fermer", "Cerrar", "Chiudi"}},
 {"Close (Esc or Start)", {"Schließen (Esc oder Start)", "Fermer (Échap ou Start)", "Cerrar (Esc o Start)", "Chiudi (Esc o Start)"}},
 {"English", {"Englisch", "Anglais", "Inglés", "Inglese"}},
 {"German", {"Deutsch", "Allemand", "Alemán", "Tedesco"}},
