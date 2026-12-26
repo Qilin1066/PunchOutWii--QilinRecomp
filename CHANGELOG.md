@@ -36,6 +36,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: a saves file that was cut off while it was copied is refused, also when the cut lies exactly between two files, and nothing is changed. It was taken for a whole one, and only the saves before the cut came back. A file with a damaged name in it gets the same message.
 - Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies beside a disc, or in the data folder's old place, where it kept the saves from being taken over at every start.
 - Linux: building the game takes less time and much less room. The bundled compiler wrote debug information nobody uses into every compiled file. The game is built again once after this update.
+- After an update the game is compiled again only when the update changed something its code is made of. The downloads also held headers that code never reads, and a change in one of those had all of it compiled anew. After this update it is built once more.
 
 ## [0.27.1] - 2026-12-25
 

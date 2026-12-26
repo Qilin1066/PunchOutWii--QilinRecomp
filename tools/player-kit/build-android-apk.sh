@@ -70,7 +70,7 @@ kit() {
     # shellcheck disable=SC2086
     cmake --build "$build" --target $kit_targets --parallel "$(nproc)"
     for g in $apk_games; do checked=$build/lib${g}_android_link_check.so; python3 "$here/check-android-libs.py" --ndk "$ANDROID_NDK" --abi "$abi" "$checked"; done
-    python3 "$here/check-kit-includes.py" "$root/runtime/include"
+    python3 "$here/check-kit-includes.py"
     licences=$stage/licences-$abi
     rm -rf "$licences"
     (. "$here/licenses.sh"; project_licenses "$licences")

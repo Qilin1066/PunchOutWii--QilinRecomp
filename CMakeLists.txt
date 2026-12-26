@@ -750,6 +750,8 @@ target_link_libraries(qilin_fp_eval PRIVATE qilin_rt qilin_warnings)
 qilin_tool(qilin_fp_eval)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+    # The headers a kit gives the player's compiler: every one the lifted code reads, and no other.
+    add_test(NAME qilin_kit_headers_test COMMAND Python3::Interpreter -B ${CMAKE_CURRENT_SOURCE_DIR}/tools/player-kit/check-kit-includes.py)
     add_test(NAME qilin_fp_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/recomp/tests/fp/fp_check.py
              $<TARGET_FILE:qilin_fp_eval> --cases 40000)
     # cmake/fetch_file.cmake against a server of the test's own: refused twice, then right; wrong; gone.
@@ -983,8 +985,8 @@ if(QILIN_PLAYER_KIT)
     foreach(plan IN LISTS qilin_plan_files)
         install(FILES data/${plan}/plan.tsv DESTINATION kit/plans RENAME ${plan}.tsv COMPONENT punchout)
     endforeach()
-    file(GLOB kit_headers runtime/include/qilin/rt/*.hpp)
-    install(FILES ${kit_headers} DESTINATION kit/include/qilin/rt COMPONENT punchout)
+    include(${CMAKE_SOURCE_DIR}/tools/player-kit/kit-headers.cmake)
+    qilin_install_kit_headers(punchout)
 endif()
 
 # Compile/link the complete runtime without distributing or requiring game data.
