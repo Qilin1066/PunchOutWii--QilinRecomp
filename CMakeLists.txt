@@ -1226,6 +1226,7 @@ qilin_tool(qilin_dvd_fst_test)
 add_test(NAME qilin_dvd_fst_test COMMAND qilin_dvd_fst_test "${CMAKE_CURRENT_BINARY_DIR}/dvd-fst-check-$<CONFIG>")
 
 # The threads a picture waits for, ahead of the rest (thread_priority.hpp).
+find_package(Threads REQUIRED)
 add_executable(qilin_thread_priority_test host/tests/thread_priority_test.cpp host/src/thread_priority.cpp)
 target_include_directories(qilin_thread_priority_test PRIVATE host/include)
 target_link_libraries(qilin_thread_priority_test PRIVATE qilin_warnings Threads::Threads ${CMAKE_DL_LIBS})
