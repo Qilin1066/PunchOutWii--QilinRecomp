@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstring>
+#include <initializer_list>
 
 #include "qilin/rt/cpu.hpp"
 
