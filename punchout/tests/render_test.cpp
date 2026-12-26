@@ -669,7 +669,7 @@ void short_of_memory(host::Gpu& gpu, bool copies) {
         t.renderer.set_msaa(4);
         const bool still = drawn(t, g, 90).first;
         host::set_refused_images(0, 0);
-        check(still && t.renderer.msaa() == 1, "no memory for multisampling: off, and drawn");
+        check(still && t.renderer.msaa() < 4, "no memory for 4x multisampling: fewer samples (2x where the device has it) or off, and drawn");
     } else {
         Target t(gpu, 2);
         Gx g;
@@ -726,7 +726,7 @@ void logic_ops(Target& t, Gx& g, bool exact_only, const char* how) {
     }
 }
 
-void lines_and_points(Target& t, Gx& g, bool wide, const char* how) {
+void lines_and_points(Target& t, Gx& g, bool wide, bool large, const char* how) {
     g.BP(0x22, 36u | (60u << 8));                        // lines 6 pixels wide, points 10 pixels
     draw(g, 0xA8, {{100.0f, 200.0f, -0.5f, 255, 255, 255, 255}, {540.0f, 200.0f, -0.5f, 255, 255, 255, 255}});
     draw(g, 0xB8, {{320.0f, 400.0f, -0.5f, 255, 255, 255, 255}});
@@ -734,20 +734,16 @@ void lines_and_points(Target& t, Gx& g, bool wide, const char* how) {
     const auto px = t.finish(g);
     const int line = lit(px, 320, 180, 321, 220);   // the line's thickness, down one column
     const int point = lit(px, 300, 380, 340, 420);  // the point's area
-    if (wide) {
-        check(std::abs(line - 6) <= 1, "a line 6 pixels wide is " + std::to_string(line) + " (" + how + ")");
-        check(std::abs(point - 100) <= 21, "a point 10 pixels across covers " + std::to_string(point) + " pixels (" + how + ")");
-    } else if (t.renderer.msaa() > 1) {
-        // Multisampled, a pixel-wide line or point on the pixels' boundary is shared out between the
-        // pixels each side (half to each, or a quarter to four): a pixel's worth of light all the same.
-        const double line_light = light(px, 320, 180, 321, 220), point_light = light(px, 300, 380, 340, 420);
-        check(std::abs(line_light - 1.0) <= 0.2 && std::abs(point_light - 1.0) <= 0.2,
-              std::string("without wide lines and large points, multisampled: a pixel's light each (") + how + "), got " +
-                  std::to_string(line_light) + " and " + std::to_string(point_light));
-    } else {
-        check(line == 1 && point == 1, std::string("without wide lines and large points: 1 pixel each (") + how + "), got " +
-                                           std::to_string(line) + " and " + std::to_string(point));
-    }
+    // Each by itself: Metal has large points without wide lines.
+    if (wide) check(std::abs(line - 6) <= 1, "a line 6 pixels wide is " + std::to_string(line) + " (" + how + ")");
+    if (large) check(std::abs(point - 100) <= 21, "a point 10 pixels across covers " + std::to_string(point) + " pixels (" + how + ")");
+    // Multisampled, a pixel-wide line or point on the pixels' boundary is shared out between the
+    // pixels each side (half to each, or a quarter to four): a pixel's worth of light all the same.
+    const auto one = [&](int pixels, double light) { return t.renderer.msaa() > 1 ? std::abs(light - 1.0) <= 0.2 : pixels == 1; };
+    if (!wide)
+        check(one(line, light(px, 320, 180, 321, 220)), std::string("without wide lines: a pixel's line (") + how + "), got " + std::to_string(line));
+    if (!large)
+        check(one(point, light(px, 300, 380, 340, 420)), std::string("without large points: a pixel's point (") + how + "), got " + std::to_string(point));
 }
 
 // A copy's clear of the colour without the alpha (RGB8: no alpha to clear) is drawn by the clear
@@ -3138,7 +3134,7 @@ int main(int argc, char** argv) {
         multisampling(t, g);
         copy_filter(t, g);
         if (gpu.logic_op) logic_ops(t, g, false, "the GPU's");
-        lines_and_points(t, g, gpu.wide_lines && gpu.large_points, "the GPU's");
+        lines_and_points(t, g, gpu.wide_lines, gpu.large_points, "the GPU's");
         clear_after_lines(t, g);
         wild_viewports(t, g);
         strips_and_lists(t, g);
@@ -3205,7 +3201,7 @@ int main(int argc, char** argv) {
         g.scratch = 0x00700000u;
         g.setup();
         logic_ops(t, g, true, "approximated");
-        lines_and_points(t, g, false, "fallback");
+        lines_and_points(t, g, false, false, "fallback");
         t.finish(g, false);
     }
     {

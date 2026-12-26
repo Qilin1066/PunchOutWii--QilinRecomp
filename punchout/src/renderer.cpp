@@ -892,6 +892,8 @@ struct Renderer::Impl {
         samplers.clear();
         anisotropy = a;
     }
+    // state.glsl's FLAG_LOD_BIAS and the player's bias in quarters, 8 more: for a device whose samplers have none.
+    uint32_t shader_lod_bias() const { return (1u | uint32_t(std::lround(lod_bias * 4.0f) + 8) << 1) << 10; }
     void set_lod_bias(float bias) {
         const float b = std::clamp(bias, -2.0f, 2.0f);
         if (b == lod_bias) return;
@@ -1870,7 +1872,7 @@ struct Renderer::Impl {
         // The player's bias (set_lod_bias) on top of the game's, within what the device takes (GX's
         // own reaches -4, past the 2 a device may stop at).
         const float most = gpu.properties.limits.maxSamplerLodBias;
-        sci.mipLodBias = s.mip ? std::clamp(float(s.lod_bias) / 32.0f + lod_bias, -most, most) : 0.0f;
+        sci.mipLodBias = s.mip && gpu.sampler_lod_bias ? std::clamp(float(s.lod_bias) / 32.0f + lod_bias, -most, most) : 0.0f;
         // A single level with different filters for magnifying and minifying: Vulkan clamps the
         // LOD before it chooses between them, so a range of exactly 0 always magnified (a texture
         // drawn small kept its linear filter where the game asked for nearest, or the other way).
@@ -2692,6 +2694,7 @@ struct Renderer::Impl {
             if (d.pipeline.blend && (reads_src_alpha(d.pipeline.src) || reads_src_alpha(d.pipeline.dst))) push.flags |= 1u;
             if (d.pipeline.logic && !gpu.logic_op) push.flags |= kLogicBlend[d.pipeline.logic - 1u].help << 4;
             if (true_color) push.flags |= 0x100u;
+            if (!gpu.sampler_lod_bias) push.flags |= shader_lod_bias();
             vkCmdPushConstants(cmd, gx_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
             if (d.direct) {
                 // Lists and strips need no indices: the topology says which.
@@ -3523,6 +3526,7 @@ struct Renderer::Impl {
             if (d.pipeline.blend && (reads_src_alpha(d.pipeline.src) || reads_src_alpha(d.pipeline.dst))) push.flags |= 1u;
             if (d.pipeline.logic && !gpu.logic_op) push.flags |= kLogicBlend[d.pipeline.logic - 1u].help << 4;
             if (true_color) push.flags |= 0x100u;
+            if (!gpu.sampler_lod_bias) push.flags |= shader_lod_bias();
             vkCmdPushConstants(cmd, gx_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
             static constexpr VkPrimitiveTopology kStrip[3] = {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
                                                               VK_PRIMITIVE_TOPOLOGY_POINT_LIST};
