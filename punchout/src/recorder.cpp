@@ -1305,6 +1305,7 @@ void submit(std::unique_ptr<Frame> frame) {
     if (!g_rendering) {
         l.unlock();
         drop_texture_images(*frame);
+        kept_geometry().done(frame->kept_number);
         return;
     }
     // Two frames ahead at most: the CPU waits, as it does on a full FIFO.
@@ -1320,6 +1321,7 @@ static std::vector<std::unique_ptr<Frame>> g_spare_frames;  // drawn, to reuse (
 void recycle_frame(std::unique_ptr<Frame> frame) {
     if (!frame) return;
     drop_texture_images(*frame);
+    kept_geometry().done(frame->kept_number);
     frame->clear();
     std::lock_guard l(g_queue_lock);
     if (g_spare_frames.size() < 3) g_spare_frames.push_back(std::move(frame));
