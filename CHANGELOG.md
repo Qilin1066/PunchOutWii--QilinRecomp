@@ -11,6 +11,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- The settings menu, its notices and its questions speak German, French, Spanish and Italian as well as English: your system's language, or the one you choose under "The menu's language" on the Game page. If a wording reads wrong in your language, tell us and it is corrected.
+- Long texts and buttons in the settings menu stay inside the window, on small screens too.
+- Phones and tablets: the settings menu leaves out what only a computer has (full screen, the choice of display, refresh rates of monitors, other windows).
 - When the graphics driver stops or restarts (a driver update, a graphics card overheating, the PC woken from sleep), the game goes on where it was, each player with the same controller. It ended, and what wasn't saved was lost. If it happens three times within two minutes, the game ends and says why.
 - The game needs less of the processor, with the same pictures and sound: models that don't change are prepared once and kept, the console's matrix routines run faster, and the game's drawing commands take a shorter way to the graphics processor. In the first 3D scenes of a career, preparing a picture took about half the time (0.9 to 1.2 ms, where it was 1.8 to 2.2 ms).
 - The fighters are moved into their poses in about a third of the time, with the same pictures and sound. It was the largest single piece of the game's own work in a bout.

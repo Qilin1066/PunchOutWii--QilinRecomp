@@ -666,6 +666,26 @@ target_include_directories(punchout_settings_test PRIVATE punchout/src host/incl
 target_link_libraries(punchout_settings_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_settings_test)
 add_test(NAME punchout_settings_test COMMAND punchout_settings_test)
+# The settings menu in its languages: every text has its phrase (menu_text.hpp), and every page fits a
+# computer's window and, drawn as a phone or tablet has it, theirs. No window and no graphics card.
+if(TARGET qilin_host AND NOT QILIN_IOS AND NOT ANDROID)
+    add_executable(punchout_menu_text_test punchout/tests/menu_text_test.cpp)
+    target_include_directories(punchout_menu_text_test PRIVATE punchout/src)
+    target_link_libraries(punchout_menu_text_test PRIVATE qilin_imgui qilin_warnings)
+    qilin_tool(punchout_menu_text_test)
+    add_test(NAME punchout_menu_text_test COMMAND punchout_menu_text_test ${CMAKE_SOURCE_DIR}/punchout/src ${CMAKE_SOURCE_DIR}/host ${CMAKE_SOURCE_DIR}/runtime)
+    foreach(test punchout_menu_layout_test punchout_menu_layout_phone_test)
+        add_executable(${test} punchout/tests/menu_layout_test.cpp punchout/src/settings.cpp punchout/src/save_history.cpp)
+        target_include_directories(${test} PRIVATE punchout/src)
+        target_link_libraries(${test} PRIVATE qilin_host qilin_imgui qilin_dol qilin_rt SDL3::SDL3-static qilin_warnings)
+        qilin_tool(${test})
+        add_test(NAME ${test} COMMAND ${test})
+    endforeach()
+    target_compile_definitions(punchout_menu_layout_phone_test PRIVATE QILIN_MENU_HANDHELD=1)
+    if(NOT MSVC)  # menu.cpp's Vulkan structures, {sType} with the rest zeroed
+        set_source_files_properties(punchout/tests/menu_layout_test.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+    endif()
+endif()
 # The app sent to the background: a save under way let finish, then the game parked.
 add_executable(punchout_background_test punchout/tests/background_test.cpp)
 target_include_directories(punchout_background_test PRIVATE punchout/src)

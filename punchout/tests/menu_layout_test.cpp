@@ -1,0 +1,175 @@
+// The settings menu's pages drawn (nowhere: no window, no graphics card) in its five languages at a
+// phone's, a tablet's and a computer's size: no row wider than the window, no window past the screen's
+// edge or under a phone's cutout. A failure names the size, the language and the page. Built twice:
+// punchout_menu_layout_phone_test has QILIN_MENU_HANDHELD, a phone's or tablet's pages.
+#include "../src/menu.cpp"
+
+#include <cstring>
+#include <functional>
+#include <memory>
+
+#include <imgui_internal.h>
+
+// The host's display, as far as the menu asks it.
+namespace qilin::host {
+struct Display::Impl {
+    Gpu gpu;
+    FrameTimes times;
+    Picture picture;
+    std::string note = "fullscreen at 3840x2160 120.00 Hz: the desktop's 144.00 Hz isn't a multiple of 60 Hz (frames would be uneven)";
+    std::string name = "NVIDIA GeForce RTX 4070 SUPER";
+    std::vector<std::string> refused = {"Nintendo Switch Pro Controller"};
+};
+Display::Display(const Options&) : impl_(std::make_unique<Impl>()) {
+    impl_->gpu.max_anisotropy = 16;
+}
+Display::~Display() = default;
+void Display::set_overlay(std::function<void(VkCommandBuffer)>) {}
+void Display::set_event_hook(std::function<bool(const void*)>) {}
+void Display::set_pad_filter(std::function<uint32_t(uint32_t, uint32_t)>) {}
+void* Display::sdl_window() const { return nullptr; }
+Gpu& Display::gpu() { return impl_->gpu; }
+VkFormat Display::swap_format() const { return VK_FORMAT_UNDEFINED; }
+uint32_t Display::swap_image_count() const { return 3; }
+const FrameTimes& Display::frame_times() const { return impl_->times; }
+const std::string& Display::mode_note() const { return impl_->note; }
+const std::string& Display::device_name() const { return impl_->name; }
+uint32_t Display::buttons_for_menu() const { return 0; }
+int Display::joined_pads() const { return 0; }
+std::vector<Display::Controller> Display::controllers() const { return {{"a", "Xbox Wireless Controller", 1}, {"b", "DualSense Edge Wireless Controller", 2}}; }
+const std::vector<std::string>& Display::refused_pads() { return impl_->refused; }
+void Display::reset_player_order() {}
+bool Display::focused() const { return true; }
+bool Display::cursor_hidden() const { return false; }
+bool Display::fsr_available() const { return true; }
+std::vector<std::string> Display::monitors() const { return {"DELL U2723QE", "LG TV"}; }
+void Display::move_to(const std::string&) {}
+bool Display::fullscreen() const { return true; }
+void Display::set_fullscreen(bool) {}
+void Display::set_picture(const Picture&) {}
+}  // namespace qilin::host
+
+namespace punchout {
+
+// The game behind the menu.
+void request_pause(bool) {}
+bool game_parked() { return true; }
+[[noreturn]] void restart_program() { std::exit(1); }
+void request_player_pause(bool) {}
+namespace interp {
+bool supported() { return true; }
+}  // namespace interp
+
+struct Screen {
+    const char* name;
+    float w, h;  // what the system leaves free (a phone's cutout taken off)
+    float dpi;
+};
+
+struct MenuLayoutTest {
+    int failures = 0, drawn = 0;
+
+    void run(const Screen& screen, unsigned language) {
+        Settings s = default_settings();
+        s.menu_language = language;
+        qilin::host::Display display({});
+        Menu menu(display, s, "C:/Users/Player/Saved Games/Game");
+        qilin::text::choose_language(language);  // (without a window the menu doesn't)
+        IMGUI_CHECKVERSION();
+        ::ImGui::CreateContext();
+        ImGuiIO& io = ::ImGui::GetIO();
+        io.IniFilename = nullptr, io.LogFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.DisplaySize = ImVec2(screen.w, screen.h);
+        menu.dpi_ = screen.dpi, menu.size_ = s.menu_size;
+        scale_style(screen.dpi, s.menu_size);
+        menu.open_ = menu.history_loaded_ = menu.sound_devices_loaded_ = true;
+        menu.save_history_ = {{{}, "Game save: 2026-12-24 18:03:22 (1 of 2)"}, {{}, "Wii data: 2026-12-24 17:55:01"}};
+        menu.sound_devices_ = {"Speakers (Realtek High Definition Audio)"};
+        menu.note_ = "Pad paddle P1 moved here from A.";
+
+        // A few frames (a window's size settles over two), then every window's.
+        const auto page = [&](const char* name, const std::function<void()>& before, bool hint = false) {
+            for (int frame = 0; frame < 6; ++frame) {
+                io.DeltaTime = 1.0f / 60;
+                ::ImGui::NewFrame();
+                if (frame == 1 && before) before();
+                if (hint) menu.draw_hint();
+                else menu.draw_menu();
+                ::ImGui::Render();
+                if (auto* textures = ::ImGui::GetDrawData()->Textures)
+                    for (ImTextureData* t : *textures)
+                        if (t->Status != ImTextureStatus_OK) t->SetTexID(ImTextureID(1)), t->SetStatus(t->Status == ImTextureStatus_WantDestroy ? ImTextureStatus_Destroyed : ImTextureStatus_OK);
+            }
+            ++drawn;
+            const auto fail = [&](const ImGuiWindow& w, const char* what, float is, float room) {
+                std::printf("FAIL %s, %s, %s: %s %s (%.0f of %.0f)\n", screen.name, qilin::text::kLanguages[language - 1].name, name, w.Name, what, double(is), double(room));
+                ++failures;
+            };
+            for (const ImGuiWindow* w : ::ImGui::GetCurrentContext()->Windows) {
+                if (!w->Active || w->Hidden) continue;
+                if (w->ContentSize.x > w->WorkRect.GetWidth() + 1) fail(*w, "has a row wider than it", w->ContentSize.x, w->WorkRect.GetWidth());
+                if (w->Flags & ImGuiWindowFlags_ChildWindow || w->Size.x < 60) continue;
+                if (w->Pos.x < -0.5f || w->Pos.x + w->Size.x > screen.w + 0.5f) fail(*w, "is past the screen's side", w->Pos.x + w->Size.x, screen.w);
+                if (w->Pos.y < -0.5f || w->Pos.y + w->Size.y > screen.h + 0.5f) fail(*w, "is past the screen's top or foot", w->Pos.y + w->Size.y, screen.h);
+            }
+        };
+        const auto tab = [](int index) {
+            return [index] {
+                auto& bars = ::ImGui::GetCurrentContext()->TabBars;
+                for (int b = 0; b < bars.GetMapSize(); ++b)
+                    if (auto* bar = bars.TryGetMapData(b); bar && index < bar->Tabs.Size) ::ImGui::TabBarQueueFocus(bar, &bar->Tabs[index]);
+            };
+        };
+        // Pressed as by a click: `label` on the menu, or on page `index`.
+        const auto press = [](const char* label) {
+            return [label] { ::ImGui::ActivateItemByID(::ImGui::FindWindowByName("Settings")->GetID(qilin::widgets::named(label).c_str())); };
+        };
+        const auto press_on = [](int index, const char* label) {
+            return [index, label] {
+                auto& bars = ::ImGui::GetCurrentContext()->TabBars;
+                for (int b = 0; b < bars.GetMapSize(); ++b)
+                    if (auto* bar = bars.TryGetMapData(b); bar && index < bar->Tabs.Size)
+                        ::ImGui::ActivateItemByID(ImHashStr(qilin::widgets::named(label).c_str(), 0, bar->Tabs[index].ID));
+            };
+        };
+        const auto asked = [&](const char* what) {
+            if (::ImGui::GetCurrentContext()->OpenPopupStack.Size != 1) std::printf("FAIL the question didn't open: %s\n", what), ++failures;
+            ::ImGui::ClosePopupToLevel(0, false);
+        };
+        page("the hint", {}, true);
+        menu.notify("The settings couldn't be saved: they last until the game closes. Check that the data folder can be\nwritten (not read-only, nor held by a sync or backup program, with some disk space free):\nC:/Users/Player/Saved Games/Game", 60000);
+        page("a notice", {}, true);
+        page("Controls", {});
+        s.second_player = 2;
+        page("Controls, two players", {});
+        page("Controls, back to the defaults", press_on(0, "Back to the defaults"));
+        asked("the controls");
+        page("Display", tab(1));
+        s.look = qilin::host::Look::crt, s.fsr = true, s.msaa = 4, s.scale = 3, s.frame_rate = FrameRate::custom, s.hud_placement = HudPlacement::custom;
+        page("Display, a television", {});
+        page("Game", tab(2));
+        page("Game, previous saves", press_on(2, "Previous saves"));
+        page("Quit?", press("Quit the game"));
+        asked("quit");
+        ::ImGui::DestroyContext();
+    }
+};
+
+}  // namespace punchout
+
+int main() {
+    using punchout::Screen;
+#if defined(QILIN_MENU_HANDHELD)
+    // A 2400x1080 phone with its cutout at the left, a 4:3 tablet with its bar at the top, a small tablet.
+    constexpr Screen kScreens[] = {{"phone", 2280, 1080, 2.75f}, {"tablet", 2048, 1488, 2.0f}, {"small tablet", 1280, 800, 1.33f}};
+#else
+    // A small window, a handheld computer, a large monitor at 150%.
+    constexpr Screen kScreens[] = {{"960x720", 960, 720, 1.0f}, {"1280x800", 1280, 800, 1.0f}, {"4K", 3840, 2160, 1.5f}};
+#endif
+    punchout::MenuLayoutTest test;
+    for (const Screen& screen : kScreens)
+        for (unsigned language = 1; language <= qilin::text::kLanguages.size(); ++language) test.run(screen, language);
+    std::printf("%s: %d pages drawn\n", test.failures ? "FAILED" : "ok", test.drawn);
+    return test.failures ? 1 : 0;
+}
