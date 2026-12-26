@@ -20,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "same_bytes.hpp"
+
 namespace punchout::gx {
 
 // One vertex, every attribute GX can send, decoded to floats (the formats
@@ -197,6 +199,7 @@ struct Draw {
     uint32_t has;          // Has bits
     uint32_t first_index, index_count;  // indexed draws; direct ones: the first vertex, and how many
     uint8_t direct = 0;    // 0 indexed; 1 the vertices in order, as a list; 2 as a strip (no indices to write or upload)
+    uint8_t kept = 0;      // its indices and vertices are the kept geometry's (kept_geometry.hpp), not the frame's (indexed, small_vertices)
     PipelineKey pipeline;
     uint32_t shape;        // shape id (shape_words)
     uint8_t cull;          // Vulkan cull mode
@@ -413,7 +416,7 @@ public:
         for (size_t b = 0; b < kBlocks; ++b) {
             const size_t bytes = b + 1 < kBlocks ? kBlock : sizeof(State) - b * kBlock;
             if (!first) {
-                if (!((changed >> b) & 1) || std::memcmp(blocks_[before[b]].bytes, from + b * kBlock, bytes) == 0) {
+                if (!((changed >> b) & 1) || same_bytes(blocks_[before[b]].bytes, from + b * kBlock, bytes)) {
                     at[b] = before[b];
                     continue;
                 }
@@ -440,6 +443,7 @@ struct Frame {
     PodBuffer<Vertex> vertices;
     PodBuffer<SmallVertex> small;  // draws with PipelineKey::small_vertices index these
     PodBuffer<uint32_t> indices;
+    uint32_t kept_small = 0, kept_indices = 0;  // how much of the kept geometry its draws may name
     States states;
     std::vector<StateInfo> state_info;  // one for each state (pictures between frames)
     std::vector<Load> loads;            // the position matrices loaded, in order
@@ -459,7 +463,7 @@ struct Frame {
     // Empty again, keeping the vectors' capacity (recycle_frame). A new
     // member must be reset here too.
     void clear() {
-        vertices.clear(), small.clear(), indices.clear(), states.clear(), draws.clear(), copies.clear(), packets.clear();
+        vertices.clear(), small.clear(), indices.clear(), kept_small = kept_indices = 0, states.clear(), draws.clear(), copies.clear(), packets.clear();
         state_info.clear(), loads.clear(), views.clear();
         textures.clear(), released.clear();
         alpha_target = true;

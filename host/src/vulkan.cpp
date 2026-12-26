@@ -709,6 +709,36 @@ bool image_refused() {
     return first && n >= first && n <= g_refuse_last.load(std::memory_order_relaxed);
 }
 
+Buffer Buffer::try_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
+    if (image_refused()) return {};
+    Buffer b;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = size;
+    bci.usage = usage;
+    const char* call = "vkCreateBuffer";
+    VkResult r = vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer);
+    if (r == VK_SUCCESS) {
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        call = "vkAllocateMemory";
+        r = vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory);
+    } else {
+        b.buffer = VK_NULL_HANDLE;
+    }
+    if (r != VK_SUCCESS) {
+        b.memory = VK_NULL_HANDLE;
+        b.destroy(gpu);
+        if (!no_memory(r)) check(r, call);
+        return {};
+    }
+    check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
+    b.size = size;
+    return b;
+}
+
 Image Image::create(const Gpu& gpu, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t levels,
                     VkSampleCountFlagBits samples) {
     return make_image(gpu, width, height, format, usage, levels, samples, false);

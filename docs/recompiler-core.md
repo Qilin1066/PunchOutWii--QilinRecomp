@@ -138,6 +138,10 @@ Tests: `recomp/tests/tests.cpp` (`test_cpu_helpers`, `test_fp_record`, the lifte
 - **Teeth:** planted bugs are caught. Without the single-rounding fix 2 operations fail, moving the NI threshold fails 5, breaking `round25` fails 4, and swapping the NaN order fails 11.
 - **What it found:** in v0.13.8, a bug in `madd_single`. When the product is below the smallest subnormal, the fma's rounding error underflows to zero and the tie went the wrong way, so `fmadds` gave infinity instead of `FLT_MAX` for `b` halfway between them. Now fixed, and kept as a regression case.
 
+### Native matrix routines
+
+The SDK's `PSMTXConcat`, `PSMTXCopy`, `PSMTXTransApply`, `PSMTXScaleApply` and `PSMTXMultVec` have native fast paths, as the C library's memory routines have (`native_memory.hpp`); each is found by its shape and taken only where the SHA-256 of its instructions is the one known (builds.cpp). `native_math.hpp`: four lanes at a time, with one test for the whole routine that every result is an ordinary number. Otherwise nothing has been written and the lifted original runs. Memory and every register come out bit for bit the same.
+
 ### Lifter: single-precision leaf functions (v0.22.0)
 
 The game's hottest code in a fight is a handful of leaf loops that skin vertices with single-precision and paired-single arithmetic (`fn_801C264C`, `fn_801C21A0`). Lifted as the rest is, every FPR half is a `double`, and each single operation is a double operation, a rounding to single and a widening back, with the helpers' checks. A function qualifies for *single mode* when it is a leaf and every floating-point instruction in it is one whose result is a single (the `s` forms, the paired singles, single loads and stores, `psq_l`/`psq_st`, moves, compares). Then:

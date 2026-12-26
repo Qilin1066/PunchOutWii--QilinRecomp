@@ -11,6 +11,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- The game needs less of the processor, with the same pictures and sound: models that don't change are prepared once and kept, and the console's matrix routines run faster. In the first 3D scenes of a career, preparing a picture took about half the time (0.9 to 1.2 ms, where it was 1.8 to 2.2 ms).
+- The first time you start the game, its language is your system's, if your disc has it. It was always English. A language you have chosen stays.
+- Phones and tablets: a new installation pauses the game when a call or another app comes over it. The setting is in the menu, as before.
+- Steam Deck: in game mode the game starts full screen. Its small window was enlarged and blurred.
+- When the game stops with an error, the launcher offers "Save crash report": one file with the logs and your newest F9 capture, to send with a report. Nothing is sent by itself.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
 - "Previous saves" lists each copy under the date it was made on, also after your computer's clock was ahead and then set right.
 - When another program (a virus scanner, a cloud folder, a backup) holds your saves, the message names every one of them, those very deep in folders too.
@@ -22,6 +27,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Windows: a download or update in the launcher that breaks off goes on where it stopped. It began again from the start.
 - The launcher finishes an update that was cut off (a power cut, say) the next time you start it, and its leftover folder of over 1 GB is removed. A "Play ..." file to start is always there.
 - The launcher's Update button finishes. 0.27.0 and 0.27.1 still stay at "Unpacking and installing..." when updating to this version, though it is in place by then: end the launcher (on Windows with Task Manager, or restart the computer) and start it again.
+- The launcher waits longer for an antivirus that is still reading the game it has just built, and tries once more when one is in the way, where the build used to fail.
+- The launcher says so when its folder is on a drive that was taken out during a build, or when the drive with the temporary files is the full one.
+- Building leaves less on the disk: the recompiled code goes once the game is built (not on a Mac), and on Linux no second copy of it stays in your home folder.
+- "Room on the disk" in the launcher also shows the download itself and what updates that didn't finish left beside it, which can be removed there.
+- The launcher's line on which file to choose is in German, French, Spanish and Italian too.
 - Windows: the game starts a little sooner.
 - Windows: a disc in a very deep folder (paths of more than 260 characters) can be built and played, an .rvz or .wia image too. The launcher finds its files there, on a network drive too.
 - Windows: a file with half a character in its name (rare) no longer ends the program when it lies beside a disc, and one in the data folder's old place no longer keeps the saves from being taken over.

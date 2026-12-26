@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "gx.hpp"
+#include "kept_geometry.hpp"
 #include "recorder.hpp"
 #include "renderer.hpp"
 #include "texture.hpp"
@@ -810,7 +811,8 @@ void planned_passes(Target& t, Gx& g) {
     check(is(at(px, 320, 50), 255, 255, 255) && is(at(px, 320, 180), 0, 255, 0) && is(at(px, 320, 400), 255, 0, 0),
           "clears of different parts, nothing drawn between: " + rgb(at(px, 320, 50)) + " | " + rgb(at(px, 320, 180)) + " | " + rgb(at(px, 320, 400)));
     // What it is for: a frame that draws over a cleared EFB reads none of it back, and writes only
-    // the colour, the depth being cleared by the frame's copy. (Not with multisampling.)
+    // the colour, the depth being cleared by the frame's copy. (With multisampling only the resolved
+    // colour: the samples are never read again.)
     g.clear();
     quad(g, 0, 0, 640, 528, -0.5f, 0, 0, 255);
     copy(kXfb, 0, 528, kToXfb | kClears);
@@ -822,9 +824,59 @@ void planned_passes(Target& t, Gx& g) {
     const punchout::EfbTraffic after = t.renderer.efb_traffic();
     const uint64_t passes = after.passes - before.passes, read = after.read - before.read, written = after.written - before.written;
     const uint64_t one = uint64_t{640} * 528 * 4 * t.renderer.scale() * t.renderer.scale();
-    check(is(at(px, 320, 264), 0, 0, 255) && (t.renderer.msaa() > 1 || (passes == 1 && read == 0 && written == one)),
+    check(is(at(px, 320, 264), 0, 0, 255) && passes == 1 && read == 0 && written == one,
           "a frame over a cleared EFB: " + std::to_string(passes) + " pass, " + std::to_string(read) + " bytes read, " + std::to_string(written) +
               " written (" + std::to_string(one) + ")");
+    g.clear();
+    // With multisampling, a copy reads what the passes before the last one drew too, though a pass resolves
+    // only what it covers: a red band, a copy of the depth (which resolves no colour), then a small green
+    // quad far from it, and the copy of the colour.
+    const unsigned samples_before = t.renderer.msaa();
+    for (const unsigned n : {2u, 4u}) {
+        t.renderer.set_msaa(n);
+        quad(g, 0, 0, 640, 528, -0.5f, 0, 0, 255);
+        copy(kXfb, 0, 528, kToXfb | kClears);
+        t.shown();
+        const uint32_t pixels = g.bp[0x43];
+        quad(g, 0, 100, 640, 200, -0.5f, 255, 0, 0);
+        g.BP(0x43, 3);
+        copy(g.scratch, 0, 528, kTexture);
+        g.BP(0x43, pixels);
+        scissor(100, 400, 200, 500);
+        quad(g, 100, 400, 200, 500, -0.5f, 0, 255, 0);
+        copy(kXfb, 0, 528, kToXfb);
+        px = t.shown();
+        check(is(at(px, 320, 150), 255, 0, 0) && is(at(px, 150, 450), 0, 255, 0) && is(at(px, 320, 450), 0, 0, 0),
+              "multisampling, a copy reads what two passes drew: " + rgb(at(px, 320, 150)) + " | " + rgb(at(px, 150, 450)) + " | " + rgb(at(px, 320, 450)));
+        // (Nothing is cleared, and the frame drew nothing into the band: its next one goes on from it.)
+        scissor(300, 300, 340, 340);
+        quad(g, 300, 300, 340, 340, -0.5f, 255, 255, 0);
+        copy(kXfb, 0, 528, kToXfb | kClears);
+        px = t.shown();
+        check(is(at(px, 320, 150), 255, 0, 0) && is(at(px, 150, 450), 0, 255, 0) && is(at(px, 320, 320), 255, 255, 0),
+              "multisampling, a frame that draws a part over the last one's picture: " + rgb(at(px, 320, 150)) + " | " + rgb(at(px, 320, 320)));
+        // A copy narrower than the picture, which it clears: its pass resolves that part and lets its samples
+        // go, so the copy mustn't resolve them again. Three passes: blue everywhere, red in the part, and
+        // what the last copy reads (the part cleared, the blue around it).
+        scissor(0, 0, 640, 528);
+        const uint64_t passes_before = t.renderer.efb_traffic().passes;
+        quad(g, 0, 0, 640, 528, -0.5f, 0, 0, 255);
+        g.BP(0x43, 3);
+        copy(g.scratch, 0, 528, kTexture);
+        g.BP(0x43, pixels);
+        scissor(0, 0, 608, 448);
+        quad(g, 0, 0, 608, 448, -0.5f, 255, 0, 0);
+        g.BP(0x49, 0), g.BP(0x4A, 607u | (447u << 10)), g.BP(0x4B, g.scratch >> 5), g.BP(0x4D, 608 / 16), g.BP(0x52, kTexture | kClears);
+        gx::record_copy(g.regs(), kTexture | kClears);
+        copy(kXfb, 0, 528, kToXfb | kClears);
+        px = t.shown();
+        const uint64_t made = t.renderer.efb_traffic().passes - passes_before;
+        check(is(at(px, 300, 200), 0, 0, 0) && is(at(px, 624, 200), 0, 0, 255) && is(at(px, 300, 500), 0, 0, 255) && made == 3,
+              "multisampling, a copy of a part that it clears: " + rgb(at(px, 300, 200)) + " | " + rgb(at(px, 624, 200)) + " | " + rgb(at(px, 300, 500)) + ", " +
+                  std::to_string(made) + " passes");
+        scissor(0, 0, 640, 528);
+    }
+    t.renderer.set_msaa(samples_before);
     g.clear();
 }
 
@@ -895,6 +947,86 @@ void strips_and_lists(Target& t, Gx& g) {
 
 // A texture of one I8 value, 8x4 (one tile), in guest memory.
 void i8_texture(uint32_t phys, uint8_t value) { std::memset(rt::guest_ptr(0x80000000u | phys), value, 32); }
+
+// A display list's run of primitives kept decoded (record_kept_run): from its second time it comes from
+// the geometry kept for all frames, with the picture decoding it gives; one whose array elements or
+// commands were written is decoded anew, and kept again some frames later.
+void kept_runs(Target& t, Gx& g) {
+    const char* const off = std::getenv("PUNCHOUT_KEEP_LISTS");
+    const bool keeps = !(off && *off == '0') && !std::getenv("PUNCHOUT_FULL_VERTICES");
+    g.setup();
+    g.CP(0x50, (2u << 9) | (1u << 11) | (1u << 13));                     // position by an 8-bit index, normal and colour direct
+    g.CP(0x70, 1u | (4u << 1) | (1u << 10) | (1u << 13) | (5u << 14));   // xyz f32, a normal of s8, RGBA8
+    constexpr uint32_t kPlaces = 0x00680000u;
+    g.CP(0xA0, kPlaces), g.CP(0xB0, 12);
+    // Four squares side by side, a primitive each.
+    const auto place = [&](uint32_t i, float x, float y) {
+        const uint32_t words[3] = {f2u(x), f2u(y), f2u(-0.5f)};
+        for (uint32_t w = 0; w < 3; ++w)
+            for (uint32_t b = 0; b < 4; ++b) rt::guest_ptr(0x80000000u | kPlaces)[12 * i + 4 * w + b] = uint8_t(words[w] >> (24 - 8 * b));
+    };
+    std::vector<uint8_t> list;
+    for (uint32_t q = 0; q < 4; ++q) {
+        const float x = 40.0f + 100.0f * float(q);
+        place(4 * q, x, 40), place(4 * q + 1, x + 60, 40), place(4 * q + 2, x + 60, 100), place(4 * q + 3, x, 100);
+        list.insert(list.end(), {0x80, 0, 4});
+        for (uint32_t v = 0; v < 4; ++v) list.insert(list.end(), {uint8_t(4 * q + v), 0, 0, 64, uint8_t(50 * (q + 1)), 100, 30, 255});
+    }
+    uint32_t serial = 1000;
+    const auto frame = [&](bool may_keep, bool& kept) {
+        gx::RunDrawn run{};
+        kept = may_keep && gx::record_kept_run(g.regs(), list.data(), list.size(), 0x00690000u, ++serial, false, run);
+        if (kept) check(run.bytes == list.size() && run.primitives == 4 && run.vertices == 16, "a kept run is its four primitives");
+        else
+            for (size_t at_ = 0; at_ < list.size(); at_ += 35) gx::record_primitive(g.regs(), list[at_], &list[at_ + 3], 4);
+        return t.finish(g);
+    };
+    const auto same = [&](const std::vector<uint8_t>& px, const char* what) {
+        bool kept;
+        check(px == frame(false, kept), std::string("the picture of ") + what + " is the one decoding gives");
+    };
+    bool kept;
+    auto px = frame(true, kept);
+    check(!kept && near(at(px, 70, 70), 50, 100, 30) && near(at(px, 370, 70), 200, 100, 30), "a run's first time is decoded");
+    frame(true, kept), frame(true, kept);  // (the kept geometry makes its first room, for vertices and then for indices)
+    for (int i = 0; i < 3; ++i) {
+        px = frame(true, kept);
+        check(kept == keeps, "a run's next times come from the kept geometry");
+    }
+    same(px, "a kept run");
+    // One place moved down: this frame already shows it.
+    place(2, 100, 200), place(3, 40, 200);
+    px = frame(true, kept);
+    check(!kept && near(at(px, 70, 150), 50, 100, 30), "a run whose array was written is decoded anew");
+    for (int i = 0; i < 4; ++i) px = frame(true, kept);
+    check(kept == keeps && near(at(px, 70, 150), 50, 100, 30), "and kept again some frames later");
+    same(px, "the run kept again");
+    list[3 + 4] = 255;  // the first corner's red
+    list[3 + 8 + 4] = list[3 + 16 + 4] = list[3 + 24 + 4] = 255;
+    px = frame(true, kept);
+    check(!kept && near(at(px, 70, 70), 255, 100, 30), "a run whose commands changed is decoded anew");
+    for (int i = 0; i < 6; ++i) px = frame(true, kept);
+    check(kept == keeps, "and kept again");
+    same(px, "the run with new commands");
+    // The kept geometry's room grows (the renderer makes its buffers anew): once with the graphics card
+    // refusing the memory for its own copies, where the draws read the mapped ones, and once giving it.
+    const auto grow = [](uint32_t vertices, uint32_t indices) {
+        gx::kept_geometry().place(gx::KeptGeometry::kSmall, vertices);
+        gx::kept_geometry().place(gx::KeptGeometry::kIndices, indices);
+    };
+    const bool copied = t.renderer.kept_copied();  // (not where the mapped memory is the GPU's own)
+    for (const bool refused : {true, false}) {
+        if (!keeps) break;
+        refused ? grow(1u << 17, 1u << 19) : grow(1u << 18, 1u << 20);  // (each more than there is: the next frame's)
+        check(frame(true, kept) == px && kept, "a kept run in the frame before");
+        if (refused) host::set_refused_images(1, 2);
+        const auto grown = frame(true, kept);
+        host::set_refused_images(0, 0);
+        check(kept && grown == px, refused ? "a kept run is drawn without graphics memory for its copy" : "and with a longer copy");
+        check(t.renderer.kept_copied() == (copied && !refused), refused ? "from the mapped buffers" : "from the copy again");
+        for (int k = 0; k < 2; ++k) check(frame(true, kept) == px && kept, "and in the frames after it");
+    }
+}
 
 void z_textures(Target& t, Gx& g) {
     for (int early = 0; early < 2; ++early) {
@@ -1142,7 +1274,8 @@ void between_frames(Target& t, Gx& g, bool clearing) {
     if (half.empty()) return check(false, "no picture between the two frames" + how);
     // At 0.5 the camera is at 0.2. The mover is at -1.5: x = 320 + 64 * -1.7 = 211.2 (the frames: 192 and 230.4).
     const Blob mover = blob(half, 100, 20, 300, 130);
-    check(std::abs(mover.x - 211.2) < 1.0 && mover.n > 800, "half way, a moving object is half way: x " + num(mover.x) + " (211.2)" + how);
+    // (Over 800 pixels as drawn without multisampling; with 2x those half covered at its edges are half white, not lit.)
+    check(std::abs(mover.x - 211.2) < 1.0 && mover.n > 700, "half way, a moving object is half way: x " + num(mover.x) + " (211.2)" + how);
     // The bar is 64 pixels long: at 85 degrees it stands (blending the matrices' entries would leave a speck).
     const Blob bar = blob(half, 380, 20, 520, 150);
     check(bar.h > 45 && bar.w < 20 && std::abs(bar.x - (320 + 64 * 1.8)) < 1.5,
@@ -3221,6 +3354,8 @@ int main(int argc, char** argv) {
         planned_passes(t, g);
         wild_viewports(t, g);
         strips_and_lists(t, g);
+        kept_runs(t, g);  // (before any vertex has a tangent: the ones after it carry it on, and none is kept)
+        g.setup();
         z_textures(t, g);
         lod_bias(t, g);
         many_textures(t, g);

@@ -61,6 +61,7 @@
 #include "build.hpp"
 #include "qilin/command_line.hpp"
 #include "qilin/host/paths.hpp"
+#include "qilin/host/player_language.hpp"
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
@@ -913,6 +914,15 @@ int main(int argc, char** argv) {
         std::string changed;
         for (const std::string& line : punchout::changed_settings(settings)) changed += (changed.empty() ? "" : ", ") + line;
         rt::log("settings changed from the defaults: %s", changed.empty() ? "none" : changed.c_str());
+    }
+    // No settings yet: the game in the computer's own language, if this disc has it.
+    if (settings.first_start && !headless && !offscreen) {
+        const int own = qilin::host::players_language({"ja", "en", "de", "fr", "es", "it", "nl"}, [](unsigned code) { return punchout::build::running().offers_language(code); });
+        if (own >= 0 && unsigned(own) != settings.language) {
+            settings.language = unsigned(own);
+            punchout::save_settings(data, settings);
+            rt::log("settings: the first start, in this computer's language (%d)", own);
+        }
     }
     punchout::set_console(settings.language, settings.widescreen, settings.sound);
     // The console's own shape, as it tells the game (sc.cpp); a frame with a scene is shown wider
