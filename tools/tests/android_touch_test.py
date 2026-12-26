@@ -27,6 +27,11 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.TroubleshootingTest'],check=True)
     # The compiled files a build keeps for the next one (ObjectCache.java).
     subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.ObjectCacheTest'],check=True)
+    # What a kept file is known by: never taken for other flags, another compiler, header or source (ObjectKeys).
+    subprocess.run([a.javac,'-encoding','UTF-8','-cp',tmp,'-d',tmp,
+                    str(root/'tools/player-kit/android/app/src/main/java/io/github/qilin1066/punchout/ObjectKeys.java'),
+                    str(root/'tools/tests/android/ObjectKeysTest.java')],check=True)
+    subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.ObjectKeysTest'],check=True)
     # The saves zip: exported, imported over other saves, undone, and foreign or unsafe zips refused (SaveArchive.java).
     subprocess.run([a.java,'-cp',tmp,'io.github.qilin1066.punchout.SaveArchiveTest'],check=True)
     # What a power cut or a program Android ends would spoil (Durable, WorkNote).
