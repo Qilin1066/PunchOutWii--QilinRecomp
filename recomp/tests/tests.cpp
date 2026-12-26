@@ -372,6 +372,144 @@ void test_native_math() {
     }
 }
 
+// The skinning loops (native_math.hpp) against the console's arithmetic, a half and an instruction at a
+// time in the original's order: results, registers and the stack's words, over ordinary vertices with
+// others among them whose numbers are NaNs, infinities, subnormals or next to the smallest normal.
+void test_native_skin() {
+    constexpr uint32_t base = 0x80020000u, matrices = base, records = base + 0x4000u, positions = base + 0x5000u, offsets = base + 0x5800u;
+    constexpr uint32_t normals = base + 0x6000u, out_positions = base + 0x6800u, out_normals = base + 0x7000u, stack = base + 0x7F00u;
+    constexpr uint32_t zero_at = base + 0x7800u, vertices = 40;
+    rt::GuestMemory mem;
+    const bool mapped = mem.reserve() && mem.commit(base, 0x8000);
+    CHECK(mapped);
+    if (!mapped) return;
+    rt::Cpu cpu{};
+    cpu.mem = mem.base();
+    const rt::Mem m{cpu.mem, cpu};
+    uint32_t seed = 12345;
+    const auto random = [&] { return seed = seed * 1664525u + 1013904223u, seed >> 8; };
+    const auto put = [&](uint32_t at, float f) { rt::write32(m, at, rt::fp::fbits(f)); };
+    const auto get = [&](uint32_t at) { return rt::fp::ffrom(rt::read32(m, at)); };
+    const auto some = [&](float scale) { return (float(random() % 20001) - 10000.0f) * scale; };
+    constexpr uint32_t kOdd[] = {0x7FC00000u, 0x7FA00001u, 0xFFC00000u, 0x7F800000u, 0xFF800000u, 0x00000001u, 0x80000001u, 0x00800000u, 0x007FFFFFu, 0x7F7FFFFFu, 0x80000000u};
+
+    const auto start = [&] {
+        cpu = rt::Cpu{};
+        cpu.mem = mem.base();
+        for (unsigned r = 0; r < 32; ++r) cpu.r[r] = 0x1000u + r, cpu.ps0[r] = r + 0.5, cpu.ps1[r] = r + 0.25;
+        cpu.r[1] = stack, cpu.r[2] = zero_at + 24936u, cpu.r[3] = vertices, cpu.r[4] = matrices, cpu.r[5] = records;
+        cpu.r[6] = positions, cpu.r[7] = out_positions, cpu.r[8] = offsets, cpu.r[9] = normals, cpu.r[10] = out_normals;
+        cpu.cr = 0x12345678u, cpu.xer_so = 1, cpu.ctr = 77;
+    };
+    // What the original leaves in the Cpu, its results written.
+    const auto model = [&](bool with_offset) {
+        float f[13][2] = {};
+        const auto load = [&](uint32_t at, unsigned x) {
+            f[x][0] = get(at), f[x][1] = get(at + 4), f[x + 1][0] = get(at + 8), f[x + 1][1] = 1.0f;
+        };
+        const auto store = [&](uint32_t at) {
+            rt::write32(m, at, rt::psq_bits_s(f[10][0])), rt::write32(m, at + 4, rt::psq_bits_s(f[10][1])), rt::write32(m, at + 8, rt::psq_bits_s(f[11][0]));
+        };
+        const auto turn = [&] {
+            for (unsigned x = 0; x < 2; ++x)
+                for (unsigned h = 0; h < 2; ++h) {
+                    float r = rt::fp::mul_s(f[2 + x][h], f[0][0]);
+                    r = rt::fp::madd_s(f[4 + x][h], f[0][1], r, false);
+                    f[10 + x][h] = rt::fp::madd_s(f[6 + x][h], f[1][0], r, false);
+                }
+        };
+        const auto weigh = [&](uint32_t out) {
+            load(out, 0);
+            for (unsigned x = 0; x < 2; ++x)
+                for (unsigned h = 0; h < 2; ++h) f[10 + x][h] = rt::fp::madd_s(f[10 + x][h], f[12][0], f[x][h], false);
+            store(out);
+        };
+        const float zero = get(zero_at);
+        rt::write32(m, stack - 16, stack), rt::write32(m, stack - 4, cpu.r[31]);
+        if (with_offset) rt::write32(m, stack - 8, cpu.r[30]);
+        bool any = false;
+        for (uint32_t v = 0; v < vertices; ++v) {
+            const uint32_t record = records + 24 * v, count = rt::read8(m, record + 20);
+            for (const uint32_t out : {out_positions + 12 * v, out_normals + 12 * v})
+                for (uint32_t k = 0; k < 12; k += 4) put(out + k, zero);
+            cpu.r[0] = count;
+            for (uint32_t i = 0; i < count; ++i) {
+                any = true;
+                f[12][0] = f[12][1] = get(record + 4 * i);
+                cpu.r[0] = rt::read8(m, record + 16 + i) << 6;
+                const uint32_t at = matrices + cpu.r[0];
+                (with_offset ? cpu.r[11] : cpu.r[8]) = at;
+                load(positions + 12 * v, 0);
+                if (with_offset) {
+                    load(offsets + 12 * v, 10);
+                    for (unsigned x = 0; x < 2; ++x)
+                        for (unsigned h = 0; h < 2; ++h) f[x][h] = rt::fp::add_s(f[x][h], f[10 + x][h]);
+                }
+                for (unsigned k = 0; k < 16; ++k) f[2 + k / 2][k % 2] = get(at + 4 * k);
+                turn();
+                for (unsigned x = 0; x < 2; ++x)
+                    for (unsigned h = 0; h < 2; ++h) f[10 + x][h] = rt::fp::add_s(f[8 + x][h], f[10 + x][h]);
+                weigh(out_positions + 12 * v);
+                load(normals + 12 * v, 0);
+                turn();
+                weigh(out_normals + 12 * v);
+            }
+            (with_offset ? cpu.r[12] : cpu.r[11]) = record + 4 * count;
+        }
+        if (!with_offset) cpu.r[12] = vertices;
+        cpu.r[5] += 24 * vertices;
+        for (const unsigned r : {6u, 7u, 9u, 10u}) cpu.r[r] += 12 * vertices;
+        if (with_offset) cpu.r[8] += 12 * vertices;
+        cpu.ctr = 0, cpu.cr = (cpu.cr & 0x0FFFFFFFu) | 0x30000000u;
+        for (unsigned x = 0; any && x < 13; ++x) cpu.ps0[x] = rt::fp::to_d(f[x][0]), cpu.ps1[x] = rt::fp::to_d(f[x][1]);
+        cpu.ps0[13] = cpu.ps1[13] = rt::fp::to_d(zero);
+    };
+
+    for (uint32_t round = 0; round < 60; ++round) {
+        for (uint32_t at = matrices; at < matrices + 0x4000u; at += 4) put(at, some(1e-4f));
+        for (uint32_t at = positions; at < normals + 12 * vertices; at += 4) put(at, some(3e-3f));
+        put(zero_at, 0.0f);
+        for (uint32_t v = 0; v < vertices; ++v) {
+            const uint32_t record = records + 24 * v;
+            for (uint32_t i = 0; i < 4; ++i) put(record + 4 * i, float(random() % 257) / 256.0f), rt::write8(m, record + 16 + i, random());
+            rt::write8(m, record + 20, round == 7 ? 0 : random() % (round % 8 == 5 ? 7 : 5));  // (none at all; more than there is room for)
+        }
+        if (round % 3 == 1)
+            for (uint32_t n = 0; n < 60; ++n) {
+                const uint32_t where[] = {matrices + random() % 0x1000u * 4, positions + random() % (3 * vertices) * 4, offsets + random() % (3 * vertices) * 4,
+                                          normals + random() % (3 * vertices) * 4, records + random() % vertices * 24 + random() % 4 * 4};
+                rt::write32(m, where[random() % 5], kOdd[random() % std::size(kOdd)]);
+            }
+        if (round % 10 == 9) rt::write32(m, zero_at, kOdd[round / 10]);
+        const std::vector<uint8_t> before(cpu.mem + base, cpu.mem + base + 0x8000);
+        for (const bool with_offset : {false, true}) {
+            std::copy(before.begin(), before.end(), cpu.mem + base);
+            start();
+            if (!(with_offset ? rt::try_native_skin_offset(cpu) : rt::try_native_skin(cpu))) return;  // (no fused instruction here)
+            const rt::Cpu native = cpu;
+            const std::vector<uint8_t> written(cpu.mem + base, cpu.mem + base + 0x8000);
+            std::copy(before.begin(), before.end(), cpu.mem + base);
+            start();
+            model(with_offset);
+            CHECK(std::equal(written.begin(), written.end(), cpu.mem + base));
+            const std::string difference = cpu_difference(native, cpu);
+            if (!difference.empty()) std::printf("skinning%s, round %u: %s\n", with_offset ? " with an offset" : "", round, difference.c_str());
+            CHECK(difference.empty());
+        }
+    }
+    // What they leave alone.
+    const std::vector<uint8_t> before(cpu.mem + base, cpu.mem + base + 0x8000);
+    const auto refused = [&](unsigned r, uint32_t value) {
+        start();
+        cpu.r[r] = value;
+        const bool no = !rt::try_native_skin(cpu) && !rt::try_native_skin_offset(cpu);
+        return no && cpu.ctr == 77 && cpu.r[5] == (r == 5 ? value : records) && std::equal(before.begin(), before.end(), cpu.mem + base);
+    };
+    CHECK(refused(3, 0) && refused(3, 0xFFFFFFFFu) && refused(3, 0x7FFFFFFFu));
+    CHECK(refused(7, 0xCC008000u) && refused(6, 0xC0000100u) && refused(9, 0xBFFFFFF0u));
+    CHECK(refused(7, positions) && refused(10, normals + 12) && refused(7, out_normals + 12 * vertices - 4) && refused(10, matrices + 0x3FFCu) && refused(7, records + 24 * vertices - 4));
+}
+
 void test_native_memory_model() {
     // Windows of the banks, two ending where the bank does (an access past them faults).
     struct Window {
@@ -3157,6 +3295,7 @@ int main(int argc, char** argv) {
     test_native_memory();
     test_native_memory_model();
     test_native_math();
+    test_native_skin();
     test_dol();
     test_builds();
     test_sdk_match();
