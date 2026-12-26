@@ -80,6 +80,8 @@ picture, and nothing for those made anew each frame. **Not brought back**: such 
 before the loss, one over 16 MB (a whole picture at a high internal resolution), or any past 64 MB of them (a quarter of both on phones and on graphics cards with under 2 GB). Its place
 shows what the game's memory holds there, blank as a rule, until the game makes it again, usually with the next scene.
 
+The controllers stay open meanwhile (`Display::leave_pads`): SDL's gamepad part goes on while the window is made anew, and the next display takes them over with their ids, in the order the players joined.
+
 `PUNCHOUT_TEST_DEVICE_LOST=<seconds of game time>[,<seconds>...]` takes the driver's answer to a frame then for a lost device.
 `punchout_render_test --lost-device` loses it at a frame's end, in the middle of one and while pipelines are made, and compares
 the picture after it with that of a renderer that lost nothing; and one copied once long before.
