@@ -1649,7 +1649,7 @@ int main(int argc, char** argv) {
 #endif
             if (act.back) {
                 punchout::request_background_pause(false);
-                if (audio) audio->set_paused(false);
+                if (audio && !focus_paused) audio->set_paused(false);
             }
             if (closing_away && !background.going_on()) end_now = true;  // (at the next pass, above)
             if (display->in_background()) {
@@ -1773,8 +1773,8 @@ int main(int argc, char** argv) {
                 continue;
             }
         }
-#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
-        // [display] pause_unfocused: another window has the focus, the game parks (its time stopped,
+#if !defined(QILIN_IOS)  // (iPadOS: out of the front is the background, above)
+        // [display] pause_unfocused: another window (Android: another app) has the focus, the game parks (its time stopped,
         // its sound paused) as for the menu, the last picture kept on screen; back when it has the
         // focus again (the controls held then are let go first).
         if (display && display->sdl_window()) {
