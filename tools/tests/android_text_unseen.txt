@@ -1,0 +1,30 @@
+# android_text_test.py: texts of the Android app that no player reads in the app: the logs' and reports', the self-test's,
+# names, and faults of the app's own kit.
+Invalid path in the compiler kit
+Cannot ask what storage can be freed
+Cannot free the storage
+Invalid imported game selection.
+Cannot read the imported game selection
+Cannot remove the previous game copy
+An interrupted import's copy wasn't cleared now
+ at a time (
+ kept from an earlier build)\n
+: its compiler was ended for want of memory; again on its own\n
+Self-test compiler version
+The self-test linked an empty library.
+Preparing the game on this device\n
+Could not make the game runtime read-only.
+Punch-Out!! (Europe, Australia)
+Self-test recompiler
+ was ended by Android for want of memory: started again\n
+Android doesn't say how the game ended
+Android 13+ · ARM64 · Vulkan 1.3
+SELFTEST OK\n
+SELFTEST FAILED: 
+EIO (
+ENODEV (
+ENXIO (
+ENOTCONN (
+\"message\": \"
+Android refused the service
+Android refused the notification
