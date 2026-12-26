@@ -12,6 +12,10 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 ## [Unreleased]
 
 - The game needs less of the processor, with the same pictures and sound: models that don't change are prepared once and kept, and the console's matrix routines run faster. In the first 3D scenes of a career, preparing a picture took about half the time (0.9 to 1.2 ms, where it was 1.8 to 2.2 ms).
+- The first time you start the game, its language is your system's, if your disc has it. It was always English. A language you have chosen stays.
+- Phones and tablets: a new installation pauses the game when a call or another app comes over it. The setting is in the menu, as before.
+- Steam Deck: in game mode the game starts full screen. Its small window was enlarged and blurred.
+- When the game stops with an error, the launcher offers "Save crash report": one file with the logs and your newest F9 capture, to send with a report. Nothing is sent by itself.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
 - "Previous saves" lists each copy under the date it was made on, also after your computer's clock was ahead and then set right.
 - When another program (a virus scanner, a cloud folder, a backup) holds your saves, the message names every one of them, those very deep in folders too.

@@ -85,6 +85,8 @@ write_game_txt() {
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
         printf 'step.1={qilin} lift {input}/sys/main.dol -o {gen} --plans {kit}/plans --files 32\n'
         printf 'compile_memory_mb=1200\nbuild_space_mb=2048\ncache_mb=2048\nrun_args={input}\n'
+        # "Save crash report" once the game stopped with an error, with its newest F9 capture (its data folder's).
+        printf 'crash_report=1\ncrash_captures=captures\n'
         # What the downloads before the launcher (Play Punch-Out.bat and
         # kit/play.ps1, up to 0.22.0) left, and where play.ps1 remembered
         # the disc folder: removed, and the folder taken over (launcher 2).

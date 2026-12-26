@@ -1066,7 +1066,20 @@ std::string controller_key(const std::string& family, const char* path, const st
     }
 }
 
+// Steam's game mode (gamescope) shows every window over the whole screen: a smaller one was drawn
+// small and enlarged, blurred. The game starts full screen there.
+static bool steam_game_mode() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const char* const desktop = SDL_getenv("XDG_CURRENT_DESKTOP");
+    const char* const gamescope = SDL_getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    return (desktop && std::string_view(desktop) == "gamescope") || (gamescope && *gamescope);
+#else
+    return false;
+#endif
+}
+
 Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
+    [[maybe_unused]] const bool full_screen = options.fullscreen || steam_game_mode();
     Impl& d = *impl_;
     d.options = options;
     set_picture(options.picture);
@@ -1118,8 +1131,8 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
         SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
-        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, options.fullscreen);
-        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, options.maximized && !options.fullscreen);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, full_screen);
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_MAXIMIZED_BOOLEAN, options.maximized && !full_screen);
 #endif
         d.window = SDL_CreateWindowWithProperties(props);
         SDL_DestroyProperties(props);
@@ -1169,7 +1182,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
     fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     check(vkCreateFence(d.gpu.device, &fi, nullptr, &d.done), "vkCreateFence");
 #if !defined(QILIN_IOS)  // (iPadOS: the whole screen, always)
-    if (d.window && options.fullscreen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
+    if (d.window && full_screen) set_fullscreen(true);  // created borderless: now the mode that shows frames evenly
 #endif
 }
 
