@@ -377,7 +377,7 @@ struct NativeRoutine {
     std::string_view digest;
     const char* helper;
 };
-const char* native_memory_helper(const Dol& dol, const Function& f, std::span<const NativeRoutine> routines) {
+const char* native_helper(const Dol& dol, const Function& f, std::span<const NativeRoutine> routines) {
     // Only use a fast path when the lifted routine has the verified SDK instructions.
     for (const auto& routine : routines) {
         if (f.start == routine.address && f.end - f.start == routine.size &&
@@ -663,7 +663,7 @@ int cmd_lift(const Args& given) {
         if (chunk.empty() && !a.files) return;
         write(std::format("lifted_{:03}.cpp", files++),
               std::string(kLiftedBanner) + "#include \"functions.hpp\"\n" +
-                  (chunk_has_native ? "#include \"qilin/rt/native_memory.hpp\"\n" : "") +
+                  (chunk_has_native ? "#include \"qilin/rt/native_math.hpp\"\n#include \"qilin/rt/native_memory.hpp\"\n" : "") +
                   "\nnamespace qilin::gen {\nusing namespace ::qilin::rt;\n\n" + chunk + "}  // namespace qilin::gen\n");
         chunk.clear();
         chunk_has_native = false;
@@ -684,7 +684,7 @@ int cmd_lift(const Args& given) {
         input.single_leaf_only = a.leaf_single;  // (single mode as it was, to measure against)
         input.paired_vectors = !a.no_ps_vectors;  // (paired singles as two floats each, to measure against)
         input.callee_regs = callee_regs;         // (--full-sync: nothing known, everything goes back and forth)
-        const char* native = a.full_sync ? nullptr : native_memory_helper(dol, f, routines);
+        const char* native = a.full_sync ? nullptr : native_helper(dol, f, routines);
         if (native) input.native_entry = std::format("    if ({}(c)) return;\n", native);
         input.xer_sticky_zero = xer_sticky_zero;
         input.small_data_fixed = small_data_fixed, input.r2_value = r2_value, input.r13_value = r13_value;

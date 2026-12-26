@@ -275,6 +275,12 @@ constexpr Place kR7pp01Places[] = {
     feature_fn("memcmp", 0x801CEA8Cu),
     feature_fn("strncmp", 0x801D2BDCu),
     feature_fn("strlen", 0x801DAF34u),
+    // ... and the SDK's matrix routines.
+    feature_fn("PSMTXCopy", 0x801FD80Cu),
+    feature_fn("PSMTXTransApply", 0x801FDC2Cu),
+    feature_fn("PSMTXScaleApply", 0x801FDCA0u),
+    feature_fn("PSMTXMultVec", 0x801FDE6Cu),
+    feature_fn("PSMTXConcat", 0x801FD840u),
 };
 
 constexpr MemoryRoutine kR7pp01Memory[] = {
@@ -283,6 +289,11 @@ constexpr MemoryRoutine kR7pp01Memory[] = {
     {"strlen", 0x1C, "f58f7c8d679971405aab2dad8962c759a9df2175d01e58db592f9ae361e706db", "try_native_strlen"},
     {"memcmp", 0x4C, "ab681fe16038d8d49dd2cb6d793333d30bdf07835454dd43af45f03296fe3bcd", "try_native_memcmp"},
     {"strncmp", 0x40, "24e8c9534c8f394b64dc4a77d2b554b37dffe12239c2edb866851283eac57039", "try_native_strncmp"},
+    {"PSMTXCopy", 0x34, "16a1071dcfbc5fc2775a7b929ee6903ac5ab4d946af9119d57f5c8b823f41df1", "try_native_mtx_copy"},
+    {"PSMTXTransApply", 0x4C, "282352ff267e0d5e83043d89188bc46363fe127380a6eb5414487ff0da6072f7", "try_native_mtx_trans_apply"},
+    {"PSMTXScaleApply", 0x58, "a80e661ad837f24fd73ee2aed9890c8bd1d5b8c8236c53c33d4a636a0065c453", "try_native_mtx_scale_apply"},
+    {"PSMTXMultVec", 0x54, "0e86b49668bd9172bfd1256aa2842a4326032efab48cb6b8df58523a63992e78", "try_native_mtx_mult_vec"},
+    {"PSMTXConcat", 0xCC, "5ce130646d72beaa5746684465a8221d940bede57cbaf22ab9c2d0da3bd63875", "try_native_mtx_concat<0x80413A20u>"},  // (its (0, 1))
 };
 
 // SC language codes, one bit each.

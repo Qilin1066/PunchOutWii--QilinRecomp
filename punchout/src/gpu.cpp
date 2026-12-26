@@ -754,6 +754,7 @@ void dff_after(const uint8_t* p, size_t n) {
 template <bool kList>
 void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
     constexpr bool in_display_list = kList;
+    unsigned run_of = 8;  // the format of the primitives being passed one by one, 8 after any other command
     while (used < size) {
         const uint8_t* p = data + used;
         const size_t left = size - used;
@@ -769,6 +770,22 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
                             vertex_size(op & 7), g_cpmem[0x50], g_cpmem[0x60], g_cpmem[0x70 + (op & 7)], g_cpmem[0x80 + (op & 7)],
                             g_cpmem[0x90 + (op & 7)]);
             if (left < 3 + bytes) return;
+            if constexpr (kList) {  // where a run of primitives begins: whole, if the recorder kept it (record_kept_run)
+                gx::RunDrawn run;
+                if (run_of != (op & 7u) && !g_dff_recording &&
+                    gx::record_kept_run(regs(), p, left, uint32_t(g_dl_address + used), g_primitive_serial + 1, g_cp_unchanged, run)) {
+                    g_last_primitive = {run.last_op, run.last_count, vertex_size(op & 7), g_cpmem[0x50], g_cpmem[0x60],
+                                        {g_cpmem[0x70 + (op & 7)], g_cpmem[0x80 + (op & 7)], g_cpmem[0x90 + (op & 7)]}};
+                    g_cp_unchanged = true;
+                    g_primitive_serial += run.primitives;
+                    g_stats.draws += run.primitives;
+                    g_stats.vertices += run.vertices;
+                    used += run.bytes;
+                    run_of = 8;
+                    continue;
+                }
+                run_of = op & 7u;
+            }
             g_last_primitive = {op, count, vertex_size(op & 7), g_cpmem[0x50], g_cpmem[0x60],
                                 {g_cpmem[0x70 + (op & 7)], g_cpmem[0x80 + (op & 7)], g_cpmem[0x90 + (op & 7)]}};
             ++g_primitive_serial;
@@ -789,6 +806,8 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
             n = 3 + bytes;
         } else if (op == 0x00) {
             n = 1;
+            if constexpr (kList)  // (the padding at a list's end, eight at a time)
+                for (uint64_t w; left - n >= 8 && (std::memcpy(&w, p + n, 8), w == 0);) n += 8;
         } else if (op == 0x08) {  // LOAD_CP_REG: register, value
             if (left < 6) return;
             uint32_t v = be32(p + 2);
@@ -838,6 +857,17 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
                 if (g_dff_recording) gx::dff_use_memory(src, 4 * words);
                 const uint8_t* m = rt::guest_ptr(0x80000000u | src);
                 bool changed = false;
+            const auto load = [&](auto count) {  // (of a size the compiler knows: a skinned model loads 1,200 of each a frame)
+                uint32_t to[decltype(count)::value], differ = 0;
+                std::memcpy(to, m, sizeof to);
+                uint32_t* const at = &g_xf[addr];
+                for (uint32_t i = 0; i < count; ++i) to[i] = std::byteswap(to[i]), differ |= to[i] ^ at[i];
+                std::memcpy(at, to, sizeof to);
+                changed = differ != 0;
+            };
+            if (words == 12 && addr + 12 <= g_xf.size()) load(std::integral_constant<uint32_t, 12>{});  // a position matrix
+            else if (words == 9 && addr + 9 <= g_xf.size()) load(std::integral_constant<uint32_t, 9>{});  // a normal matrix
+            else
                 for (uint32_t i = 0; i < words; ++i)
                     if (addr + i < g_xf.size()) {
                         const uint32_t word = be32(m + 4 * i);
@@ -882,6 +912,8 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
             bad_command(c, data, used, left, in_display_list);
         }
         used += n;
+        if constexpr (kList)
+            if (op < 0x80) run_of = 8;
         if constexpr (!kList)
             if (g_dff && g_dff->state < 2) dff_after(p, n);
     }

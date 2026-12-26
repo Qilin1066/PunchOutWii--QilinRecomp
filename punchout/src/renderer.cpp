@@ -19,8 +19,9 @@
 // whole of both images each time costs a phone's GPU (which draws in its own small memory) more
 // than the draws. The EFB's passes are therefore planned (begin_planned): one begins only when
 // something is drawn, covers only that, starts from the clear the last copy asked for instead of
-// loading, and leaves unwritten what the next copy clears unread. (From Mario Kart: Double Dash
-// QilinRecomp's renderer.)
+// loading, and leaves unwritten what the next copy clears unread. With multisampling it resolves
+// only what it covers, joined with what the next copy reads that isn't resolved yet (`stale`). (From
+// Mario Kart: Double Dash QilinRecomp's renderer.)
 //
 // Three frames are in flight at most (PUNCHOUT_GPU_SLOTS=2 for two): each has its own command
 // buffer, fence, buffers and descriptor pool, and frees what the guest released once its fence
@@ -33,6 +34,7 @@
 // Runtime code: no std::format (macOS 10.15).
 #include "renderer.hpp"
 #include "qilin/host/cache_file.hpp"
+#include "kept_geometry.hpp"
 #include "qilin/host/phone_cores.hpp"
 #include "recorder.hpp"
 #include "texture.hpp"
@@ -183,6 +185,7 @@ struct Slot {
     // first needed, kept for the frames after); `more_used`: those this frame has drawn from.
     std::vector<VkDescriptorPool> more_descriptors;
     size_t more_used = 0;
+    std::vector<Buffer> old_buffers;  // buffers this frame outgrew that frames before it may still read: gone once its fence has passed
     std::vector<Spare> garbage;  // images this frame stopped using: spare once its fence has passed
     uint32_t staging_quiet = 0;  // frames in a row whose uploads needed under a quarter of a large staging
 };
@@ -308,12 +311,54 @@ struct Renderer::Impl {
     Image efb_ms, efb_depth_ms, efb_ms_between, efb_depth_ms_between;
     unsigned efb_resolve = 0;
     std::vector<uint8_t> resolve_need;  // render(): what each pass resolves (its own comment there)
-    // The EFB's passes (begin_planned). `lazy`: this frame's are planned; if not (multisampling, FSR 3's
-    // scene, the probe, pictures between frames), one is open all along but for what interrupts it.
+    // The EFB's passes (begin_planned). `lazy`: this frame's are planned; if not (FSR 3's scene, the
+    // probe, pictures between frames), one is open all along but for what interrupts it.
     // `owed_color`, `owed_depth`: what copies clear, not done yet: the next pass begins with it, in the
     // next frame if this one has none left. settle() does it without waiting for one.
     bool lazy = false, in_pass = false;
     std::optional<gx::Copy> owed_color, owed_depth;
+    // With multisampling, where the samples may have been drawn since they were last resolved: a pass over
+    // part of the EFB resolves only that part, so what is read has to be looked up here (need_resolved).
+    // Exact, as rectangles that may overlap: a pass may leave the samples it has resolved unwritten, and
+    // those must never be resolved again.
+    struct Region {
+        std::vector<VkRect2D> parts;
+        void add(const VkRect2D& r) {
+            if (!r.extent.width || !r.extent.height) return;
+            std::erase_if(parts, [&](const VkRect2D& p) { return covers(r, p); });
+            for (const VkRect2D& p : parts)
+                if (covers(p, r)) return;
+            parts.push_back(r);
+            if (parts.size() > 32) parts = {within({{0, 0}, {INT32_MAX, INT32_MAX}})};  // (all of these have their samples)
+        }
+        void remove(const VkRect2D& r) {
+            std::vector<VkRect2D> left;
+            for (const VkRect2D& p : parts) {
+                const VkRect2D both = shared_part(p, r);
+                if (!both.extent.width) {
+                    left.push_back(p);
+                    continue;
+                }
+                const uint32_t above = uint32_t(both.offset.y - p.offset.y), before = uint32_t(both.offset.x - p.offset.x);
+                const uint32_t below = p.extent.height - above - both.extent.height, after = p.extent.width - before - both.extent.width;
+                if (above) left.push_back({p.offset, {p.extent.width, above}});
+                if (below) left.push_back({{p.offset.x, both.offset.y + int32_t(both.extent.height)}, {p.extent.width, below}});
+                if (before) left.push_back({{p.offset.x, both.offset.y}, {before, both.extent.height}});
+                if (after) left.push_back({{both.offset.x + int32_t(both.extent.width), both.offset.y}, {after, both.extent.height}});
+            }
+            parts = std::move(left);
+        }
+        // The least rectangle around what of it is in `r`.
+        VkRect2D within(const VkRect2D& r) const {
+            VkRect2D all{};
+            for (const VkRect2D& p : parts) all = joined(all, shared_part(p, r));
+            return all;
+        }
+    };
+    struct Stale {
+        Region color, depth;
+    };
+    Stale stale, stale_between;  // (the second: the EFB's for pictures between frames)
     EfbTraffic traffic;
     static constexpr VkImageUsageFlags kSampledColor =
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -541,6 +586,13 @@ struct Renderer::Impl {
     std::filesystem::path cache_path;
     size_t cache_saved_at = 0;  // pipelines (both kinds) when the cache was last written
     uint64_t draws_specialized = 0, draws_total = 0;
+    // The kept geometry (kept_geometry.hpp), for the frames of every slot: what a frame's draws name in it
+    // is never written while they may be drawn.
+    // (Where the mapped memory is the host's, the draws read a copy in the GPU's own.)
+    Buffer kept_vertices, kept_indices, kept_local_vertices, kept_local_indices;
+    gx::KeptGeometry::Held kept_held;
+    std::vector<VkBufferCopy> kept_regions[2];
+    bool kept_refused = false;  // (said in the log)
     VkDeviceSize small_at = 0, zeros_at = 0;  // this frame's compact vertices and zeros, in the vertex buffer
     double spec_ms = 0;      // time the worker spent compiling (under spec_lock)
     unsigned warm_workers = 2;  // the workers that take remembered pipelines (compile_specialized)
@@ -1914,6 +1966,63 @@ struct Renderer::Impl {
         b = Buffer::host_visible(gpu, std::max<VkDeviceSize>(size + size / 2, 65536), usage);
     }
 
+    // -1 until asked (mapped_memory_is_local).
+    int mapped_is_local = -1;
+    // Whether the mapped buffers are the GPU's own memory (phones, integrated GPUs, a resizable BAR), asked once.
+    bool mapped_memory_is_local() {
+        if (mapped_is_local < 0) {
+            Buffer probe = Buffer::host_visible(gpu, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            VkMemoryRequirements req;
+            vkGetBufferMemoryRequirements(gpu.device, probe.buffer, &req);
+            probe.destroy(gpu);
+            const uint32_t type = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            mapped_is_local = (gpu.memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ? 1 : 0;
+        }
+        return mapped_is_local != 0;
+    }
+    // The kept geometry up to what `f` draws of it. (A longer buffer is written anew, and the one before
+    // goes when this slot comes round again: every frame that read it has been waited for by then.)
+    void upload_kept(VkCommandBuffer cmd, Slot& s, const gx::Frame& f) {
+        for (Buffer& b : s.old_buffers) b.destroy(gpu);
+        s.old_buffers.clear();
+        if (f.kept_small == 0 && f.kept_indices == 0) return;
+        const bool local = !mapped_memory_is_local();
+        const auto room = [&](Buffer& b, Buffer& own, uint32_t n, unsigned row, VkBufferUsageFlags usage) {
+            const VkDeviceSize bytes = VkDeviceSize{n} * gx::KeptGeometry::kBytes[row];
+            if (b.size >= bytes) return;
+            for (Buffer* old : {&b, &own})
+                if (old->size) s.old_buffers.push_back(*old), *old = {};
+            b = Buffer::host_visible(gpu, bytes, usage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            // (Refused, on a full card: the draws read the mapped buffer, until a longer one is made.)
+            if (local && !(own = Buffer::try_local(gpu, bytes, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT)).size && !std::exchange(kept_refused, true))
+                rt::log("render: no graphics memory for a copy of the kept geometry: the GPU reads it from the host's");
+            kept_held.room[row] = 0;
+        };
+        room(kept_vertices, kept_local_vertices, f.kept_small, gx::KeptGeometry::kSmall, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        room(kept_indices, kept_local_indices, f.kept_indices, gx::KeptGeometry::kIndices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        uint8_t* const to[] = {static_cast<uint8_t*>(kept_vertices.mapped), static_cast<uint8_t*>(kept_indices.mapped)};
+        for (auto& regions : kept_regions) regions.clear();
+        const size_t bytes = gx::kept_geometry().copy(f, kept_held, to, [&](unsigned row, size_t at, size_t n) { kept_regions[row].push_back({at, at, n}); });
+        if (!local || bytes == 0) return;
+        const Buffer* from[] = {&kept_vertices, &kept_indices};
+        const Buffer* own[] = {&kept_local_vertices, &kept_local_indices};
+        for (unsigned r = 0; r < 2; ++r)
+            if (own[r]->size && !kept_regions[r].empty())
+                vkCmdCopyBuffer(cmd, from[r]->buffer, own[r]->buffer, uint32_t(kept_regions[r].size()), kept_regions[r].data());
+        barrier(cmd);
+    }
+    // Which of the two the draws read.
+    const VkBuffer& kept_from(const Buffer& mapped, const Buffer& own) const { return own.size ? own.buffer : mapped.buffer; }
+    // The buffers a draw's vertices (with the zeros for what they lack) and indices are in.
+    void bind_geometry(VkCommandBuffer cmd, const Slot& s, const gx::Draw& d) {
+        const VkBuffer buffers[2] = {d.kept ? kept_from(kept_vertices, kept_local_vertices) : s.vertices.buffer, s.vertices.buffer};
+        const VkDeviceSize offsets[2] = {d.pipeline.small_vertices && !d.kept ? small_at : 0, zeros_at};
+        vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+        vkCmdBindIndexBuffer(cmd, d.kept ? kept_from(kept_indices, kept_local_indices) : s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+    }
+    // Which of them, to bind them only as it changes.
+    static uint8_t geometry_of(const gx::Draw& d) { return uint8_t(d.pipeline.small_vertices | d.kept << 1); }
+
     // ---- a frame
 
     static constexpr VkRect2D joined(const VkRect2D& a, const VkRect2D& b) {
@@ -1944,6 +2053,27 @@ struct Renderer::Impl {
         const gx::Copy* clear = nullptr;
         bool keep = true;
     };
+    static constexpr VkRect2D shared_part(const VkRect2D& a, const VkRect2D& b) {
+        const int32_t x0 = std::max(a.offset.x, b.offset.x), y0 = std::max(a.offset.y, b.offset.y);
+        const int32_t x1 = std::min(a.offset.x + int32_t(a.extent.width), b.offset.x + int32_t(b.extent.width));
+        const int32_t y1 = std::min(a.offset.y + int32_t(a.extent.height), b.offset.y + int32_t(b.extent.height));
+        if (x1 <= x0 || y1 <= y0) return {};
+        return {{x0, y0}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}};
+    }
+    // What a copy may read of the EFB: its rectangle, and without the clamp bits lines above and below it.
+    VkRect2D read_by(const gx::Copy& c) const {
+        VkRect2D r = efb_rect(c.src);
+        const int32_t above = c.clamp_top ? 0 : 4 * int32_t(scale), below = c.clamp_bottom ? 0 : 4 * int32_t(scale);
+        r.offset.y -= above, r.extent.height += uint32_t(above + below);
+        return shared_part(r, {{0, 0}, {efb.width, efb.height}});
+    }
+    // The part of the EFB a pass has to cover, besides what it draws, for `reads` (kResolve...) of `where` to
+    // be resolved at its end.
+    VkRect2D need_resolved(unsigned reads, const VkRect2D& where) const {
+        if (samples == 1) return {};
+        return joined(reads & kResolveColor ? stale.color.within(where) : VkRect2D{}, reads & kResolveDepth ? stale.depth.within(where) : VkRect2D{});
+    }
+
     // A pass into the EFB over `area`. With multisampling, into the samples, and what efb_resolve
     // says is resolved at the end.
     void begin_pass(VkCommandBuffer cmd, const VkRect2D& area, const PassUse& of_color, const PassUse& of_depth) {
@@ -1984,6 +2114,14 @@ struct Renderer::Impl {
             if (u->used && !u->clear) traffic.read += bytes;
             if (u->used && u->keep) traffic.written += bytes;
         }
+        if (!ms) return;
+        // (A pixel is resolved whole: a quarter of 4x's bytes, half of 2x's.)
+        const auto resolved = [&](const PassUse& u, unsigned which, Region& old) {
+            if (!u.used) return;
+            if (efb_resolve & which) old.remove(area), traffic.written += bytes / samples;
+            else old.add(area);
+        };
+        resolved(of_color, kResolveColor, stale.color), resolved(of_depth, kResolveDepth, stale.depth);
     }
     void begin_efb(VkCommandBuffer cmd) { begin_pass(cmd, {{0, 0}, {efb.width, efb.height}}, {}, {}); }
     void end_efb(VkCommandBuffer cmd) {
@@ -2006,6 +2144,7 @@ struct Renderer::Impl {
     void begin_planned(VkCommandBuffer cmd, const gx::Frame& f, size_t at) {
         VkRect2D area = joined(owed_color ? efb_rect(owed_color->src) : VkRect2D{}, owed_depth ? efb_rect(owed_depth->src) : VkRect2D{});
         const gx::Copy* next = nullptr;  // the copy that ends it
+        VkRect2D read{{0, 0}, {efb.width, efb.height}};  // (what ends it reads)
         for (size_t i = at; i < f.packets.size(); ++i) {
             const gx::Packet& pk = f.packets[i];
             if (pk.kind == gx::Packet::kDraw) {
@@ -2013,28 +2152,33 @@ struct Renderer::Impl {
                 if (d.scissor[2] > 0 && d.scissor[3] > 0) area = joined(area, efb_rect(d.scissor));
                 continue;
             }
-            if (pk.kind == gx::Packet::kCopy) next = &f.copies[pk.index];
+            if (pk.kind == gx::Packet::kCopy) next = &f.copies[pk.index], read = read_by(*next);
             break;
         }
+        area = joined(area, need_resolved(efb_resolve, read));
         // What the next copy clears before anything else reads it needn't be written back, but
-        // for what the copy itself reads.
+        // for what the copy itself reads (with multisampling, resolved in the pass: never the samples).
         const bool ends = next && next->clear && covers(efb_rect(next->src), area), reads_depth = next && next->from_depth && !next->to_xfb;
         PassUse color, depth;
-        color.keep = !(ends && clears_color(*next) && reads_depth);
-        depth.keep = !(ends && next->clear_depth && !reads_depth);
+        color.keep = !(ends && clears_color(*next) && (reads_depth || (efb_resolve & kResolveColor)));
+        depth.keep = !(ends && next->clear_depth && (!reads_depth || (efb_resolve & kResolveDepth)));
         begin_owed(cmd, area, color, depth);
     }
     // The clears owed of the colour, the depth, done: before something other than a planned pass reads
     // it. Outside the EFB's rendering; what reads it waits for it with a barrier of its own.
-    void settle(VkCommandBuffer cmd, bool color, bool depth) {
+    // With multisampling, `reads` (kResolve...) of `where` is resolved too, if it isn't yet.
+    void settle(VkCommandBuffer cmd, bool color, bool depth, unsigned reads = 0, const VkRect2D& where = {}) {
         color = color && owed_color, depth = depth && owed_depth;
-        if (!color && !depth) return;
+        const bool ms = samples > 1;
+        const bool stale_color = ms && need_resolved(reads & kResolveColor, where).extent.width, stale_depth = ms && need_resolved(reads & kResolveDepth, where).extent.width;
+        if (!color && !depth && !stale_color && !stale_depth) return;
         const bool drawn = color && !clears_color(*owed_color);  // (clear_now's pipeline has both)
         if (drawn) depth = owed_depth.has_value();
-        const VkRect2D area = joined(color ? efb_rect(owed_color->src) : VkRect2D{}, depth ? efb_rect(owed_depth->src) : VkRect2D{});
-        begin_owed(cmd, area, {.used = color}, {.used = depth || drawn});
+        const VkRect2D area = joined(joined(color ? efb_rect(owed_color->src) : VkRect2D{}, depth ? efb_rect(owed_depth->src) : VkRect2D{}), need_resolved(reads, where));
+        const unsigned next_resolve = std::exchange(efb_resolve, ms ? reads : 0u);
+        begin_owed(cmd, area, {.used = color || stale_color}, {.used = depth || drawn || stale_depth});
         vkCmdEndRendering(cmd);
-        in_pass = false;
+        in_pass = false, efb_resolve = next_resolve;
     }
 
     static void barrier(VkCommandBuffer cmd) {  // everything before, before everything after
@@ -2147,7 +2291,7 @@ struct Renderer::Impl {
     // the resolved EFB into every sample of efb_ms (each pixel's converted average).
     void convert(VkCommandBuffer cmd, Slot& s, uint32_t kind) {
         end_efb(cmd);
-        if (lazy) settle(cmd, true, false);
+        if (lazy) settle(cmd, true, false, kResolveColor, {{0, 0}, {efb.width, efb.height}});
         barrier(cmd);
         const bool ms = samples > 1;
         if (!ms && !efb_other.image) {
@@ -2182,6 +2326,7 @@ struct Renderer::Impl {
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRendering(cmd);
         if (!ms) std::swap(efb, efb_other);  // (with: the next pass that resolves makes efb anew)
+        else stale.color.add({{0, 0}, {efb.width, efb.height}});
         ++traffic.passes, traffic.read += uint64_t{efb.width} * efb.height * 4, traffic.written += uint64_t{efb.width} * efb.height * 4 * samples;
         barrier(cmd);
         if (!lazy) begin_efb(cmd);
@@ -2213,7 +2358,7 @@ struct Renderer::Impl {
             const bool reads_depth = c.from_depth && !c.to_xfb;
             const auto left = [&](const std::optional<gx::Copy>& owed) { return owed && !covers(efb_rect(c.src), efb_rect(owed->src)); };
             settle(cmd, !reads_depth || (c.clear && (clears_color(c) ? left(owed_color) : c.clear_color || c.clear_alpha)),
-                   reads_depth || (c.clear && c.clear_depth && left(owed_depth)));
+                   reads_depth || (c.clear && c.clear_depth && left(owed_depth)), reads_depth ? kResolveDepth : kResolveColor, read_by(c));
         }
         barrier(cmd);
         uint32_t w = std::max(1u, c.dest_width * scale), h = std::max(1u, c.dest_height * scale);
@@ -2465,6 +2610,8 @@ struct Renderer::Impl {
             clear_samples(cmd, efb_ms, efb_depth_ms, nullptr);
             fill_samples(cmd, slots[0]);
         });
+        stale = {};  // (the picture is the same in both; the depth starts anew in the samples)
+        stale.depth.add({{0, 0}, {efb.width, efb.height}});
         vkDeviceWaitIdle(gpu.device);  // the old images were read by that
         destroy_samples(old_ms, old_depth_ms);
         requeue_pipelines();
@@ -2599,6 +2746,7 @@ struct Renderer::Impl {
             start_wanted = keep_start(cmd);  // (before anything of this frame is drawn)
         }
         upload(cmd, s, f.textures);
+        upload_kept(cmd, s, f);
 
         VkDescriptorSet states_set = allocate(s, states_layout);
         VkDescriptorBufferInfo bufi{s.states.buffer, 0, VK_WHOLE_SIZE};
@@ -2632,7 +2780,7 @@ struct Renderer::Impl {
                 if (f.packets[i].kind == gx::Packet::kCopy && f.copies[f.packets[i].index].to_xfb) last_xfb = i;
         // PUNCHOUT_EFB_PASSES=whole: every pass loads and stores the whole EFB (to check begin_planned against).
         static const bool whole_passes = [] { const char* e = std::getenv("PUNCHOUT_EFB_PASSES"); return e && std::strcmp(e, "whole") == 0; }();
-        lazy = samples == 1 && !scene.on && !probing && !whole_passes;
+        lazy = !scene.on && !probing && !whole_passes;
         in_pass = false;
         if (!lazy) settle(cmd, true, true);
         barrier(cmd);
@@ -2656,7 +2804,7 @@ struct Renderer::Impl {
         VkPrimitiveTopology last_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         bool topology_valid = false;
         bool need_bind = true;
-        uint8_t bound_small = 0;
+        uint8_t bound_geometry = 0;
         // PUNCHOUT_PROBE_SOLO=<draw>: that draw of the captured frame unblended,
         // writing RGBA, so the probe shows what its pixel shader gives.
         static const int solo = [] { const char* e = std::getenv("PUNCHOUT_PROBE_SOLO"); return e ? std::atoi(e) : -1; }();
@@ -2742,14 +2890,8 @@ struct Renderer::Impl {
                 set_dynamic_blend(cmd, d.pipeline);  // kept across GX pipelines; copies and clears reset it below
                 blend_key = d.pipeline, blend_set = true;
             }
-            if (need_bind || d.pipeline.small_vertices != bound_small) {
-                const VkBuffer buffers[2] = {s.vertices.buffer, s.vertices.buffer};
-                const VkDeviceSize offsets[2] = {d.pipeline.small_vertices ? small_at : 0, zeros_at};
-                vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
-                bound_small = d.pipeline.small_vertices;
-            }
+            if (need_bind || geometry_of(d) != bound_geometry) bind_geometry(cmd, s, d), bound_geometry = geometry_of(d);
             if (need_bind) {
-                vkCmdBindIndexBuffer(cmd, s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gx_layout, 0, 1, &states_set, 0, nullptr);
                 need_bind = false;
             }
@@ -3219,8 +3361,7 @@ struct Renderer::Impl {
         vkCmdBeginRendering(cmd, &ri);
         const VkDescriptorSet sets[2] = {now_set, before_set};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout, 0, 2, sets, 0, nullptr);
-        vkCmdBindIndexBuffer(cmd, s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-        int bound = -1;
+        int bound = -1, bound_geometry = -1;
         for (size_t pi = scene.begin; pi < scene.end; ++pi) {
             const gx::Packet& pk = f.packets[pi];
             if (pk.kind != gx::Packet::kDraw) continue;
@@ -3239,9 +3380,13 @@ struct Renderer::Impl {
             const int small = d.pipeline.small_vertices ? 1 : 0;
             if (small != bound) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_pipelines[small]);
-                const VkDeviceSize at = small ? small_at : 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &s.vertices.buffer, &at);
                 bound = small;
+            }
+            if (geometry_of(d) != bound_geometry) {
+                const VkDeviceSize at = small && !d.kept ? small_at : 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, d.kept ? &kept_from(kept_vertices, kept_local_vertices) : &s.vertices.buffer, &at);
+                vkCmdBindIndexBuffer(cmd, d.kept ? kept_from(kept_indices, kept_local_indices) : s.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                bound_geometry = geometry_of(d);
             }
             const float half[2] = {vp.width * 0.5f, vp.height * 0.5f};
             vkCmdPushConstants(cmd, motion_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof half, half);
@@ -3600,7 +3745,7 @@ struct Renderer::Impl {
         VkDescriptorSet bound_textures = VK_NULL_HANDLE;
         bool fresh = true;  // nothing set since the pass began or a copy
         gx::PipelineKey blend_key{};
-        uint8_t bound_small = 0;
+        uint8_t bound_geometry = 0;
         const float sc = float(scale);
         const auto reads_src_alpha = [](uint8_t factor) { return factor == VK_BLEND_FACTOR_SRC_ALPHA || factor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; };
         for (size_t pi = 0; pi < f.packets.size(); ++pi) {
@@ -3627,14 +3772,8 @@ struct Renderer::Impl {
             if (rp.pipeline != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, rp.pipeline), bound = rp.pipeline;
             if (gpu.dynamic_blend && (fresh || std::memcmp(&d.pipeline, &blend_key, sizeof blend_key) != 0))
                 set_dynamic_blend(cmd, d.pipeline), blend_key = d.pipeline;
-            if (fresh || d.pipeline.small_vertices != bound_small) {
-                const VkBuffer buffers[2] = {drawn.vertices.buffer, drawn.vertices.buffer};
-                const VkDeviceSize offsets[2] = {d.pipeline.small_vertices ? small_at : 0, zeros_at};
-                vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
-                bound_small = d.pipeline.small_vertices;
-            }
+            if (fresh || geometry_of(d) != bound_geometry) bind_geometry(cmd, drawn, d), bound_geometry = geometry_of(d);
             if (fresh) {
-                vkCmdBindIndexBuffer(cmd, drawn.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gx_layout, 0, 1, &states_set, 0, nullptr);
             }
             if (rp.textures != bound_textures)
@@ -3679,6 +3818,7 @@ struct Renderer::Impl {
     void swap_between() {  // the EFB's images and those for pictures between frames
         std::swap(efb, efb_between), std::swap(efb_depth, efb_depth_between);
         std::swap(efb_ms, efb_ms_between), std::swap(efb_depth_ms, efb_depth_ms_between);
+        std::swap(stale, stale_between);
     }
 
     void destroy() {
@@ -3706,6 +3846,7 @@ struct Renderer::Impl {
         for (Slot* each : {&slots[0], &slots[1], &slots[2], &between[0], &between[1]}) {
             Slot& s = *each;
             for (Spare& g : s.garbage) destroy_image(g.image);
+            for (Buffer& b : s.old_buffers) b.destroy(gpu);
             s.vertices.destroy(gpu);
             s.indices.destroy(gpu);
             s.states.destroy(gpu);
@@ -3716,6 +3857,7 @@ struct Renderer::Impl {
             vkDestroyFence(gpu.device, s.fence, nullptr);
             vkDestroyCommandPool(gpu.device, s.pool, nullptr);
         }
+        for (Buffer* b : {&kept_vertices, &kept_indices, &kept_local_vertices, &kept_local_indices}) b->destroy(gpu);
         for (auto& [k, t] : textures) destroy_image(t.image);
         if (efb_depth_sampler) vkDestroySampler(gpu.device, efb_depth_sampler, nullptr);
         for (Spare& sp : spares) destroy_image(sp.image);
@@ -3796,6 +3938,7 @@ void Renderer::save_now() {
     }
     impl_->save_now(keys);
 }
+bool Renderer::kept_copied() const { return impl_->kept_local_vertices.size && impl_->kept_local_indices.size; }
 Renderer::~Renderer() { impl_->destroy(); }
 void Renderer::render(gx::Frame& frame) {
     const uint64_t t0 = gx::now_ns();
