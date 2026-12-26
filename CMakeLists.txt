@@ -1143,7 +1143,16 @@ if(Python3_FOUND)
     # The Android app's two processes, its settings files and Back, checked in its sources.
     add_test(NAME punchout_android_app_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_app_test.py)
     # The Android overlay's own pointer handling and layout, on a desktop Java where there is one.
+    # GitHub's runners put an older Java first and name a 17 in JAVA_HOME_17_X64 (or _ARM64): FindJava looks at JAVA_HOME first.
+    foreach(home "$ENV{JAVA_HOME_17_X64}" "$ENV{JAVA_HOME_17_ARM64}")
+        if(home AND NOT DEFINED Java_JAVAC_EXECUTABLE)
+            set(ENV{JAVA_HOME} "${home}")
+        endif()
+    endforeach()
     find_package(Java QUIET COMPONENTS Runtime Development)
+    if(Java_VERSION VERSION_LESS 11)  # (the app's Java, List.of for one)
+        set(Java_FOUND FALSE)
+    endif()
     if(Java_FOUND)
         add_test(NAME punchout_android_touch_layout_test COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/android_touch_test.py
                  --java ${Java_JAVA_EXECUTABLE} --javac ${Java_JAVAC_EXECUTABLE})
