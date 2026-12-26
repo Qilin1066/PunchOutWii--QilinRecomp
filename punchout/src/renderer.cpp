@@ -667,14 +667,12 @@ struct Renderer::Impl {
         }
         t.width = w, t.height = h;
     }
-    // Which images are placed in the shared blocks: the game's textures, and (unless
-    // PUNCHOUT_POOL_COPIES=0) the EFB copies and frame buffer copies, which are drawn into once
-    // and then only read. The EFB and its twins, drawn into all frame, keep memory of their own.
-    static_assert(kCopied == kXfb, "EFB copies and frame buffer copies share their spares and blocks");
-    static bool pooled(VkImageUsageFlags usage) {
-        static const bool copies = rt::env_integer<int>("PUNCHOUT_POOL_COPIES").value_or(1) != 0;
-        return usage == kUploaded || (copies && usage == kCopied);
-    }
+    // Which images are placed in the shared blocks: the game's textures. What is drawn into, a copy
+    // too, has memory of its own: with NVIDIA's 581.80 on a GTX 1080 Ti, one bound into a block already
+    // in use, just after buffers were allocated, lost all that was drawn into it for as long as it
+    // lived. An allocation costs about 0.75 ms more, once an image: they are kept and used again.
+    static_assert(kCopied == kXfb, "EFB copies and frame buffer copies share their spares");
+    static bool pooled(VkImageUsageFlags usage) { return usage == kUploaded; }
     // spares, blocks, placed and made_ahead: the drawing thread and the recorder's (make_ahead).
     // Held only to look up or change them, never while an image is made.
     std::recursive_mutex image_lock;
@@ -752,9 +750,7 @@ struct Renderer::Impl {
     // allocation of its own (vkAllocateMemory), about half a millisecond each on this PC's driver:
     // the first frame of a fight made 120 of them in 62 ms, a 67 ms frame. An image of more than
     // 4 MB still gets its own, and so does one when a block can't be had.
-    // A copy (the EFB's at 3x: 1920x1584, 12 MB) up to 16 MB.
-    static constexpr VkDeviceSize kBlockSize = VkDeviceSize(64) << 20, kPooledMost = VkDeviceSize(4) << 20,
-                                  kPooledCopyMost = VkDeviceSize(16) << 20;
+    static constexpr VkDeviceSize kBlockSize = VkDeviceSize(64) << 20, kPooledMost = VkDeviceSize(4) << 20;
     struct Block {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint32_t type = 0;
@@ -841,7 +837,7 @@ struct Renderer::Impl {
         Placed where{};
         const bool refused = host::image_refused();  // (tests)
         std::unique_lock lock(image_lock);
-        if (refused || req.size > (usage == kUploaded ? kPooledMost : kPooledCopyMost) || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
+        if (refused || req.size > kPooledMost || !place(gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), req.size,
                                              std::max<VkDeviceSize>(req.alignment, 1), where)) {
             lock.unlock();
             vkDestroyImage(gpu.device, im.image, nullptr);
