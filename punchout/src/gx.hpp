@@ -461,6 +461,7 @@ struct Frame {
     float widening = 1.0f;
     uint64_t serial = 0;  // the recorder's count of frames ended, this one's (1 for the first)
     uint32_t retrace = 0;  // the retraces counted when it ended (g_retraces_seen)
+    uint32_t textures_age = 0;  // texture.hpp's textures_age as it was recorded: the textures it draws with
     // Empty again, keeping the vectors' capacity (recycle_frame). A new
     // member must be reset here too.
     void clear() {
@@ -472,6 +473,7 @@ struct Frame {
         widening = 1.0f;
         serial = 0;
         retrace = 0;
+        textures_age = 0;
     }
 };
 // The retraces counted so far (vi.cpp's VIGetRetraceCount), for the frames' stamps.
@@ -505,7 +507,8 @@ void wake_frame_waiter();
 // and copies as they grew.
 void recycle_frame(std::unique_ptr<Frame> frame);
 // The renderer is there to take frames (else they're dropped: --headless).
-void set_rendering(bool on);
+// (`alone`: the thread that records takes the frames too, only when all are recorded: it waits for no one.)
+void set_rendering(bool on, bool alone = false);
 // The renderer's images for new textures, made on the recording thread as a frame is handed over
 // (submit) rather than on the drawing thread as it is drawn; `drop` gives back those of a frame
 // that is never drawn (recycle_frame, or dropped with no renderer). Called under a lock that

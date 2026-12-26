@@ -24,6 +24,14 @@ namespace qilin::host {
 [[noreturn]] void die(const char* format, ...);
 void check(VkResult r, const char* what);  // dies with the call's name and the error, by name
 const char* result_name(VkResult r);       // "VK_ERROR_DEVICE_LOST", or "an unknown result"
+// VK_ERROR_DEVICE_LOST (the driver stopped or reset the GPU) as check throws it on a thread that asked
+// for that with throw_lost(true): its caller makes the device again (main.cpp) or ends its thread's
+// work. On any other thread it ends the program, as every other error does. throw_lost gives back
+// what the thread had asked for before. (Billy Hatcher QilinRecomp's.)
+struct DeviceLost {
+    const char* call;  // the call that said so (a literal)
+};
+bool throw_lost(bool on);
 // Where die's message goes instead of only stderr: the program's own fatal
 // path (its log), which doesn't return. Unset, die writes to stderr and exits.
 void set_fatal_handler(void (*handler)(const char* message));

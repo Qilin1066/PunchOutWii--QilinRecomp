@@ -1028,6 +1028,21 @@ void kept_runs(Target& t, Gx& g) {
     }
 }
 
+// A log of several frames played again by one thread, which takes them only at its end: it doesn't wait for
+// another to take them (it would have for ever, at the third).
+void frames_alone(Target& t, Gx& g) {
+    gx::set_rendering(true, true);
+    g.setup();
+    for (int i = 0; i < 4; ++i) {
+        g.BP(0x49, 0), g.BP(0x4A, 639u | (527u << 10)), g.BP(0x4B, kXfb >> 5), g.BP(0x4D, 640 / 16), g.BP(0x4E, 256), g.BP(0x52, 1u << 14);
+        gx::record_copy(g.regs(), 1u << 14);
+    }
+    int frames = 0;
+    while (auto f = gx::next_frame(0)) ++frames, t.renderer.render(*f), gx::recycle_frame(std::move(f));
+    check(frames == 4, "four frames recorded and then taken by one thread: " + std::to_string(frames));
+    gx::set_rendering(true);
+}
+
 void z_textures(Target& t, Gx& g) {
     for (int early = 0; early < 2; ++early) {
         i8_texture(kTexI8, 0x10);
@@ -3387,6 +3402,132 @@ void early_depth(Target& t, Gx& g) {
 
 }  // namespace
 
+// The device lost (Renderer::lose_device stands in for the driver): at a frame's end, in the middle of one, and
+// while pipelines are being made. It is thrown to a caller that asked for it, the renderer is taken down, the frames
+// recorded with its textures are dropped, and one made after it draws the same picture: the textures decoded again and
+// the kept vertices sent again. A picture copied from the EFB just before is what isn't: its place shows what memory
+// holds until the game copies again. One copied a while before, once, is kept (gx::keep_copy) and is there at once.
+void lost_device(host::Gpu& gpu) {
+    constexpr uint32_t kPlaces = 0x006A0000u, kPicture = 0x006B0000u, kCopied = 0x006C0000u;
+    const auto put = [](uint32_t at_, float v) {
+        const uint32_t u = f2u(v);
+        for (uint32_t b = 0; b < 4; ++b) rt::guest_ptr(0x80000000u | at_)[b] = uint8_t(u >> (24 - 8 * b));
+    };
+    // Four squares by an indexed array, a run that is kept.
+    std::vector<uint8_t> list;
+    for (uint32_t q = 0; q < 4; ++q) {
+        const float x = 40.0f + 100.0f * float(q);
+        const float xy[4][2] = {{x, 40}, {x + 60, 40}, {x + 60, 100}, {x, 100}};
+        list.insert(list.end(), {0x80, 0, 4});
+        for (uint32_t v = 0; v < 4; ++v) {
+            put(kPlaces + 12 * (4 * q + v), xy[v][0]), put(kPlaces + 12 * (4 * q + v) + 4, xy[v][1]), put(kPlaces + 12 * (4 * q + v) + 8, -0.5f);
+            list.insert(list.end(), {uint8_t(4 * q + v), 0, 0, 64, uint8_t(50 * (q + 1)), 100, 30, 255});
+        }
+    }
+    for (uint32_t i = 0; i < 32 * 32; ++i) rt::guest_ptr(0x80000000u | kPicture)[i] = uint8_t(i * 7);
+    std::memset(rt::guest_ptr(0x80000000u | kCopied), 0x20, 64 * 64);
+    uint32_t serial = 500000, address = 0x006D0000u;
+    bool kept = false;
+    // `copying`: the frame makes its copy of the EFB (200 in the EFB, 0x20 in memory) too; else it only draws it.
+    const auto scene = [&](Gx& g, bool copying) {
+        g.setup();
+        if (copying) {
+            quad(g, 0, 0, 640, 528, -0.3f, 200, 200, 200);
+            g.BP(0x4F, 0), g.BP(0x50, 0), g.BP(0x51, 0xFFFFFF);
+            g.BP(0x49, 0), g.BP(0x4A, 63u | (63u << 10));
+            g.BP(0x4B, kCopied >> 5), g.BP(0x4D, 64 / 32);
+            const uint32_t cmd = 1u << 3;  // R8, sampled as I8
+            g.BP(0x52, cmd);
+            gx::record_copy(g.regs(), cmd);
+            g.clear();
+        }
+        g.color_from(8, 4);
+        g.texture(kPicture, 32, 32, 1), quad(g, 40, 200, 240, 400, -0.5f, 255, 255, 255, true);
+        g.texture(kCopied, 64, 64, 1), quad(g, 300, 200, 500, 400, -0.5f, 255, 255, 255, true);
+        g.no_texture(), g.color_from(10, 5);
+        for (int i = 0; i < 6; ++i) quad(g, float(i) * 100, 420, float(i) * 100 + 90, 500, -0.5f, uint8_t(40 * i), uint8_t(255 - 40 * i), 90);
+        g.CP(0x50, (2u << 9) | (1u << 11) | (1u << 13));                    // position by an 8-bit index, normal and colour direct
+        g.CP(0x70, 1u | (4u << 1) | (1u << 10) | (1u << 13) | (5u << 14));  // xyz f32, a normal of s8, RGBA8
+        g.CP(0xA0, kPlaces), g.CP(0xB0, 12);
+        gx::RunDrawn run{};
+        kept = gx::record_kept_run(g.regs(), list.data(), list.size(), address, ++serial, false, run);
+        if (!kept)
+            for (size_t at_ = 0; at_ < list.size(); at_ += 35) gx::record_primitive(g.regs(), list[at_], &list[at_ + 3], 4);
+    };
+    // The renderer's textures are gone: the frame being recorded, with those of before, is dropped.
+    const auto textures_gone = [&](Gx& g) {
+        gx::textures_lost();
+        g.BP(0x52, 1u << 14);
+        gx::record_copy(g.regs(), 1u << 14);
+        int dropped = 0;
+        for (; auto f = gx::next_frame(0); ++dropped) {
+            check(f->textures_age != gx::textures_age(), "a frame with the textures of the renderer before says so");
+            gx::recycle_frame(std::move(f));
+        }
+        check(dropped >= 1, "and is there to be dropped");
+    };
+    const char* const off = std::getenv("PUNCHOUT_KEEP_LISTS");
+    const bool keeps = !(off && *off == '0') && !std::getenv("PUNCHOUT_FULL_VERTICES");
+    using At = punchout::Renderer::LoseAt;
+    Gx g;
+    g.scratch = 0x00740000u;  // (its own: Gx's comment)
+    take_over(g);
+    std::vector<uint8_t> beside;  // the picture of a renderer that loses nothing
+    {
+        Target t(gpu);
+        for (int i = 0; i < 6; ++i) scene(g, true), beside = t.finish(g, false);
+        check(kept == keeps && near(at(beside, 70, 70), 50, 100, 30), "the scene's run is kept");
+        check(near(at(beside, 400, 300), 200, 200, 200), "the scene shows its copy of the EFB: " + rgb(at(beside, 400, 300)));
+    }
+    textures_gone(g);
+    for (const auto& [lose, when] : {std::pair{At::submit, "at a frame's end"}, std::pair{At::middle, "in the middle of a frame"},
+                                     std::pair{At::pipeline, "while pipelines are made"}}) {
+        const std::string said = std::string(", lost ") + when;
+        {
+            Target t(gpu);
+            const bool before = host::throw_lost(true);
+            bool thrown = false;
+            try {
+                if (lose != At::pipeline)
+                    for (int i = 0; i < 3; ++i) scene(g, true), t.finish(g, false);
+                t.renderer.lose_device(lose);  // (pipelines: at once, with its threads at those remembered)
+                scene(g, true);
+                t.finish(g, false);
+                t.renderer.lose_device(At::submit);  // (what a thread met is said by the next call that draws)
+                scene(g, true);
+                t.finish(g, false);
+            } catch (const host::DeviceLost&) {
+                thrown = true;
+            }
+            check(thrown, "a lost device is thrown to a caller that asked for it" + said);
+            host::throw_lost(before);
+        }
+        scene(g, true);  // (the game goes on, in a frame begun before)
+        textures_gone(g);
+        Target t(gpu);
+        scene(g, false);  // (the copy made before the loss is gone)
+        const auto without = t.finish(g, false);
+        check(near(at(without, 400, 300), 0x20, 0x20, 0x20), "a copy of the EFB from before shows what memory holds" + said + ": " + rgb(at(without, 400, 300)));
+        check(kept == keeps && near(at(without, 70, 70), 50, 100, 30), "the kept run is drawn at once" + said);
+        scene(g, true);
+        check(t.finish(g, false) == beside, "with the copy made again the picture is that of a renderer that lost nothing" + said);
+        textures_gone(g);  // (this renderer's too)
+    }
+    std::vector<uint8_t> shown;
+    for (int time = 0; time < 3; ++time) {  // (twice lost, the second time soon: what was handed over is still kept)
+        Target t(gpu);
+        if (time == 0) {
+            scene(g, true), t.finish(g, false);
+            for (int i = 0; i < 70; ++i) scene(g, false), shown = t.finish(g, false);
+            check(near(at(shown, 400, 300), 200, 200, 200), "a copy made once is shown for long");
+        } else {
+            scene(g, false);
+            check(t.finish(g, false) == shown, "and by a renderer made after a lost device, at once");
+        }
+        textures_gone(g);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "--pack-test") == 0) {  // (no GPU needed)
         rt::init({kNoFunctions, {}});  // guest memory, for textures
@@ -3411,6 +3552,12 @@ int main(int argc, char** argv) {
         gpu.destroy();
         return g_failures ? 1 : 0;
     }
+    if (argc >= 2 && std::strcmp(argv[1], "--lost-device") == 0) {
+        lost_device(gpu);
+        gpu.destroy();
+        std::printf("%s\n", g_failures ? "FAILED" : "all passed");
+        return g_failures ? 1 : 0;
+    }
     if (argc >= 2 && std::strcmp(argv[1], "--scaled-copy-test") == 0) {
         scaled_copy_filter(gpu);
         gpu.destroy();
@@ -3432,6 +3579,8 @@ int main(int argc, char** argv) {
         wild_viewports(t, g);
         strips_and_lists(t, g);
         kept_runs(t, g);  // (before any vertex has a tangent: the ones after it carry it on, and none is kept)
+        g.setup();
+        frames_alone(t, g);
         g.setup();
         z_textures(t, g);
         lod_bias(t, g);

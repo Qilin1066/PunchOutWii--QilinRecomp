@@ -281,6 +281,9 @@ constexpr Place kR7pp01Places[] = {
     feature_fn("PSMTXScaleApply", 0x801FDCA0u),
     feature_fn("PSMTXMultVec", 0x801FDE6Cu),
     feature_fn("PSMTXConcat", 0x801FD840u),
+    // The game's two skinning loops, native too (the second adds an offset to each position).
+    feature_fn("nlg_skin", 0x801C21A0u),
+    feature_fn("nlg_skin_offset", 0x801C264Cu),
 };
 
 constexpr MemoryRoutine kR7pp01Memory[] = {
@@ -294,6 +297,8 @@ constexpr MemoryRoutine kR7pp01Memory[] = {
     {"PSMTXScaleApply", 0x58, "a80e661ad837f24fd73ee2aed9890c8bd1d5b8c8236c53c33d4a636a0065c453", "try_native_mtx_scale_apply"},
     {"PSMTXMultVec", 0x54, "0e86b49668bd9172bfd1256aa2842a4326032efab48cb6b8df58523a63992e78", "try_native_mtx_mult_vec"},
     {"PSMTXConcat", 0xCC, "5ce130646d72beaa5746684465a8221d940bede57cbaf22ab9c2d0da3bd63875", "try_native_mtx_concat<0x80413A20u>"},  // (its (0, 1))
+    {"nlg_skin", 0x128, "21e1da820daf211c3a2fd176b3e1f531ea956f8312633422591b3555b014bc46", "try_native_skin"},
+    {"nlg_skin_offset", 0x144, "789828972f354f73a17d60c1a8de2051587a27f21f3bc009f28970f19bc3b71e", "try_native_skin_offset"},
 };
 
 // SC language codes, one bit each.

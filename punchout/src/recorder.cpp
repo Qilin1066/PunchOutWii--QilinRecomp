@@ -1278,13 +1278,13 @@ void bind_textures(const Registers& r, Draw& d) {
 std::mutex& g_queue_lock = *new std::mutex;
 qilin::rt::FineCondition& g_queue_cv = *new qilin::rt::FineCondition;
 std::deque<std::unique_ptr<Frame>> g_queue;
-bool g_rendering = false;
+bool g_rendering = false, g_alone = false;
 
 }  // namespace
 
-void set_rendering(bool on) {
+void set_rendering(bool on, bool alone) {
     std::lock_guard l(g_queue_lock);
-    g_rendering = on;
+    g_rendering = on, g_alone = alone;
 }
 
 // (Never destroyed, as g_queue_lock.)
@@ -1319,7 +1319,7 @@ void submit(std::unique_ptr<Frame> frame) {
     }
     // Two frames ahead at most: the CPU waits, as it does on a full FIFO.
     const uint64_t t0 = now_ns();
-    g_queue_cv.wait(l, [] { return g_queue.size() < 2 || !g_rendering; });
+    g_queue_cv.wait(l, [] { return g_queue.size() < 2 || !g_rendering || g_alone; });
     g_stats.wait_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
     g_queue.push_back(std::move(frame));
     g_queue_cv.notify_all();
@@ -2136,6 +2136,7 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         submit(std::move(g_frame));
         latency::frame_handed(serial);  // PUNCHOUT_LATENCY (latency.hpp)
         g_frame = spare_frame();
+        textures_begin_frame(*g_frame);
         g_held_format = 0xFFu;
         g_dirty = true;
         g_join.valid = false;

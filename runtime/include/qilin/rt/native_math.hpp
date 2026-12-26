@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstring>
+#include <initializer_list>
 
 #include "qilin/rt/cpu.hpp"
 
@@ -87,6 +88,11 @@ struct Ordinary {
         const __m128i many = _mm_cmpeq_epi32(_mm_min_epu32(high, _mm_set1_epi32(static_cast<int>(0xFEFFFFFFu))), high);
         return _mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(few, many))) == 15;
     }
+    QILIN_INLINE bool first_three() const {  // (lane 3 is no result of the original's)
+        const __m128i few = _mm_cmpeq_epi32(_mm_max_epu32(low, _mm_set1_epi32(0x01000001)), low);
+        const __m128i many = _mm_cmpeq_epi32(_mm_min_epu32(high, _mm_set1_epi32(static_cast<int>(0xFEFFFFFFu))), high);
+        return (_mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(few, many))) & 7) == 7;
+    }
 #else
     __m128i bad = _mm_setzero_si128();
     QILIN_INLINE void mid(F4 r) { last(r); }
@@ -96,6 +102,7 @@ struct Ordinary {
         bad = _mm_or_si128(bad, _mm_andnot_si128(_mm_cmpeq_epi32(u, _mm_setzero_si128()), odd));
     }
     QILIN_INLINE bool all() const { return _mm_movemask_ps(_mm_castsi128_ps(bad)) == 0; }
+    QILIN_INLINE bool first_three() const { return (_mm_movemask_ps(_mm_castsi128_ps(bad)) & 7) == 0; }
 #endif
 };
 // FPRs n and n + 1 from a row (ps0, ps1, ps0, ps1), as the Cpu keeps them. No NaN: the host's
@@ -142,6 +149,9 @@ struct Ordinary {
     // (`high` is even, twice a float's bits: below 0xFF000000 is its complement being 0x01000001 or more, so
     // one smallest lane answers for both.)
     QILIN_INLINE bool all() const { return vminvq_u32(vminq_u32(low, vmvnq_u32(high))) >= 0x01000001u; }
+    QILIN_INLINE bool first_three() const {
+        return vminvq_u32(vsetq_lane_u32(0xFFFFFFFFu, vminq_u32(low, vmvnq_u32(high)), 3)) >= 0x01000001u;
+    }
 };
 QILIN_INLINE void put_two(Cpu& c, unsigned n, F4 v) {
     vst1q_f64(&c.ps0[n], vcvt_f64_f32(vget_low_f32(vuzp1q_f32(v, v))));
@@ -212,7 +222,149 @@ QILIN_INLINE void concat_frame(Cpu& c, Mem m) {
     write64_stack(m, sp - 24, fp::bits(c.ps0[31]));
 }
 
+// The game's skinning loops. Each vertex has a record of 24 bytes (four weights, four matrix numbers,
+// how many of them count) and is moved by its matrices (64 bytes each: the four columns), weighted
+// and added up; its normal likewise, by the same matrices. One of the two loops first adds an offset
+// to the position.
+struct Skin {
+    uint32_t matrices, record, position, offset, normal, out_position, out_normal;
+    QILIN_INLINE void next() { record += 24, position += 12, offset += 12, normal += 12, out_position += 12, out_normal += 12; }
+};
+// One vertex, false (and nothing written) where a result isn't ordinary.
+template <bool with_offset>
+QILIN_INLINE bool skin_vertex(Mem m, const Skin& s, uint32_t count, F4 zero) {
+    Ordinary ok;
+    F4 p = vec(m, s.position, 0.0f), n = vec(m, s.normal, 0.0f);
+    if constexpr (with_offset) p = add(p, vec(m, s.offset, 0.0f)), ok.mid(p);
+    const F4 px = lane<0>(p), py = lane<1>(p), pz = lane<2>(p), nx = lane<0>(n), ny = lane<1>(n), nz = lane<2>(n);
+    F4 sum_p = zero, sum_n = zero;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t at = s.matrices + (uint32_t{m.base[s.record + 16 + i]} << 6);
+        const F4 weight = set4(float_at(m, s.record + 4 * i));
+        const F4 x = row(m, at), y = row(m, at + 16), z = row(m, at + 32), moved = row(m, at + 48);
+        const F4 p0 = mul(x, px), p1 = fma(y, py, p0), p2 = fma(z, pz, p1), p3 = add(moved, p2);
+        const F4 n0 = mul(x, nx), n1 = fma(y, ny, n0), n2 = fma(z, nz, n1);
+        sum_p = fma(p3, weight, sum_p), sum_n = fma(n2, weight, sum_n);
+        ok.mid(p0), ok.mid(p1), ok.mid(p2), ok.mid(p3), ok.mid(n0), ok.mid(n1), ok.mid(n2), ok.mid(sum_p), ok.mid(sum_n);
+    }
+    ok.last(sum_p), ok.last(sum_n);
+    if (!ok.first_three()) [[unlikely]] return false;
+    put_pair(m, s.out_position, sum_p), put_word(m, s.out_position + 8, first(high_high(sum_p, sum_p)));
+    put_pair(m, s.out_normal, sum_n), put_word(m, s.out_normal + 8, first(high_high(sum_n, sum_n)));
+    return true;
+}
+// One vertex an instruction at a time, as the lifted original, whatever its numbers; f[] is what f0 to f12 hold.
+template <bool with_offset>
+QILIN_OUTLINE void skin_vertex_exact(Mem m, const Skin& s, uint32_t count, uint32_t zero, ps::V (&f)[13]) {
+    for (const uint32_t out : {s.out_position, s.out_normal})
+        for (uint32_t k = 0; k < 12; k += 4) write32(m, out + k, zero);
+    const auto load = [&](uint32_t at, unsigned x) { psq_load_v(m, at, 0, 0, false, f[x]), psq_load_v(m, at + 8, 0, 0, true, f[x + 1]); };
+    const auto turned = [&] {
+        for (const unsigned half : {0u, 1u}) {
+            ps::V r = ps::mul(f[2 + half], ps::dup_lo(f[0]));
+            r = ps::madd(f[4 + half], ps::dup_hi(f[0]), r, false);
+            f[10 + half] = ps::madd(f[6 + half], ps::dup_lo(f[1]), r, false);
+        }
+    };
+    const auto weighted = [&](uint32_t out) {
+        load(out, 0);
+        for (const unsigned half : {0u, 1u}) f[10 + half] = ps::madd(f[10 + half], ps::dup_lo(f[12]), f[half], false);
+        psq_store_v(m, out, 0, 0, false, f[10]), psq_store_v(m, out + 8, 0, 0, true, f[11]);
+    };
+    for (uint32_t i = 0; i < count; ++i) {
+        f[12] = ps::splat(fp::ffrom(read32(m, s.record + 4 * i)));
+        const uint32_t at = s.matrices + (read8(m, s.record + 16 + i) << 6);
+        load(s.position, 0);
+        if constexpr (with_offset) load(s.offset, 10), f[0] = ps::add(f[0], f[10]), f[1] = ps::add(f[1], f[11]);
+        for (unsigned k = 0; k < 8; ++k) psq_load_v(m, at + 8 * k, 0, 0, false, f[2 + k]);
+        turned();
+        f[10] = ps::add(f[8], f[10]), f[11] = ps::add(f[9], f[11]);
+        weighted(s.out_position);
+        load(s.normal, 0);
+        turned();
+        weighted(s.out_normal);
+    }
+}
+// The whole loop over `vertices`. The last vertex with a matrix is done an instruction at a time,
+// which leaves f0 to f12 as the original does. Returns that vertex's last matrix, or 0 (none had one).
+template <bool with_offset>
+QILIN_OUTLINE uint32_t skin(Cpu& c, Skin s, uint32_t vertices, uint32_t zero) {
+    const Mem m{c.mem, c};
+    const F4 zeros = set4(fp::ffrom(zero));
+    const auto count_of = [&](uint32_t v) { return uint32_t{m.base[s.record + 24 * v + 20]}; };
+    uint32_t end = vertices, last = 0;
+    while (end && !count_of(end - 1)) --end;
+    ps::V f[13];
+    for (uint32_t v = 0; v < vertices; ++v, s.next()) {
+        const uint32_t count = count_of(0);
+        if (v + 1 != end && count <= 4 && skin_vertex<with_offset>(m, s, count, zeros)) [[likely]] continue;
+        skin_vertex_exact<with_offset>(m, s, count, zero, f);
+        if (v + 1 != end) continue;
+        last = s.matrices + (read8(m, s.record + 15 + count) << 6);
+        for (unsigned k = 0; k < 13; ++k) c.ps0[k] = fp::to_d(ps::lo(f[k])), c.ps1[k] = fp::to_d(ps::hi(f[k]));
+    }
+    return last;
+}
+// Whether the loop can run here: every array plain memory, the results apart from what is read, and one from the other.
+QILIN_INLINE bool skin_here(const Cpu& c, const Skin& s, bool with_offset, uint32_t frame) {
+    const int32_t vertices = static_cast<int32_t>(c.r[3]);
+    if (vertices <= 0 || vertices > 0x10000 || !gqr0_floats(c) || !fused_here()) return false;
+    const uint32_t each = 12 * static_cast<uint32_t>(vertices);
+    struct Range {
+        uint32_t at, size;
+    };
+    const Range read[] = {{s.matrices, 0x4000}, {s.record, 2 * each}, {s.position, each}, {s.normal, each}, {with_offset ? s.offset : s.normal, each}, {frame, 16}};
+    const Range written[] = {{s.out_position, each}, {s.out_normal, each}};
+    const auto meet = [](const Range& a, const Range& b) { return a.at - b.at < b.size || b.at - a.at < a.size; };
+    if (meet(written[0], written[1])) return false;
+    for (const Range& r : read)
+        if (is_slow(r.at) || is_slow_n(r.at, r.size) || meet(r, written[0]) || meet(r, written[1])) return false;
+    return !is_slow(written[0].at) && !is_slow_n(written[0].at, each) && !is_slow(written[1].at) && !is_slow_n(written[1].at, each);
+}
+
 }  // namespace native
+
+// Punch-Out!!'s skinning loop: r3 vertices, r4 matrices, r5 records, r6 positions, r7 their results,
+// r9 normals, r10 their results.
+QILIN_INLINE bool try_native_skin(Cpu& c) {
+    using namespace native;
+    const uint32_t sp = c.r[1], vertices = c.r[3], zero_at = c.r[2] - 24936u;
+    const Skin s{c.r[4], c.r[5], c.r[6], 0, c.r[9], c.r[7], c.r[10]};
+    if (is_slow(zero_at) || !skin_here(c, s, false, sp - 16)) return false;
+    const Mem m{c.mem, c};
+    write32_stack(m, sp - 16, sp), write32_stack(m, sp - 4, c.r[31]);
+    const uint32_t zero = read32(m, zero_at), matrix = skin<false>(c, s, vertices, zero);
+    c.ps0[13] = c.ps1[13] = fp::to_d(fp::ffrom(zero));
+    const uint32_t record = c.r[5] + 24 * (vertices - 1), count = m.base[record + 20];
+    if (matrix) c.r[8] = matrix;
+    c.r[0] = count ? matrix - c.r[4] : 0u;
+    c.r[11] = record + 4 * count, c.r[12] = vertices;
+    c.r[5] += 24 * vertices;
+    for (const unsigned r : {6u, 7u, 9u, 10u}) c.r[r] += 12 * vertices;
+    c.ctr = 0;
+    c.cr = (c.cr & 0x0FFFFFFFu) | (2u | c.xer_so) << 28;
+    return true;
+}
+// The one that adds an offset (r8) to each position.
+QILIN_INLINE bool try_native_skin_offset(Cpu& c) {
+    using namespace native;
+    const uint32_t sp = c.r[1], vertices = c.r[3], zero_at = c.r[2] - 24936u;
+    const Skin s{c.r[4], c.r[5], c.r[6], c.r[8], c.r[9], c.r[7], c.r[10]};
+    if (is_slow(zero_at) || !skin_here(c, s, true, sp - 16)) return false;
+    const Mem m{c.mem, c};
+    write32_stack(m, sp - 16, sp), write32_stack(m, sp - 4, c.r[31]), write32_stack(m, sp - 8, c.r[30]);
+    const uint32_t zero = read32(m, zero_at), matrix = skin<true>(c, s, vertices, zero);
+    c.ps0[13] = c.ps1[13] = fp::to_d(fp::ffrom(zero));
+    const uint32_t record = c.r[5] + 24 * (vertices - 1), count = m.base[record + 20];
+    if (matrix) c.r[11] = matrix;
+    c.r[0] = count ? matrix - c.r[4] : 0u;
+    c.r[12] = record + 4 * count;
+    c.r[5] += 24 * vertices;
+    for (const unsigned r : {6u, 7u, 8u, 9u, 10u}) c.r[r] += 12 * vertices;
+    c.ctr = 0;
+    c.cr = (c.cr & 0x0FFFFFFFu) | (2u | c.xer_so) << 28;
+    return true;
+}
 
 // PSMTXCopy(src, dst)
 QILIN_INLINE bool try_native_mtx_copy(Cpu& c) {
@@ -326,6 +478,8 @@ QILIN_INLINE bool try_native_mtx_concat(Cpu&) { return false; }
 QILIN_INLINE bool try_native_mtx_scale_apply(Cpu&) { return false; }
 QILIN_INLINE bool try_native_mtx_trans_apply(Cpu&) { return false; }
 QILIN_INLINE bool try_native_mtx_mult_vec(Cpu&) { return false; }
+QILIN_INLINE bool try_native_skin(Cpu&) { return false; }
+QILIN_INLINE bool try_native_skin_offset(Cpu&) { return false; }
 #endif
 
 }  // namespace qilin::rt

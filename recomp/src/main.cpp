@@ -9,7 +9,7 @@
 //   qilin cfg     <main.dol> [--json out.json]   function discovery + control flow, summary
 //   qilin coverage <main.dol> [--list]           word accounting of the text: code / padding / unknown
 //   qilin suspects <main.dol>                    functions with problems, for review
-//   qilin lift    <main.dol> -o <dir> [--plan plan.tsv | --plans <dir>] [--files n] [--game ID] [--leaf-single] [--no-ps-vectors] [--full-sync]
+//   qilin lift    <main.dol> -o <dir> [--plan plan.tsv | --plans <dir>] [--files n] [--game ID] [--leaf-single] [--no-ps-vectors] [--no-pipe-runs] [--full-sync]
 //                                                the game's code as C++ (--out is -o), and build_record.cpp:
 //                                                the build, its start-up addresses and the places the
 //                                                runtime uses, found by their shape (sdk_match.hpp);
@@ -84,7 +84,7 @@ int usage() {
                "  qilin cfg     <main.dol> [--json out.json]\n"
                "  qilin coverage <main.dol> [--list]\n"
                "  qilin suspects <main.dol>\n"
-               "  qilin lift    <main.dol> -o <dir> [--plan plan.tsv | --plans <dir>] [--files n] [--game ID] [--leaf-single] [--no-ps-vectors] [--full-sync]\n"
+               "  qilin lift    <main.dol> -o <dir> [--plan plan.tsv | --plans <dir>] [--files n] [--game ID] [--leaf-single] [--no-ps-vectors] [--no-pipe-runs] [--full-sync]\n"
                "  qilin sdk     <main.dol> [--game ID] [-o out.txt]\n"
                "  qilin identify <extracted disc folder> --json [--build <title>]\n"
                "  qilin extract <image> --out <folder>\n"
@@ -96,7 +96,7 @@ struct Args {
     std::string command, input;
     std::optional<std::string> out, json, plan, plans, game;
     uint32_t base = 0, files = 0;
-    bool list = false, leaf_single = false, full_sync = false, no_ps_vectors = false;
+    bool list = false, leaf_single = false, full_sync = false, no_ps_vectors = false, no_pipe_runs = false;
 };
 
 uint32_t parse_u32(std::string_view s) {
@@ -131,6 +131,7 @@ Args parse_args(std::span<char*> argv) {
         else if (arg == "--leaf-single") a.leaf_single = true;
         else if (arg == "--full-sync") a.full_sync = true;
         else if (arg == "--no-ps-vectors") a.no_ps_vectors = true;
+        else if (arg == "--no-pipe-runs") a.no_pipe_runs = true;
         else if (arg.starts_with("-")) throw Failure{std::format("unknown option {}", arg)};
         else if (a.input.empty()) a.input = arg;
         else throw Failure{std::format("unexpected argument {}", arg)};
@@ -683,6 +684,7 @@ int cmd_lift(const Args& given) {
         LiftInput input = lift_input(cfg, f);
         input.single_leaf_only = a.leaf_single;  // (single mode as it was, to measure against)
         input.paired_vectors = !a.no_ps_vectors;  // (paired singles as two floats each, to measure against)
+        input.pipe_runs = !a.no_pipe_runs;       // (each store to the pipe by itself, to measure against)
         input.callee_regs = callee_regs;         // (--full-sync: nothing known, everything goes back and forth)
         const char* native = a.full_sync ? nullptr : native_helper(dol, f, routines);
         if (native) input.native_entry = std::format("    if ({}(c)) return;\n", native);
