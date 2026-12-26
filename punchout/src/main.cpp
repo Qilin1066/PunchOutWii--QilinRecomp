@@ -1470,8 +1470,8 @@ int main(int argc, char** argv) {
     // memory, and so are the pictures the game copied from the EFB once, to show for long (a Mii's face):
     // the renderer keeps those in the computer's memory (gx::keep_copy). What was only on the graphics card is
     // gone: such a picture made in the last second or so, or a very large one, is missing until the game copies
-    // it again. Lost again and again (kLosses in two minutes), or no device to be had: the player is told, and
-    // the program ends. (Billy Hatcher QilinRecomp's.)
+    // it again. While no card is there, the window waits for one. Lost again and again (kLosses in two
+    // minutes): the player is told, and the program ends. (Billy Hatcher QilinRecomp's.)
     constexpr size_t kLosses = 3;
     std::vector<std::chrono::steady_clock::time_point> losses;
     uint32_t drawing_again_at = 0;  // the retrace it went on at
@@ -1509,12 +1509,35 @@ int main(int argc, char** argv) {
         pass_until(std::chrono::seconds(2), [] { return punchout::game_parked(); });
         if (!punchout::wait_for_saves(std::chrono::seconds(1))) rt::log("the game's save is still being written");
         drop_frames();
-        follow_window();  // (the window is made again as large, where it was)
         [[maybe_unused]] const bool windowed = display && display->sdl_window();
         pipelines_of = nullptr;
         shown_image = nullptr;
         menu.reset();
         renderer.reset();
+        // The driver may be away for a while (being updated): the window waits for it, and can be closed.
+        if (display && losses.size() < kLosses) {
+            main_doing("waiting for a graphics card after the device was lost");
+            unsigned told = 0;
+            const auto waited = display->wait_for_card([&](unsigned none_yet) {
+                drop_frames();
+                g_main_passes.fetch_add(1, std::memory_order_relaxed);
+                if (none_yet && !std::exchange(told, none_yet)) rt::log("no graphics card can be drawn with just now: the game waits until one can");
+                return g_host_quit.load() == 0;
+            });
+            if (waited == qilin::host::Display::CardWait::Closed) {
+                rt::log("closed, or asked to end, while waiting for the graphics driver");
+                follow_window();
+                if (!punchout::save_settings(data, settings)) rt::log("the settings can't be saved");
+                punchout::finish_saves();
+                finish_dumps();
+                punchout::before_exit();
+                qilin::rt::flush_log();
+                std::fflush(nullptr);
+                std::_Exit(0);
+            }
+            if (waited == qilin::host::Display::CardWait::None) rt::log("no graphics card in 90 seconds");
+        }
+        follow_window();  // (the window is made again as large, where it was)
         if (display) display->leave_pads();  // (the players keep their controllers and places)
         display.reset();
 #if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)  // (these show every fatal error already)
@@ -1531,7 +1554,6 @@ int main(int argc, char** argv) {
             punchout::before_exit();
             rt::fatal(nullptr, "the graphics device was lost %zu times in two minutes: the game ends here (saves are kept)", losses.size());
         }
-        std::this_thread::sleep_for(std::chrono::seconds(1));  // (a driver starting again needs a moment)
         start_drawing(true);
         punchout::gx::textures_lost();  // (after it, so that no frame bringing the textures anew is dropped before frames are taken again)
 #if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
