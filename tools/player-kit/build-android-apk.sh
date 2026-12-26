@@ -41,7 +41,8 @@ game_properties() { properties=("-PqilinGame=$1" "-PqilinTitle=$FULL_TITLE"); }
 apk_name() { echo "$PACKAGE-$version-android.apk"; }
 # Gradle's licence, as the PC kit's (player-kit-android.yml)
 gradle_licence() {
-    curl -sSfL --retry 3 --retry-all-errors https://raw.githubusercontent.com/gradle/gradle/v8.12.0/LICENSE -o "$1/Gradle-LICENSE.txt"
+    bash "$here/fetch-pinned.sh" https://raw.githubusercontent.com/gradle/gradle/v8.12.0/LICENSE "$1/Gradle-LICENSE.txt" \
+      9536d88ea948603d18e232a13f5958d67807cd80828036b082bff171d2cf0703
 }
 case $version in
     *[!0-9.]*|"") code=1 ;;  # a development build
