@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "gx.hpp"
 
@@ -37,6 +38,24 @@ int32_t texture_from_copy(uint32_t address, uint32_t width, uint32_t height, uin
 inline constexpr size_t kCacheEntries = 2048;
 inline constexpr size_t kCacheBytes = size_t(512) << 20;
 void textures_end_frame(Frame& frame);
+// Every texture the renderer had is gone (it was made again after its device was lost): from the
+// frame after the one being recorded, each is decoded from the game's memory and handed over again.
+// The EFB's copies were only on the GPU and can't be decoded: those kept in the computer's memory
+// (keep_copy) are handed over again too; any other stays lost until the game copies again (until
+// then a texture there is read from memory, which a copy never reached here).
+// Frames recorded with the textures of before (Frame::textures_age other than textures_age()) can't
+// be drawn: main.cpp drops them. Any thread.
+void textures_lost();
+uint32_t textures_age();
+// A copy of the EFB the game made once and goes on showing (a Mii's face, made as a scene loads), read
+// back by the renderer once it has lasted a while: w * h * 4 bytes. Kept until copy_gone (the renderer
+// was told that the copy is released), up to `most` bytes of them together, no more than a quarter of
+// that each. The drawing thread.
+inline constexpr size_t kKeptBytes = size_t(64) << 20;
+void keep_copy(int32_t id, uint32_t w, uint32_t h, std::vector<uint8_t> rgba, size_t most = kKeptBytes);
+void copy_gone(int32_t id);
+// A new frame is being recorded: it brings the kept copies, the first after textures_lost.
+void textures_begin_frame(Frame& frame);
 // BP 0x66: the GPU's texture cache was invalidated (texture data may have changed).
 void textures_invalidated();
 

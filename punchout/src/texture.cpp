@@ -1830,7 +1830,61 @@ void bound_cache(Frame& frame) {
     }
 }
 
+// textures_lost: how often it was asked, and how often the recorder's thread has done it.
+namespace {
+std::atomic<uint32_t> g_age_asked{0};
+uint32_t g_age = 0;
+// keep_copy's, by the copy's id, and those the next frame brings.
+struct KeptCopy {
+    uint32_t w, h;
+    std::vector<uint8_t> rgba;
+};
+std::mutex g_kept_lock;
+std::unordered_map<int32_t, KeptCopy> g_kept;
+std::atomic<size_t> g_kept_bytes{0};
+std::vector<int32_t> g_to_bring;
+}  // namespace
+void keep_copy(int32_t id, uint32_t w, uint32_t h, std::vector<uint8_t> rgba, size_t most) {
+    std::lock_guard lock(g_kept_lock);
+    if (g_kept_bytes + rgba.size() > most) return;
+    if (const size_t bytes = rgba.size(); g_kept.try_emplace(id, KeptCopy{w, h, std::move(rgba)}).second) g_kept_bytes += bytes;
+}
+void copy_gone(int32_t id) {
+    if (g_kept_bytes == 0) return;
+    std::lock_guard lock(g_kept_lock);
+    if (const auto it = g_kept.find(id); it != g_kept.end()) g_kept_bytes -= it->second.rgba.size(), g_kept.erase(it);
+}
+void textures_begin_frame(Frame& frame) {
+    if (g_to_bring.empty()) return;
+    std::lock_guard lock(g_kept_lock);
+    for (const int32_t id : g_to_bring)
+        if (const auto it = g_kept.find(id); it != g_kept.end()) {
+            const KeptCopy& k = it->second;
+            Texture t{};
+            t.id = id, t.width = k.w, t.height = k.h, t.levels = 1, t.rgba = k.rgba;
+            frame.textures.push_back(std::move(t));
+        }
+    g_to_bring.clear();
+}
+uint32_t textures_age() { return g_age_asked.load(std::memory_order_acquire); }
+void textures_lost() { g_age_asked.fetch_add(1, std::memory_order_release); }
+
 void textures_end_frame(Frame& frame) {
+    frame.textures_age = g_age;
+    if (const uint32_t asked = textures_age(); asked != g_age) [[unlikely]] {
+        g_age = asked;
+        g_cache.clear();
+        // (The renderer is gone, and with it every copy but those kept.)
+        std::lock_guard lock(g_kept_lock);
+        std::erase_if(g_copies, [](const auto& c) { return !g_kept.contains(c.second.id); });
+        g_to_bring.clear();
+        for (const auto& [address, c] : g_copies) g_to_bring.push_back(c.id);
+        std::erase_if(g_kept, [](const auto& k) {  // (released in a frame that was dropped)
+            if (std::find(g_to_bring.begin(), g_to_bring.end(), k.first) != g_to_bring.end()) return false;
+            g_kept_bytes -= k.second.rgba.size();
+            return true;
+        });
+    }
     packs_end_frame(frame);
     ++g_frame;
     if (!watching()) g_hashed.clear();

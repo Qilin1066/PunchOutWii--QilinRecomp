@@ -60,6 +60,30 @@ for gameplay controls to be released before forwarding them again.
 
 **F9** captures the next four pictures shown (or, with the menu open, the paused one; with the game showing no new picture for a second after F9, the picture as it is, marked as stuck) as PNG, with the log so far, the settings and what the program knows of the machine, into one tar in `captures/` in the data folder; the place is shown on screen and logged (from Mario Kart: Double Dash!!'s and Ridge Racer 7's). The log alone is `punchout.log` there (`punchout.old.log`: the run before).
 
+## The graphics device lost
+
+The driver can stop or reset the GPU while the game runs (a driver's fault or its update, a graphics card overheating or
+overclocked too far, the PC woken from sleep): every Vulkan call then answers `VK_ERROR_DEVICE_LOST`. The game goes on
+where it was. `host::check` throws `host::DeviceLost` on a thread that asked for it (`throw_lost`), and the main loop
+takes it (`draw_again`, main.cpp): a save under way finishes, the game is parked at its next retrace, the window, the
+device, the renderer and the menu are made again, and the game's time goes on. The threads that compile pipelines or
+bring textures ahead end quietly on a lost device; the drawing thread says it. Lost three times within two minutes, or
+with no device to be had, the game ends with the reason, its saves kept.
+
+Everything is made anew from the game's memory: textures are decoded again (`textures_lost`; a frame recorded before
+carries the old `textures_age` and goes back undrawn), the kept vertices are sent again from the copy the processor
+keeps, and the pipelines come from the cache on the disk. A picture the game copies from the EFB is only on the
+graphics card. One copied every frame is back with the next frame. One made once and shown for long (the Miis' faces,
+made as a scene loads) is read back once, a second after it was made, and kept in the computer's memory
+(`gx::keep_copy`): the new renderer gets it from there. That costs one small copy on the graphics card for each such
+picture, and nothing for those made anew each frame. **Not brought back**: such a picture made in the last second or so
+before the loss, one over 16 MB (a whole picture at a high internal resolution), or any past 64 MB of them (a quarter of both on phones and on graphics cards with under 2 GB). Its place
+shows what the game's memory holds there, blank as a rule, until the game makes it again, usually with the next scene.
+
+`PUNCHOUT_TEST_DEVICE_LOST=<seconds of game time>[,<seconds>...]` takes the driver's answer to a frame then for a lost device.
+`punchout_render_test --lost-device` loses it at a frame's end, in the middle of one and while pipelines are made, and compares
+the picture after it with that of a renderer that lost nothing; and one copied once long before.
+
 ## Updates and checks
 
 The source launchers remember a changed disc only after a successful build,

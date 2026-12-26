@@ -620,6 +620,7 @@ struct Display::Impl {
         if (!present_fences || n == 0) return false;
         const VkResult r = vkWaitForFences(gpu.device, n, fences, VK_TRUE, 1'000'000'000);
         if (r == VK_SUCCESS) return true;
+        if (r == VK_ERROR_DEVICE_LOST) return false;  // (no present will end; the next call that draws says it)
         if (r != VK_TIMEOUT) check(r, "vkWaitForFences");
         present_fences = false;
         say("display: a present's fence never came: presents are no longer fenced");

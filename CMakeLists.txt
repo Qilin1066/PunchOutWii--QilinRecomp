@@ -436,6 +436,8 @@ if(QILIN_HOST)
     add_test(NAME punchout_render_test_short_of_memory COMMAND punchout_render_test --short-of-memory)
     add_test(NAME punchout_render_test_short_of_memory_copies COMMAND punchout_render_test --short-of-memory-copies)
     set_tests_properties(punchout_render_test_short_of_memory punchout_render_test_short_of_memory_copies PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    add_test(NAME punchout_render_test_lost_device COMMAND punchout_render_test --lost-device)
+    set_tests_properties(punchout_render_test_lost_device PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500)
     add_test(NAME punchout_render_test_fsr3 COMMAND punchout_render_test --fsr3-test)
     set_tests_properties(punchout_render_test_fsr3 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     # The same checks on each pixel shader path: the ubershader alone, and
@@ -459,7 +461,7 @@ if(QILIN_HOST)
     set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
     if(QILIN_GRAPHICS_TEST_ENV)
         set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
-                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy punchout_render_test_fsr3
+                     punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_scaled_copy punchout_render_test_lost_device punchout_render_test_fsr3
                      punchout_render_test_short_of_memory punchout_render_test_short_of_memory_copies APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
     endif()
 
