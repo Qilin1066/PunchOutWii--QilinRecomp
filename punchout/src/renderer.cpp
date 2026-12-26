@@ -505,8 +505,8 @@ struct Renderer::Impl {
 
     VkShaderModule gx_vert, gx_frag, gx_frag_depth, fs_vert, clear_frag, copy_frag;
     // Z before texturing with an alpha test that can fail (gx::kDepthEarly): the depth test and
-    // write before the shader; multisampled, always the cover kind (its test can fail).
-    VkShaderModule gx_frag_early, gx_frag_early_cover;
+    // write before the shader; multisampled, the cover kind (its test can fail), or on Metal gx_frag_early_ms (early_cover).
+    VkShaderModule gx_frag_early, gx_frag_early_ms, gx_frag_early_cover;
     VkShaderModule gx_frag_stages[16];  // specialised, by TEV stage count
     // The alpha test for each sample (build_gx): the ubershader's, and specialised to 1-4 TEV stages
     // (more: the ubershader's, specialised by its constants).
@@ -1056,6 +1056,7 @@ struct Renderer::Impl {
         gx_frag_depth_ms = centroid(kGxFragDepth, sizeof kGxFragDepth);
         for (unsigned i = 0; i < 16; ++i) gx_frag_stages_ms[i] = centroid(kStages[i].code, kStages[i].bytes);
         gx_frag_cover = centroid(kGxFragCoverage, sizeof kGxFragCoverage);
+        gx_frag_early_ms = centroid(kGxFragEarlyZ, sizeof kGxFragEarlyZ);
         gx_frag_early_cover = centroid(kGxFragEarlyZCoverage, sizeof kGxFragEarlyZCoverage);
         static constexpr struct {
             const uint32_t* code;
@@ -1324,7 +1325,7 @@ struct Renderer::Impl {
         // the test for each sample (gx.frag's COVERAGE): a cut-out's edges smoothed as a polygon's,
         // the TEV still run once a pixel. Z-texture depth writers (rare) keep the plain test.
         const bool early = k.depth_out == gx::kDepthEarly;
-        const bool cover = n > 1 && k.depth_out != gx::kDepthFromShader &&
+        const bool cover = n > 1 && k.depth_out != gx::kDepthFromShader && (k.depth_out == 0 || early_cover()) &&
                            (early || !shape || !gx::alpha_test_always_passes((*shape)[gx::kShapeWords - 1]));
         if (cover) {
             values[kCount] = n;
@@ -1332,7 +1333,7 @@ struct Renderer::Impl {
             info = shape ? VkSpecializationInfo{kCount + 1, entries, sizeof values, values} : VkSpecializationInfo{1, entries + kCount, sizeof values, values};
         }
         const unsigned stages = shape ? (((*shape)[0] >> 10) & 15) : 0;  // (less one)
-        const VkShaderModule fs = early ? cover ? gx_frag_early_cover : gx_frag_early
+        const VkShaderModule fs = early ? cover ? gx_frag_early_cover : n > 1 ? gx_frag_early_ms : gx_frag_early
                                   : cover ? shape && stages < kCoverStages ? gx_frag_cover_stages[stages] : gx_frag_cover
                                   : n > 1 ? shape ? gx_frag_stages_ms[stages] : k.depth_out ? gx_frag_depth_ms : gx_frag_ms
                                   : shape ? gx_frag_stages[stages] : k.depth_out ? gx_frag_depth : gx_frag;
@@ -3877,7 +3878,7 @@ struct Renderer::Impl {
         for (VkDescriptorSetLayout l : {states_layout, textures_layout, copy_set_layout}) vkDestroyDescriptorSetLayout(gpu.device, l, nullptr);
         for (VkShaderModule m : {gx_vert, gx_frag, gx_frag_depth, fs_vert, clear_frag, copy_frag}) vkDestroyShaderModule(gpu.device, m, nullptr);
         for (VkShaderModule m : gx_frag_stages) vkDestroyShaderModule(gpu.device, m, nullptr);
-        for (VkShaderModule m : {gx_frag_cover, gx_frag_early, gx_frag_early_cover}) vkDestroyShaderModule(gpu.device, m, nullptr);
+        for (VkShaderModule m : {gx_frag_cover, gx_frag_early, gx_frag_early_ms, gx_frag_early_cover}) vkDestroyShaderModule(gpu.device, m, nullptr);
         for (VkShaderModule m : gx_frag_cover_stages) vkDestroyShaderModule(gpu.device, m, nullptr);
         for (VkShaderModule m : {gx_frag_ms, gx_frag_depth_ms}) vkDestroyShaderModule(gpu.device, m, nullptr);
         for (VkShaderModule m : gx_frag_stages_ms) vkDestroyShaderModule(gpu.device, m, nullptr);
@@ -3919,6 +3920,14 @@ std::string Renderer::take_notice() {
     return std::exchange(impl_->notice, {});
 }
 EfbTraffic Renderer::efb_traffic() const { return impl_->traffic; }
+bool Renderer::early_cover() {
+#if defined(__APPLE__)
+    return false;
+#else
+    static const bool on = [] { const char* e = std::getenv("PUNCHOUT_EARLY_COVER"); return !e || std::strcmp(e, "0") != 0; }();
+    return on;
+#endif
+}
 unsigned Renderer::msaa() const { return impl_->wanted_samples; }
 unsigned Renderer::max_msaa() const { return impl_->max_samples; }
 bool Renderer::fsr3_holding() const { return impl_->fsr3_ready == 1 && !impl_->fsr3_released; }

@@ -73,6 +73,10 @@ public:
     // What a shortage of graphics memory has cost since the last call, for the player ("" mostly). Any thread.
     std::string take_notice();
     unsigned msaa() const;      // what set_msaa asked for, after the device's limit
+    // Whether a cut-out whose depth is tested before texturing has its alpha test made for each sample too
+    // (smoothed edges). Not on Apple's: Metal ignores the shader's sample mask where the early tests are on.
+    // PUNCHOUT_EARLY_COVER=0 takes their way elsewhere, to test it.
+    static bool early_cover();
     // AMD FSR 3 (docs/enhancements.md, C), in multisampling's place: `mode` where the internal
     // resolution allows it (fsr3_allowed; otherwise off, and multisampling as set), its frame
     // generation for the pictures between frames, and its sharpening, 0 to 1. From the next frame.
