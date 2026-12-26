@@ -35,6 +35,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
 - Android: a saves file that was cut off while it was copied is refused, also when the cut lies exactly between two files, and nothing is changed. It was taken for a whole one, and only the saves before the cut came back. A file with a damaged name in it gets the same message.
 - Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies beside a disc, or in the data folder's old place, where it kept the saves from being taken over at every start.
+- Linux: building the game takes less time and much less room. The bundled compiler wrote debug information nobody uses into every compiled file. The game is built again once after this update.
 
 ## [0.27.1] - 2026-12-25
 
