@@ -921,6 +921,13 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
                 on_bp(c, reg, value);
             }
             n = 5;
+            // (A material's registers come in runs: the rest of this one at once, up to a register that is acted on.)
+            if (g_bp_mask == 0xFFFFFFu && (kList || !g_dff))
+                while (left - n >= 5 && p[n] == 0x61 && !kBpActs[p[n + 1]]) {
+                    const uint32_t next = p[n + 1], had = g_bp[next], put = (had & 0xFF000000u) | (be32(p + n + 1) & 0xFFFFFFu);
+                    if (put != had || next == 0x66) g_bp[next] = put, gx::bp_written(next, put, put != had);
+                    n += 5;
+                }
         } else {
             bad_command(c, data, used, left, in_display_list);
         }
