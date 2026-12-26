@@ -263,6 +263,7 @@ target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 
 # ---- Runtime (what players run: no std::format) ----
 add_library(qilin_rt STATIC runtime/src/memory.cpp runtime/src/system.cpp runtime/src/report.cpp runtime/src/file.cpp
+            runtime/src/fine_condition.cpp
             runtime/src/file_worker.cpp runtime/src/writes_under_way.cpp)
 target_include_directories(qilin_rt PUBLIC runtime/include)
 target_link_libraries(qilin_rt PUBLIC qilin_paths PRIVATE qilin_warnings)
@@ -604,6 +605,11 @@ endif()
 add_executable(qilin_file_worker_test runtime/tests/file_worker_test.cpp)
 target_link_libraries(qilin_file_worker_test PRIVATE qilin_rt qilin_warnings)
 add_test(NAME qilin_file_worker_test COMMAND qilin_file_worker_test)
+# A condition variable whose timed waits sleep on Windows too (fine_condition.hpp).
+add_executable(qilin_fine_condition_test runtime/tests/fine_condition_test.cpp)
+target_link_libraries(qilin_fine_condition_test PRIVATE qilin_rt qilin_warnings)
+add_test(NAME qilin_fine_condition_test COMMAND qilin_fine_condition_test)
+set_tests_properties(qilin_fine_condition_test PROPERTIES TIMEOUT 60)
 # A capture's files, the PNG and tar writers (capture.cpp), read back by an independent reading of
 # each format (from Ridge Racer 7's and Mario Kart: Double Dash!!'s).
 add_executable(qilin_capture_test host/tests/capture_test.cpp host/src/capture.cpp)

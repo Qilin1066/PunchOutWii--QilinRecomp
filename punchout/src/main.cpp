@@ -64,6 +64,7 @@
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/fine_condition.hpp"
 #include "qilin/rt/thread.hpp"
 #include "qilin/rt/file_worker.hpp"
 #include "qilin/rt/options.hpp"
@@ -1813,10 +1814,10 @@ int main(int argc, char** argv) {
                 const uint64_t period = static_cast<uint64_t>(1e9 / (present_hz > 0 ? present_hz : 60.0));
                 if (next_present_ns == 0 || now > next_present_ns + 4 * period) next_present_ns = now;  // the start, or after a stall
                 // Until the present: a frame that comes meanwhile is drawn at once (the pass
-                // again, the present still at its time).
-                if (now + 1'000'000 < next_present_ns && (waiting_frame = punchout::gx::next_frame(unsigned((next_present_ns - now) / 1'000'000)))) continue;
+                // again, the present still at its time). That wait may end half a millisecond late.
+                if (now + 1'500'000 < next_present_ns && (waiting_frame = punchout::gx::next_frame(unsigned((next_present_ns - now - 500'000) / 1'000'000)))) continue;
                 now = clock_ns();
-                if (now < next_present_ns) std::this_thread::sleep_for(std::chrono::nanoseconds(next_present_ns - now));
+                if (now < next_present_ns) qilin::rt::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(next_present_ns)));
                 seen = next_present_ns;
                 next_present_ns += period;
             }
