@@ -17,12 +17,10 @@ A disc image is simplest: choose it, and the launcher unpacks it (a minute
 or two, once) into its data folder (or, that drive too full, a "QilinRecomp
 discs" folder beside the image). An .rvz or .wia image is read by this
 download itself. For a .wbfs, .iso, .gcz or .ciso, which hold the encrypted
-disc, it uses Dolphin's disc tool: Dolphin 2609, downloaded once from
-dolphin-emu.org into the qilin/tools folder beside your saves, checked
-against its SHA-256 and shared by every QilinRecomp game. Dolphin is free
-software under the GNU GPL (source: https://github.com/dolphin-emu/dolphin)
-and no part of this download, which decrypts nothing itself. Offline, a
-Dolphin installed here is used instead.
+disc, it would need Dolphin's disc tool, which Dolphin's Mac download
+doesn't include. Convert such an image to .rvz once in Dolphin
+(https://dolphin-emu.org): right-click the game, Convert File, RVZ. Then
+choose the .rvz. This download decrypts nothing itself.
 
 Or extract the disc yourself: in Dolphin, right-click the game in the list,
 choose Properties, open the Filesystem tab, right-click the disc at the top
