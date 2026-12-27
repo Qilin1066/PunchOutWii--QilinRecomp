@@ -179,6 +179,8 @@ The settings (`punchout.ini`, editable by hand), the saves (`nand/`), the pipeli
 
 **Miis.** A console's Miis live in its own Mii database, which a game never makes, so the game starts with 8 starter Miis (the Mii screens said "There are no Mii characters available" before). They are kept in `qilin/miis`, shared with the Wii Sports ports' Miis; with `PUNCHOUT_SAVE_DIR` or `QILIN_SAVE_DIR`, in `miis` in that folder. A console's `RFL_DB.dat` dropped into the data folder is imported.
 
+If something doesn't work: [docs/troubleshooting.md](docs/troubleshooting.md).
+
 ### Texture packs
 
 Replacement textures, as PNG files, drawn in place of the game's own at any size (as Billy Hatcher QilinRecomp has them). To make a pack:

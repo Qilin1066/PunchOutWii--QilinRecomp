@@ -25,6 +25,21 @@ namespace {
 
 constexpr uint32_t kLargest = 16384;
 
+std::filesystem::path png_path(const std::filesystem::path& file) {
+#if defined(_WIN32)
+    const auto& name = file.native();
+    if (name.starts_with(L"\\\\?\\") || name.starts_with(L"\\\\.\\")) return file;
+    std::error_code ec;
+    auto absolute = std::filesystem::absolute(file, ec).lexically_normal().make_preferred();
+    if (ec || absolute.native().size() < 248) return file;
+    const auto& full = absolute.native();
+    if (full.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + full.substr(2);
+    return L"\\\\?\\" + full;
+#else
+    return file;
+#endif
+}
+
 bool save_png_impl(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint8_t* rgba, std::string& error, bool create) {
     if (!rt::valid_file_path(file)) return error = "Invalid PNG destination path", false;
     if (width == 0 || height == 0 || width > kLargest || height > kLargest) return error = "an empty or too large picture", false;
@@ -49,10 +64,13 @@ bool save_png_impl(const std::filesystem::path& file, uint32_t width, uint32_t h
 }  // namespace
 
 bool save_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint8_t* rgba, std::string& error) {
-    return save_png_impl(file, width, height, rgba, error, false);
+    if (!rt::valid_file_path(file)) return error = "Invalid PNG destination", false;
+    return save_png_impl(png_path(file), width, height, rgba, error, false);
 }
 
-NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t height, const uint8_t* rgba, std::string& error) {
+NewPng save_new_png(const std::filesystem::path& requested, uint32_t width, uint32_t height, const uint8_t* rgba, std::string& error) {
+    if (!rt::valid_file_path(requested)) return error = "Invalid PNG destination", NewPng::failed;
+    const auto file = png_path(requested);
     if (!rt::valid_file_path(file)) return error = "Invalid PNG destination path", NewPng::failed;
     const std::filesystem::path& path = file;
     const auto existing = [&]() -> std::optional<NewPng> {
@@ -73,7 +91,9 @@ NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t 
     return NewPng::failed;
 }
 
-bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba, std::string& error) {
+bool load_png(const std::filesystem::path& requested, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba, std::string& error) {
+    if (!rt::valid_file_path(requested)) return error = "Invalid PNG path", false;
+    const auto file = png_path(requested);
     if (!rt::valid_file_path(file)) return error = "Invalid PNG source path", false;
     const std::filesystem::path& path = file;
     std::error_code file_error;

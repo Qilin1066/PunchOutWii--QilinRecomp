@@ -158,6 +158,8 @@ SDL_AudioStream* AudioOut::start_shared_stream(uint32_t on, unsigned channels, u
     return start(SDL_OpenAudioDeviceStream(on, &spec, feed_it, this));
 }
 
+static AudioShape unpack_shape(uint32_t bits) { return {(bits & 256) != 0, (bits & 512) != 0, int(bits & 255) - 100}; }
+
 void AudioOut::adopt_shared_stream(SDL_AudioStream* stream) {
     // Only the chosen stream can read the queue. Stop the old callback
     // before resetting it, after the replacement has started successfully.
@@ -183,6 +185,9 @@ void AudioOut::adopt_shared_stream(SDL_AudioStream* stream) {
     gain_ramp_.jump(gain_);  // (no callback yet: nothing sounding)
     pause_ramp_.set_rate(rate_);
     pause_ramp_.jump(1.0f);
+    shaper_.set_rate(rate_);
+    applied_shape_ = shape_.load(std::memory_order_relaxed);
+    shaper_.jump(unpack_shape(applied_shape_));
     pause_faded_.store(false, std::memory_order_relaxed);
     discontinuity_ = false;
     failed_.store(false, std::memory_order_release);
@@ -358,6 +363,8 @@ void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     // runs on through the gap rather than keeping old sound for when it ends.
     transitions_.process(feeding_.data(), n, frames, discontinuity_);
     discontinuity_ = false;
+    if (const uint32_t shape = shape_.load(std::memory_order_relaxed); shape != applied_shape_) applied_shape_ = shape, shaper_.set(unpack_shape(shape));
+    shaper_.process(feeding_.data(), frames);
     gain_ramp_.process(feeding_.data(), frames);
     pause_ramp_.process(feeding_.data(), frames);  // (a pause's or the end's fade)
     pause_faded_.store(pause_ramp_.now() == 0.0f, std::memory_order_relaxed);
@@ -468,7 +475,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
             queue_.resample(rate_, rate);
             rate_ = rate;
             transitions_.retime(rate_);
-            gain_ramp_.set_rate(rate_);
+            gain_ramp_.set_rate(rate_), shaper_.set_rate(rate_);
             pause_ramp_.set_rate(rate_);
             band_limit_.set(rate_, device_rate_);
             queue_.set_crossfade(frames_of(kCrossfadeMs, rate_));
@@ -498,6 +505,10 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     pushes_.fetch_add(1, std::memory_order_relaxed);
     uint32_t m = max_us_.load(std::memory_order_relaxed);
     while (us > m && !max_us_.compare_exchange_weak(m, us, std::memory_order_relaxed)) {}
+}
+
+void AudioOut::set_shape(const AudioShape& s) {
+    shape_.store(uint32_t(std::clamp(s.balance, -100, 100) + 100) | (s.mono ? 256u : 0u) | (s.night ? 512u : 0u), std::memory_order_relaxed);
 }
 
 void AudioOut::set_volume(unsigned percent, bool muted) {

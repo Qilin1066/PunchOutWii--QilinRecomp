@@ -44,7 +44,11 @@ bool same(const punchout::Settings& a, const punchout::Settings& b) {
         a.pause_unfocused != b.pause_unfocused || a.hide_cursor != b.hide_cursor || a.pause_on_disconnect != b.pause_on_disconnect || a.pause_asleep != b.pause_asleep ||
         a.stick_as_cross != b.stick_as_cross || a.pointer_speed != b.pointer_speed || a.nunchuk != b.nunchuk || a.balance_board != b.balance_board)
         return false;
-    for (unsigned c = 0; c < punchout::kControlCount; ++c) {
+    if (a.muted != b.muted || a.phone_rumble != b.phone_rumble || a.mono != b.mono || a.night_mode != b.night_mode || a.balance != b.balance || a.brightness != b.brightness ||
+        a.contrast != b.contrast || a.gamma != b.gamma || a.saturation != b.saturation || a.colour_aid != b.colour_aid ||
+        a.colour_aid_strength != b.colour_aid_strength)
+        return false;
+    for (unsigned c = 0; c < punchout::kBindingCount; ++c) {
         if (a.controls[c].size() != b.controls[c].size()) return false;
         for (size_t i = 0; i < a.controls[c].size(); ++i) {
             const auto &x = a.controls[c][i], &y = b.controls[c][i];
@@ -65,7 +69,8 @@ std::string error_of(const std::string& text, bool legacy = false) {
 
 }  // namespace
 
-int main() {
+int main() try {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     {
         using qilin::rt::parse_diagnostic_aspect;
         const auto aspect = parse_diagnostic_aspect(" 21:9, middle ");
@@ -299,7 +304,9 @@ int main() {
         s.texture_dump_mips = true, s.texture_preload = true, s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40;
         s.window_maximized = true, s.pause_unfocused = true, s.hide_cursor = punchout::HideCursor::never;
         s.pause_on_disconnect = false, s.pause_asleep = false, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
-        for (unsigned c = 0; c < punchout::kControlCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
+        s.muted = s.mono = s.night_mode = s.phone_rumble = true, s.balance = 60;
+        s.brightness = 120, s.contrast = 90, s.gamma = 140, s.saturation = 0, s.colour_aid = host::ColourAid::deutan, s.colour_aid_strength = 40;
+        for (unsigned c = 0; c < punchout::kBindingCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};
         s.controls[punchout::kCtlOne] = {{Binding::kPad, host::kPadLT, {}}, {Binding::kKey, 0, "Left Shift"}};
         punchout::Settings back;
         std::string e;
@@ -434,6 +441,7 @@ int main() {
             check(fallback.scale == punchout::default_settings().scale && problems.size() == 1 &&
                       problems[0].find("settings.ini") != std::string::npos && std::filesystem::is_directory(other / "settings.ini"),
                   "an unreadable legacy settings.ini: the defaults, said so");
+            check(qilin::rt::wait_for_files(), "the settings backup worker finishes before cleanup");
             std::filesystem::remove_all(other);
         }
         punchout::Settings changed = s;
@@ -472,6 +480,7 @@ int main() {
             check(lines.size() == 2 && lines[0] == "controls.sound_device = (set)" && lines[1] == "controls.volume = 40",
                   "a report has the changed settings, and no device's own name");
         }
+        check(qilin::rt::wait_for_files(), "the settings backup worker finishes before cleanup");
         std::filesystem::remove_all(dir);
     }
     {
@@ -512,6 +521,7 @@ int main() {
             check(saved && punchout::load_settings(dir).volume == 37 && !std::filesystem::exists(dir / "punchout.ini.tmp"),
                   "a save over punchout.ini held for a moment waits for it and is written");
         }
+        check(qilin::rt::wait_for_files(), "the settings backup worker finishes before cleanup");
         std::filesystem::remove_all(dir);
     }
     check(error_of("[controls]\na = pad:A\na = pad:B\n").rfind("line 3: 'a' is set twice", 0) == 0, "a control set twice");
@@ -600,7 +610,8 @@ int main() {
                   std::filesystem::exists(dir / "punchout.ini.good"),
               "a file that read whole is kept as the last good one");
         const std::string whole = punchout::settings_text(changed);
-        const std::string holed = whole.substr(0, 2048) + std::string(whole.size() - 2048, '\0'), cut = whole.substr(0, whole.find("[controls]") + 5);
+        const size_t split = whole.size() / 2;
+        const std::string holed = whole.substr(0, split) + std::string(whole.size() - split, '\0'), cut = whole.substr(0, whole.find("[controls]") + 5);
         for (const std::string& left : {std::string(), std::string(4096, '\0'), std::string("\r\n"), holed, cut}) {
             { std::ofstream(dir / "punchout.ini", std::ios::binary) << left; }
             std::vector<std::string> told;
@@ -612,6 +623,7 @@ int main() {
         check(punchout::load_settings(dir).volume == 70 && qilin::rt::wait_for_files(), "a short file of the player's own is no torn one");
         std::filesystem::remove(dir / "punchout.ini");
         check(same(punchout::load_settings(dir), d), "a file the player removed: the defaults");
+        check(qilin::rt::wait_for_files(), "the settings backup worker finishes before cleanup");
         std::filesystem::remove_all(dir);
     }
     {
@@ -647,6 +659,7 @@ int main() {
         const punchout::Settings unwritable = punchout::load_settings(dir / "not-a-folder", &problems);
         check(same(unwritable, d) && !problems.empty(), "a folder that can't be written: the defaults, without stopping, and said");
         check(!punchout::save_settings(dir / "not-a-folder", kept), "and saving there says it failed");
+        check(qilin::rt::wait_for_files(), "the settings backup worker finishes before cleanup");
         std::filesystem::remove_all(dir);
     }
     {  // The window, pausing, the cursor, the stick and the pointer's speed, the packs' options.
@@ -712,4 +725,8 @@ int main() {
     }
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;
+}
+catch (const std::filesystem::filesystem_error& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return 1;
 }

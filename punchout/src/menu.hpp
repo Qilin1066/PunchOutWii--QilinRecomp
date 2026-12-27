@@ -89,6 +89,8 @@ public:
     // Lines under the frame-time graph (where the time goes), from the main loop.
     void set_frame_details(std::vector<std::string> lines) { frame_details_ = std::move(lines); }
     bool frame_times_shown() const;
+    // The player's key or button for it: the sound off, or back at the volume it had. Kept in the settings.
+    void toggle_mute();
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the
     // data folder: the next frames as PNG, the log so far, the settings and
     // what the program knows of the machine). The source gives the game's
@@ -112,6 +114,9 @@ private:
     void save();  // the settings, with the window's full screen as it is now
     void draw_menu();
     void controls_page();
+    void live_input();     // the Controls page: what each controller is sending
+    void sound_choices();  // ... the volume and what goes with it
+    void colour_choices();  // the Display page
     void display_page();
     void game_page();
     void draw_hint();

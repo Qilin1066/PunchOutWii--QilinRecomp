@@ -48,6 +48,8 @@
 #include "between_clock.hpp"
 #include "between_load.hpp"
 #include "interp.hpp"
+#include "limits.hpp"
+#include "phone.hpp"
 #include "latency.hpp"
 #include "hw.hpp"
 #include "gx.hpp"
@@ -512,6 +514,7 @@ private:
 // last saw them. On the main thread.
 static uint64_t g_pictures_shown = 0;
 static punchout::interp::BetweenLoad g_between_load;
+static double g_between_ms = 0;  // the GPU's time for them in the last second, for each of the game's frames
 static struct {
     const punchout::Renderer* renderer = nullptr;  // (null: nothing to watch)
     double picture_hz = 0;                     // their full rate
@@ -525,8 +528,9 @@ static void watch_between_load(unsigned frames, double gpu_ms) {
     punchout::interp::BetweenLoad::Second s;
     s.between = r && ns_before >= ns && timed_before >= timed;
     s.frames = frames, s.tick_hz = 1e9 / punchout::interp::tick_ns(), s.picture_hz = g_between_asked.picture_hz, s.pictures = unsigned(g_pictures_shown - shown);
+    g_between_ms = s.between && frames ? double(ns_before - ns) / 1e6 / frames : 0.0;
     if (s.between) {
-        s.gpu_ms = gpu_ms + (frames ? double(ns_before - ns) / 1e6 / frames : 0.0);
+        s.gpu_ms = gpu_ms + g_between_ms;
         s.picture_ms = timed_before > timed ? double(ns_before - ns) / 1e6 / double(timed_before - timed) : 0.0;
     }
     if (!g_between_load.second(s)) return;
@@ -559,6 +563,8 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
     const unsigned frames_drawn = unsigned(now.rendered - last.rendered);
     last = now;
     watch_between_load(frames_drawn, gpu_ms);
+    if (punchout::phone::look())
+        qilin::rt::log(punchout::phone::hot() ? "the phone is hot (thermal status %d): only the game's own frames for now" : "the phone has cooled (thermal status %d)", punchout::phone::thermal_status());
     double present_wait = 0.0;
     if (display) {
         const auto ps = display->take_present_stats();
@@ -590,7 +596,11 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
         char a[96], b[96];
         std::snprintf(a, sizeof a, "game %.1f ms  draw %.1f ms  GPU %.1f ms", record, draw, gpu_ms);
         std::snprintf(b, sizeof b, "present wait %.1f ms  sound %.0f ms queued", present_wait, sound_now);
-        menu->set_frame_details({a, b});
+        std::vector<std::string> lines{a, b};
+        const double between_ms = frames_drawn && g_between_asked.renderer ? g_between_ms : 0.0;
+        if (const auto l = punchout::what_limits(frames_drawn, 1e9 / punchout::interp::tick_ns(), gpu_ms + between_ms, record, draw); l != punchout::Limit::none)
+            lines.emplace_back(punchout::limit_text(l));
+        menu->set_frame_details(std::move(lines));
     }
     if (++seconds % 5) return;
     const auto ft = display ? display->frame_times().summary() : qilin::host::FrameTimes::Summary{};
@@ -1423,6 +1433,11 @@ int main(int argc, char** argv) {
                 display->rumble_pad(place1, r1);  // (a place nobody has: nothing)
                 display->rumble_pad(place2, r2);
             }
+#if defined(QILIN_ANDROID)
+            int pads = 0;
+            SDL_free(SDL_GetGamepads(&pads));
+            punchout::phone::rumble(r1 && settings.phone_rumble && pads == 0, settings.rumble_strength);
+#endif
         }
     };
     // A frame recorded before the device was lost, with the textures of then: it goes back undrawn.
@@ -1624,6 +1639,19 @@ int main(int argc, char** argv) {
             if (end == at) break;
             lose_at.push_back(seconds);
         }
+    // The player's key or button for the sound: true once a press, not while the menu is open (it has its own box).
+    auto mute_pressed = [&, was = false]() mutable {
+        bool on = false;
+        if (display && menu && !settings.controls[punchout::kCtlMute].empty()) {
+            const uint32_t held = display->buttons();
+            for (const punchout::Binding& b : settings.controls[punchout::kCtlMute])
+                on |= b.kind == punchout::Binding::kPad ? (held & b.pad) != 0
+                      : b.kind == punchout::Binding::kKey ? display->key_down(display->key_code(b.key.c_str()))
+                                                 : (held & (b.pad ? b.pad : qilin::host::kPadClick)) != 0;
+        }
+        const bool now = on && !std::exchange(was, on);
+        return now && !menu->is_active();
+    };
     if (display) qilin::host::throw_lost(true);
     for (;;) try {
         g_main_passes.fetch_add(1, std::memory_order_relaxed);
@@ -1643,7 +1671,9 @@ int main(int argc, char** argv) {
         }
         punchout::g_nunchuk.store(settings.nunchuk, std::memory_order_relaxed);
         punchout::g_balance_board.store(settings.balance_board, std::memory_order_relaxed);
-        if (audio) audio->set_volume(settings.volume, settings.mute_unfocused && display && display->sdl_window() && !display->focused());
+        if (mute_pressed()) menu->toggle_mute();
+        if (audio) audio->set_shape({settings.mono, settings.night_mode, int(settings.balance) - 100});
+        if (audio) audio->set_volume(settings.volume, settings.muted || (settings.mute_unfocused && display && display->sdl_window() && !display->focused()));
         const auto keep_window = [&] {
             // (By the file worker, after any save the menu asked for first, which it would otherwise overwrite.)
             if (follow_window())
@@ -1931,7 +1961,7 @@ int main(int argc, char** argv) {
         }
         const bool any_rate = settings.frame_rate == punchout::FrameRate::unlimited;
         const double full_hz = any_rate ? 120.0 : own_hz;
-        const bool asked = punchout::interp::supported() && settings.frame_rate != punchout::FrameRate::original && display && display->sdl_window() &&
+        const bool asked = !punchout::phone::ease_off() && punchout::interp::supported() && settings.frame_rate != punchout::FrameRate::original && display && display->sdl_window() &&
                            !punchout::replay() && full_hz > 60.5;
         g_between_asked = {asked ? renderer.get() : nullptr, full_hz};
         const unsigned share = any_rate ? 1 : g_between_load.share();
@@ -1939,7 +1969,7 @@ int main(int argc, char** argv) {
         own_hz /= share;
         const double present_hz = own_hz;
         if (punchout::interp::supported())
-            punchout::interp::set_frame_rate(g_between_load.off() ? punchout::FrameRate::original
+            punchout::interp::set_frame_rate(g_between_load.off() || punchout::phone::ease_off() ? punchout::FrameRate::original
                                              : share > 1 ? punchout::FrameRate::custom : settings.frame_rate, present_hz);
         // (At the display's rate on a display no faster than the game there is nothing to put
         // between: the frames as they come, with no tick of latency added.)

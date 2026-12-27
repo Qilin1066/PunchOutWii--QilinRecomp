@@ -25,7 +25,10 @@ namespace punchout {
 // The Wii Remote's buttons, held sideways, as the player sees them: up is
 // the player's up (the remote's cross pad turned a quarter, wpad.cpp).
 enum Control : unsigned {
-    kCtlUp, kCtlDown, kCtlLeft, kCtlRight, kCtlOne, kCtlTwo, kCtlA, kCtlPlus, kCtlMinus, kCtlHome, kControlCount
+    kCtlUp, kCtlDown, kCtlLeft, kCtlRight, kCtlOne, kCtlTwo, kCtlA, kCtlPlus, kCtlMinus, kCtlHome, kControlCount,
+    // Not the Wii Remote's: the sound off and on (Settings::muted). Beside the others in the file and the menu; the
+    // game never sees it.
+    kCtlMute = kControlCount, kBindingCount
 };
 const char* control_name(Control c);   // as the file names it: "one"
 const char* control_label(Control c);  // as the menu shows it: "1 (left punch)"
@@ -107,6 +110,11 @@ struct Settings {
     qilin::host::Look look = qilin::host::Look::plain;
     unsigned scanlines = 60;          // CRT: the gaps between raster lines, 0-100 (percent dark)
     unsigned mask = 30;               // CRT: the phosphor stripes, 0-100
+    // The player's own colours, percent (100: the game's): 50-150, 50-150, 50-200, 0-200; and the aid for eyes weak
+    // in red, green or blue, with its strength (picture.hpp).
+    unsigned brightness = 100, contrast = 100, gamma = 100, saturation = 100;
+    qilin::host::ColourAid colour_aid = qilin::host::ColourAid::none;
+    unsigned colour_aid_strength = 100;
     unsigned scale = 1;               // internal_scale: the EFB at 1-8x the console's 640x528; 0: auto (main.cpp)
     unsigned anisotropy = 1;          // texture filtering: 1 (the console's), 2, 4, 8 or 16
     unsigned msaa = 1;                // multisampling, samples a pixel: 1 (off, the console's), 2, 4 or 8
@@ -143,6 +151,10 @@ struct Settings {
     std::string controller1, controller2;  // device identity; empty: automatic assignment
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
     unsigned volume = 100;
+    bool muted = false;               // no sound; the volume stays as it is set
+    bool mono = false;                // the same sound in both ears
+    unsigned balance = 100;           // 0 (left only) to 200 (right only); the file has -100 to 100
+    bool night_mode = false;          // loud moments quieter, quiet ones louder
     bool mute_unfocused = false;
     bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
     bool pause_asleep = true;         // ... and when the computer has slept (sleep_watch.hpp)
@@ -157,12 +169,13 @@ struct Settings {
     std::string sound_device;  // a playback device by name (Billy Hatcher's); empty: the system's default. From the next start.
     unsigned sound_latency_ms = qilin::host::AudioOut::kDefaultLatencyMs;  // queued ahead of the device, 10-200 (raised to what it can be kept fed with). From the next start.
     bool rumble = true;  // the Wii Remote's rumble on the controller
+    bool phone_rumble = false;  // Android: ... on the phone itself while playing by touch
     // A second player's Wii Remote (Head-to-Head): 0 none, every controller plays the first remote;
     // 1 the second controller to have a button pressed, the first playing the first remote with the
     // keyboard and mouse; 2 the first controller, player one on the keyboard and mouse alone.
     unsigned second_player = 0;
     bool speaker = true;  // the Wii Remote speaker's sounds, from the PC's speakers
-    std::vector<Binding> controls[kControlCount];
+    std::vector<Binding> controls[kBindingCount];
     // [console]: what the game reads as the Wii's own settings
     unsigned language = 1;   // 1 English, 2 German, 3 French, 4 Spanish, 5 Italian (the PAL disc's)
     bool widescreen = true;  // 16:9 rather than 4:3
@@ -186,6 +199,12 @@ bool apply_pad_layout(Settings& s, PadLayout layout);
 // anisotropic filtering, 4x MSAA). Only those settings change. False for another name.
 bool apply_preset(Settings& s, const std::string& name);
 void set_original_display(Settings& s, bool original);
+// The least time from a press to the picture: no vsync (it may tear), the display's queue one frame at most, no
+// picture held back for ones made between frames.
+void least_delay(Settings& s);
+// The colours as the game draws them.
+void plain_colours(Settings& s);
+bool own_colours(const Settings& s);
 // The picture as the display takes it.
 qilin::host::Picture picture_of(const Settings& s);
 // The console's own picture shape: 16:9 with [console] widescreen, else 4:3.

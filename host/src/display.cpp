@@ -142,6 +142,8 @@ void need_format(const Gpu& gpu, VkFormat f, VkFormatFeatureFlags want, const ch
 struct Push {
     float lines[2];
     float scanlines, mask;
+    std::array<std::array<float, 4>, 3> colours;  // (picture.hpp's Colours)
+    float power;
 };
 
 VkShaderModule module(const Gpu& gpu, const uint32_t* words, size_t bytes) {
@@ -510,7 +512,7 @@ struct Display::Impl {
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkSampler linear = VK_NULL_HANDLE, nearest = VK_NULL_HANDLE;
     VkFormat pipeline_format = VK_FORMAT_UNDEFINED;
-    VkPipeline pipelines[2] = {};  // by Look
+    VkPipeline pipelines[4] = {};  // by Look, and 2 on with the player's own colours (made when first asked for)
 
     // What was shown last, for present_again.
     VkImage last_image = VK_NULL_HANDLE;  // null: the uploaded frame
@@ -586,6 +588,10 @@ struct Display::Impl {
         if (format == pipeline_format) return;
         destroy_pipelines();
         pipeline_format = format;
+        make_look_pipelines(false);
+    }
+    void make_look_pipelines(bool graded) {
+        const VkFormat format = pipeline_format;
         VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                                   {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -627,9 +633,13 @@ struct Display::Impl {
         pci.pDynamicState = &ds;
         pci.layout = layout;
         const VkShaderModule frags[2] = {plain, crt};
+        const VkBool32 yes = VK_TRUE;
+        const VkSpecializationMapEntry entry{0, 0, sizeof yes};
+        const VkSpecializationInfo with_colours{1, &entry, sizeof yes, &yes};
         for (int i = 0; i < 2; ++i) {
             stages[1].module = frags[i];
-            check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &pci, nullptr, &pipelines[i]), "vkCreateGraphicsPipelines");
+            stages[1].pSpecializationInfo = graded ? &with_colours : nullptr;
+            check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &pci, nullptr, &pipelines[i + (graded ? 2 : 0)]), "vkCreateGraphicsPipelines");
         }
     }
 
@@ -910,13 +920,15 @@ struct Display::Impl {
         ri.pColorAttachments = &color;
         vkCmdBeginRendering(cmd, &ri);
         const VkRect2D r = place(dst_size, aspect, lines);
+        const Colours colours = colours_of(picture);
+        if (colours.any && !pipelines[2]) make_look_pipelines(true);
         const VkViewport vp{float(r.offset.x), float(r.offset.y), float(r.extent.width), float(r.extent.height), 0, 1};
         const VkRect2D whole{{0, 0}, dst_size};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &whole);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[picture.look == Look::crt ? 1 : 0]);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[(picture.look == Look::crt ? 1 : 0) + (colours.any ? 2 : 0)]);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-        const Push p{{lines ? static_cast<float>(std::clamp(rounded_raster_width(lines, aspect), 1.0, double{UINT32_MAX})) : vp.width, lines ? float(lines) : vp.height}, picture.scanlines, picture.mask};
+        const Push p{{lines ? static_cast<float>(std::clamp(rounded_raster_width(lines, aspect), 1.0, double{UINT32_MAX})) : vp.width, lines ? float(lines) : vp.height}, picture.scanlines, picture.mask, colours.rows, colours.power};
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         if (overlay) {

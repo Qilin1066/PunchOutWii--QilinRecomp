@@ -1914,13 +1914,41 @@ struct Renderer::Impl {
             rt::log("pipelines: %zu KB of new ones left to the next start", (whole - cache_file_bytes) >> 10);
             return {true, true};
         }
-        std::vector<char> data(size);
+        std::vector<char> data;
+        data.reserve(size + sizeof(uint64_t));  // (the stamp's too: tens of megabytes aren't moved for it)
+        data.resize(size);
         const VkResult result = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
         if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size())
             return {keys_written, false};
-        const bool written = host::cache_file::write_sealed(cache_path, {data.data(), size});
+        data.resize(size);
+        const uint64_t stamp = shaders_hash();
+        data.insert(data.end(), reinterpret_cast<const char*>(&stamp), reinterpret_cast<const char*>(&stamp) + sizeof stamp);
+        const bool written = host::cache_file::write_sealed(cache_path, {data.data(), data.size()});
         if (written) cache_file_bytes = whole;
         return {keys_written, written};
+    }
+
+    // The shaders this program has, at the end of its saved pipelines: a driver never drops what it was given, so the
+    // pipelines of each version before stayed in the file, read at every start and written again at every save.
+    static uint64_t shaders_hash() {
+        static const uint64_t hash = [] {
+            uint64_t h = 1469598103934665603ull;  // FNV-1a over the words
+            const auto add = [&h](const uint32_t* code, size_t bytes) {
+                for (size_t i = 0; i < bytes / 4; ++i) h = (h ^ code[i]) * 1099511628211ull;
+            };
+            add(kGxVert, sizeof kGxVert), add(kGxFrag, sizeof kGxFrag), add(kGxFragDepth, sizeof kGxFragDepth);
+            add(kGxFragEarlyZ, sizeof kGxFragEarlyZ), add(kGxFragEarlyZCoverage, sizeof kGxFragEarlyZCoverage), add(kGxFragCoverage, sizeof kGxFragCoverage);
+            add(kGxFragCoverStages1, sizeof kGxFragCoverStages1), add(kGxFragCoverStages2, sizeof kGxFragCoverStages2), add(kGxFragCoverStages3, sizeof kGxFragCoverStages3);
+            add(kGxFragCoverStages4, sizeof kGxFragCoverStages4), add(kGxFragStages1, sizeof kGxFragStages1), add(kGxFragStages2, sizeof kGxFragStages2);
+            add(kGxFragStages3, sizeof kGxFragStages3), add(kGxFragStages4, sizeof kGxFragStages4), add(kGxFragStages5, sizeof kGxFragStages5);
+            add(kGxFragStages6, sizeof kGxFragStages6), add(kGxFragStages7, sizeof kGxFragStages7), add(kGxFragStages8, sizeof kGxFragStages8);
+            add(kGxFragStages9, sizeof kGxFragStages9), add(kGxFragStages10, sizeof kGxFragStages10), add(kGxFragStages11, sizeof kGxFragStages11);
+            add(kGxFragStages12, sizeof kGxFragStages12), add(kGxFragStages13, sizeof kGxFragStages13), add(kGxFragStages14, sizeof kGxFragStages14);
+            add(kGxFragStages15, sizeof kGxFragStages15), add(kGxFragStages16, sizeof kGxFragStages16), add(kFullscreenVert, sizeof kFullscreenVert);
+            add(kClearFrag, sizeof kClearFrag), add(kCopyFrag, sizeof kCopyFrag);
+            return h;
+        }();
+        return hash;
     }
 
     // The pipeline cache, from disk if there (the driver checks it's its own
@@ -1964,6 +1992,14 @@ struct Renderer::Impl {
         if (!data.empty() && !gpu.pipeline_cache_fits(saved.data(), saved.size())) {
             rt::log("render: the saved pipelines are another GPU's or driver's, or damaged: starting without them");
             saved = {};
+        }
+        if (const uint64_t stamp = shaders_hash(); !saved.empty()) {
+            if (saved.size() > sizeof stamp && std::memcmp(saved.data() + saved.size() - sizeof stamp, &stamp, sizeof stamp) == 0) {
+                saved.remove_suffix(sizeof stamp);
+            } else {
+                rt::log("render: the saved pipelines (%zu MB) are of another version's shaders: starting without them", saved.size() >> 20);
+                saved = {};
+            }
         }
         VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         ci.initialDataSize = saved.size();

@@ -36,6 +36,7 @@ public final class GameActivity extends SDLActivity {
     static native void nativeConfigure(boolean touch, boolean tapA);
     static native void nativeResumed(boolean resumed);
     static native int nativeUiState();
+    static native void nativeSaving(boolean saving);
     static native void nativeSettings();
     private TouchControls controls;
     private Button settings;
@@ -73,9 +74,12 @@ public final class GameActivity extends SDLActivity {
             onNativeResize();
         }
     };
+    private int looks;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             if (controls == null || isFinishing()) return;
+            // The battery saver, looked at every two seconds: the game draws only its own frames then (phone.hpp).
+            if (looks++ % 60 == 0) nativeSaving(getSystemService(android.os.PowerManager.class).isPowerSaveMode());
             int state=nativeUiState();
             boolean open = (state & 1) != 0;
             controls.setState(open);

@@ -633,7 +633,7 @@ int cmd_lift(const Args& given) {
     // Small functions done in place where they're called (small_leaves): lifted code, none of it with a
     // native version. Each stays as a function for every other way to it.
     const SmallLeaves leaves = a.full_sync || a.no_leaves ? SmallLeaves{} : small_leaves(cfg, [&](uint32_t start) {
-        return lifted_code(start) && start != boot.main && !native_helper(dol, cfg.functions().at(start));
+        return lifted_code(start) && start != boot.main && !native_helper(dol, cfg.functions().at(start), routines);
     });
     // What each lifted function, with everything it calls, may touch of the Cpu: a call's
     // write-backs and reads are cut down to that (lift.hpp, RegSet). Code the plan doesn't lift

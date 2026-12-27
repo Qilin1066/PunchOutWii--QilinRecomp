@@ -143,6 +143,11 @@ std::string input_label(const Binding& b) {
     return label;
 }
 
+void least_delay_button(Settings& s) {
+    if (ImGui::Button("Least delay")) least_delay(s);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The shortest way from a press to the picture: no vsync (the picture may tear) and none drawn between the game's frames.");
+}
+
 }  // namespace
 
 Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path folder)
@@ -476,7 +481,7 @@ bool Menu::capture_ready() {
 
 void Menu::bind(const Binding& b) {
     note_.clear();
-    for (unsigned c = 0; c < kControlCount; ++c) {
+    for (unsigned c = 0; c < kBindingCount; ++c) {
         auto& list = s_.controls[c];
         if (!std::erase(list, b)) continue;
         if (int(c) != capture_) note_ = input_label(b) + " moved here from " + control_label(Control(c)) + ".";
@@ -678,7 +683,7 @@ void Menu::screenshot() {
     char stamp[32] = "unknown time";
     if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
     qilin::rt::file_worker().post([rgba = std::move(picture), w, h, dir = folder_ / "screenshots",
-                                   base = std::string("Punch-Out") + " " + stamp, mailbox = mailbox_] {
+                                   base = std::string("Punch-Out ") + stamp, mailbox = mailbox_] {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         std::string error = "too many in one second", said;
@@ -870,6 +875,109 @@ void Menu::draw_menu() {
     ImGui::End();
 }
 
+void Menu::toggle_mute() {
+    s_.muted = !s_.muted;
+    save();
+    notify(s_.muted ? "Sound off." : "Sound on.", 2000);
+}
+
+// Each controller as it is now: the sticks, the triggers, the buttons held (by the settings file's names).
+void Menu::live_input() {
+    if (!ImGui::TreeNode("Test the controllers")) return;
+    int n = 0;
+    SDL_JoystickID* const ids = SDL_GetGamepads(&n);
+    if (n == 0) ImGui::TextDisabled("None connected.");
+    for (int i = 0; i < n; ++i) {
+        SDL_Gamepad* const pad = SDL_GetGamepadFromID(ids[i]);
+        if (!pad) continue;
+        const char* const name = SDL_GetGamepadName(pad);
+        ::ImGui::BulletText("%s", name ? name : "?");
+        int charge = -1;
+        const SDL_PowerState power = SDL_GetGamepadPowerInfo(pad, &charge);
+        if (charge >= 0 && power != SDL_POWERSTATE_NO_BATTERY) {
+            ImGui::SameLine();
+            ImGui::TextDisabled(power == SDL_POWERSTATE_ON_BATTERY ? "battery %d%%" : "battery %d%%, charging", charge);
+        }
+        std::string held;
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
+            if (!SDL_GetGamepadButton(pad, SDL_GamepadButton(b))) continue;
+            const char* called = nullptr;
+            switch (SDL_GetGamepadButtonLabel(pad, SDL_GamepadButton(b))) {
+                case SDL_GAMEPAD_BUTTON_LABEL_A: called = "A"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_B: called = "B"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_X: called = "X"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_Y: called = "Y"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_CROSS: called = "Cross"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: called = "Circle"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: called = "Square"; break;
+                case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: called = "Triangle"; break;
+                default: called = SDL_GetGamepadStringForButton(SDL_GamepadButton(b)); break;
+            }
+            held += std::string(held.empty() ? "" : ", ") + (called ? called : "?");
+        }
+        ::ImGui::TextUnformatted(held.empty() ? "-" : held.c_str());
+        const auto axis = [pad](SDL_GamepadAxis a) { return std::clamp(float(SDL_GetGamepadAxis(pad, a)) / 32767.0f, -1.0f, 1.0f); };
+        const float xs[] = {axis(SDL_GAMEPAD_AXIS_LEFTX), axis(SDL_GAMEPAD_AXIS_RIGHTX)}, ys[] = {axis(SDL_GAMEPAD_AXIS_LEFTY), axis(SDL_GAMEPAD_AXIS_RIGHTY)};
+        const float ts[] = {axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)};
+        // The left stick's inner ring is where it presses, the right one's the pointer's dead zone; the lines across the
+        // triggers, where those press.
+        const float inner[] = {float(s_.stick_threshold) / 100.0f, float(s_.pointer_deadzone) / 100.0f};
+        const float r = ImGui::GetFontSize() * 2.0f;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImDrawList* const list = ImGui::GetWindowDrawList();
+        const ImU32 rim = ImGui::GetColorU32(ImGuiCol_TextDisabled), mark = ImGui::GetColorU32(ImGuiCol_CheckMark);
+        for (int k = 0; k < 2; ++k) {
+            const ImVec2 centre(at.x + r + float(k) * r * 2.5f, at.y + r);
+            list->AddCircle(centre, r, rim);
+            list->AddCircle(centre, r * inner[k], rim);
+            list->AddCircleFilled(ImVec2(centre.x + xs[k] * r, centre.y + ys[k] * r), r * 0.12f, mark);
+            const ImVec2 low(at.x + r * 5.2f + float(k) * r * 0.7f, at.y + 2 * r);
+            const float press = low.y - 2 * r * float(s_.trigger_threshold) / 100.0f;
+            list->AddRectFilled(ImVec2(low.x, low.y - 2 * r * std::max(ts[k], 0.0f)), ImVec2(low.x + r * 0.45f, low.y), mark);
+            list->AddRect(ImVec2(low.x, at.y), ImVec2(low.x + r * 0.45f, low.y), rim);
+            list->AddLine(ImVec2(low.x, press), ImVec2(low.x + r * 0.45f, press), rim);
+        }
+        ImGui::Dummy(ImVec2(r * 7.0f, 2 * r));
+    }
+    SDL_free(ids);
+    ImGui::TextDisabled("A right stick that rests outside its inner ring drifts: raise the pointer's dead zone.");
+    ImGui::TreePop();
+}
+
+void Menu::sound_choices() {
+    int volume = int(s_.volume);
+    if (ImGui::SliderInt("Playback volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = unsigned(volume);
+    ImGui::SameLine();
+    ImGui::Checkbox("Sound off", &s_.muted);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The volume stays as it is set. A key or button for it: \"Sound off and on\" in the list below.");
+    int balance = int(s_.balance) - 100;
+    if (ImGui::SliderInt("Balance (left, right)", &balance, -100, 100, "%d", ImGuiSliderFlags_AlwaysClamp)) s_.balance = unsigned(balance + 100);
+    ImGui::Checkbox("Mono (the same in both ears)", &s_.mono);
+    ImGui::SameLine();
+    ImGui::Checkbox("Night mode", &s_.night_mode);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loud moments quieter, quiet ones louder.");
+}
+
+void Menu::colour_choices() {
+    if (!ImGui::TreeNode("Colours")) return;
+    const auto percent = [](const char* label, unsigned& value, int lo, int hi) {
+        int v = int(value);
+        if (ImGui::SliderInt(label, &v, lo, hi, "%d%%", ImGuiSliderFlags_AlwaysClamp)) value = unsigned(v);
+    };
+    percent("Brightness", s_.brightness, 50, 150);
+    percent("Contrast", s_.contrast, 50, 150);
+    percent("Gamma (higher: lighter dark parts)", s_.gamma, 50, 200);
+    percent("Saturation", s_.saturation, 0, 200);
+    static constexpr const char* kAids[] = {"None", "Red-weak eyes", "Green-weak eyes", "Blue-weak eyes"};
+    int aid = int(s_.colour_aid);
+    if (ImGui::Combo("Colours easier to tell apart", &aid, kAids, 4)) s_.colour_aid = host::ColourAid(aid);
+    if (s_.colour_aid != host::ColourAid::none) percent("How strongly", s_.colour_aid_strength, 0, 100);
+    ImGui::BeginDisabled(!own_colours(s_));
+    if (ImGui::Button("The game's own colours")) plain_colours(s_);
+    ImGui::EndDisabled();
+    ImGui::TreePop();
+}
+
 void Menu::controls_page() {
     ImGui::SeparatorText("Controllers");
     int n = 0;
@@ -897,6 +1005,7 @@ void Menu::controls_page() {
     for (const std::string& name : display_.refused_pads())
         ImGui::TextWrapped("%s: connected, but this account may not read it. Install the steam-devices package (or its udev rules), "
                            "then connect it again.", name.c_str());
+    live_input();
     const auto devices = display_.controllers();
     const auto select_pad = [&](const char* label, std::string& selected, const std::string& other) {
         std::string preview = selected.empty() ? "Automatic" : "Saved controller (disconnected)";
@@ -959,7 +1068,7 @@ void Menu::controls_page() {
             if (SDL_Gamepad* const pad = SDL_GetGamepadFromID(pads[i])) SDL_RumbleGamepad(pad, force, force, 400);
         SDL_free(pads);
     }
-    percent("Playback volume", s_.volume, 0, 100);
+    sound_choices();
 #if !defined(QILIN_MENU_HANDHELD)
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
 #endif
@@ -983,6 +1092,10 @@ void Menu::controls_page() {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Sound queued ahead of the device: less is closer to the picture; too little for the PC, gaps (the log says).");
     ImGui::Checkbox("Rumble", &s_.rumble);
+#if defined(QILIN_ANDROID)
+    ImGui::SameLine();
+    ImGui::Checkbox("The phone rumbles too (playing by touch)", &s_.phone_rumble);
+#endif
     ImGui::SameLine();
     ImGui::Checkbox("Wii Remote speaker", &s_.speaker);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sounds the game plays on the remote's own speaker, from the PC's speakers.");
@@ -1005,7 +1118,7 @@ void Menu::controls_page() {
         ImGui::TableSetupColumn("Pressed by (click one to remove it)", ImGuiTableColumnFlags_WidthStretch, 0.57f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 0.15f);
         ImGui::TableHeadersRow();
-        for (unsigned c = 0; c < kControlCount; ++c) {
+        for (unsigned c = 0; c < kBindingCount; ++c) {
             ImGui::PushID(int(c));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1052,7 +1165,7 @@ void Menu::controls_page() {
         ImGui::SameLine();
         if (ImGui::Button("Back to the defaults##yes")) {
             const Settings d = default_settings();
-            for (unsigned c = 0; c < kControlCount; ++c) s_.controls[c] = d.controls[c];
+            for (unsigned c = 0; c < kBindingCount; ++c) s_.controls[c] = d.controls[c];
             controls_changed_ = true;
             note_.clear();
             ImGui::CloseCurrentPopup();
@@ -1195,6 +1308,7 @@ void Menu::display_page() {
         int sharp = int(s_.sharpness);
         if (ImGui::SliderInt("FSR sharpness", &sharp, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.sharpness = unsigned(sharp);
     }
+    colour_choices();
     int look = int(s_.look);
     ImGui::RadioButton("Plain", &look, int(host::Look::plain));
     ImGui::SameLine();
@@ -1283,6 +1397,8 @@ void Menu::display_page() {
     if (ImGui::Button("Low-end preset")) apply_preset(s_, "low-end");
     ImGui::SameLine();
     if (ImGui::Button("Desktop preset")) apply_preset(s_, "desktop");
+    ImGui::SameLine();
+    least_delay_button(s_);
     ImGui::SameLine();
     ImGui::TextDisabled("(low-end: 1x, no MSAA, SMAA or FSR, as a Raspberry Pi 4 runs it; desktop: auto resolution, 16x filtering, 4x MSAA)");
     int scale = int(s_.scale);
@@ -1400,6 +1516,7 @@ void Menu::display_page() {
         s_.aspect_w = d.aspect_w, s_.aspect_h = d.aspect_h, s_.aspect_auto = d.aspect_auto, s_.hud = d.hud;
         s_.hud_placement = d.hud_placement, s_.hud_inset_x = d.hud_inset_x, s_.hud_inset_y = d.hud_inset_y;
         s_.scaling = d.scaling, s_.smooth = d.smooth, s_.smaa = d.smaa, s_.fsr = d.fsr, s_.sharpness = d.sharpness;
+        plain_colours(s_);
         s_.look = d.look, s_.scanlines = d.scanlines, s_.mask = d.mask, s_.scale = d.scale, s_.anisotropy = d.anisotropy;
         s_.msaa = d.msaa, s_.fsr3 = d.fsr3, s_.fsr3_frame_generation = d.fsr3_frame_generation, s_.lod_bias = d.lod_bias;
         s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.frame_rate = d.frame_rate;

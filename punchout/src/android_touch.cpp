@@ -1,4 +1,5 @@
 #include "android_touch.hpp"
+#include "phone.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -65,6 +66,9 @@ JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeConf
 }
 JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeResumed(JNIEnv*, jclass, jboolean resumed) {
     punchout::android_touch::set_resumed(resumed);
+}
+JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeSaving(JNIEnv*, jclass, jboolean saving) {
+    punchout::phone::set_saving(saving);
 }
 JNIEXPORT jint JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeUiState(JNIEnv*, jclass) {
     return punchout::android_touch::ui_state();
