@@ -558,7 +558,12 @@ bool Cfg::resolve_table(uint32_t start, uint32_t bound, uint32_t fend, uint32_t 
                 } else if (!falls) {
                     uint32_t q = p - 4;
                     while (q > start && !(insn(q).op == Op::bcctr && !insn(q).lk())) q -= 4;
-                    if (q <= start || !from(q)) return std::nullopt;
+                    if (q <= start) {
+                        // A NOP after a terminating instruction can be alignment padding.
+                        if (insn(p).word == 0x60000000u && !targeted_[(p - text_lo_) / 4]) continue;
+                        return std::nullopt;
+                    }
+                    if (!from(q)) return std::nullopt;
                 }
             }
             for (const uint32_t q : switches)

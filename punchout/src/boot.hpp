@@ -33,6 +33,7 @@ void prepare_saves();
 // What to tell the player about the last save that couldn't be written (a full disk, a read-only
 // folder), once: empty if none since the last call (nand.cpp; the window's thread asks each frame).
 std::string take_save_warning();
+bool disc_folder_away();
 // The game is in the middle of a save: one of its files was made, written, moved or deleted within `quiet`, or is being
 // written now (nand.cpp; any thread). For the app sent to the background, which parks the game once it isn't.
 bool save_under_way(std::chrono::milliseconds quiet);

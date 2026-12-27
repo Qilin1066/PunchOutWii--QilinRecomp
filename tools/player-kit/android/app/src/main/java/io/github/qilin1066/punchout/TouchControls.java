@@ -60,10 +60,15 @@ final class TouchControls extends View {
         setFocusable(false);
         setVisibility(enabled ? VISIBLE : INVISIBLE);
     }
+    private String places;
+
+    void setPlaces(String value) { places = value; }
+
     private void rebuild() {
         release();
         if (getWidth() <= 0 || getHeight() <= 0) return;
         layout = new TouchLayout(getWidth(),getHeight(),getResources().getDisplayMetrics().density,safe.left,safe.top,safe.right,safe.bottom,size);
+        layout.applyPlaces(places);
         layout.tapA = tapA;
         layout.mode(enabled,menu);
     }

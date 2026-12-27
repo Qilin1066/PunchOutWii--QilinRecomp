@@ -11,6 +11,11 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- An interrupted save restoration can finish after its staged file has been moved.
+- Android: choose where each touch control sits before playing.
+- On iPad, Low Power Mode can reduce optional frames.
+- Disc reads wait briefly and resume if a disconnected drive comes back.
+
 - Sound off and on: a box beside the volume, and a key or button of your choice (Controls page, "Sound off and on"). The volume stays as it is.
 - Sound: mono, a left and right balance, and a night mode that makes loud moments quieter and quiet ones louder.
 - The picture's brightness, contrast, gamma and saturation can be set, and colours that red-weak, green-weak or blue-weak eyes confuse moved apart ("Colours" on the Display page). As it comes, the picture is the game's own.

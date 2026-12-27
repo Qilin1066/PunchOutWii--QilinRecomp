@@ -234,6 +234,34 @@ int main(int argc, char** argv) {
         std::memcpy(data.data()+48, "a.dat\0b.dat\0empty.dat", 22);
         check(data,true,"two packed files and an empty alias, again");
     }
+    // A disconnected storage folder is different from a missing file on an available drive.
+    {
+        punchout::g_open_files.close_all();
+        std::error_code moved;
+        fs::rename(folder / "files", folder / "detached", moved);
+        if (moved) {
+            std::fprintf(stderr, "FAIL could not detach fixture folder\n");
+            ++failures;
+        } else {
+            bool waiting_seen = false;
+            std::error_code restored;
+            std::jthread back([&] {
+                for (int i = 0; i < 400 && !waiting_seen; ++i) {
+                    waiting_seen = punchout::disc_folder_away();
+                    if (!waiting_seen) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                fs::rename(folder / "detached", folder / "files", restored);
+            });
+            bool read = false;
+            try { read = punchout::read_file(cpu, 0x12, buffer, 8, 0) == 8; } catch (const std::runtime_error&) {}
+            back.join();
+            if (!read || !waiting_seen || restored || punchout::disc_folder_away() ||
+                std::memcmp(qilin::rt::guest_ptr(buffer), "BBBBBBBB", 8) != 0) {
+                std::fprintf(stderr, "FAIL a disconnected disc folder did not resume correctly\n");
+                ++failures;
+            }
+        }
+    }
     // A missing-file report can be temporarily unwritable. A later read
     // retries logging, and the first successful append marks it as reported.
     fs::remove(folder/"files"/"b.dat");

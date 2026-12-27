@@ -191,6 +191,11 @@ public final class LauncherActivity extends Activity {
         touch.setOnCheckedChangeListener((button, checked) -> preferences.edit().putBoolean("touch", checked).apply());
         slider(view, preferences, "Touch controls' size", GameActivity.TOUCH_SIZE, TouchLayout.SMALLEST, TouchLayout.LARGEST);
         slider(view, preferences, "Touch controls' opacity", GameActivity.TOUCH_OPACITY, TouchControls.FAINTEST, 100);
+        Button arrange = new Button(this);
+        arrange.setText(R.string.arrange_touch_controls);
+        arrange.setAllCaps(false);
+        arrange.setOnClickListener(v -> startActivity(new Intent(this, ArrangeActivity.class)));
+        view.addView(arrange);
         Button help = new Button(this); help.setText(Say.it(this, "Controls & setup help")); help.setAllCaps(false); view.addView(help);
         help.setOnClickListener(v -> message("Playing " + title(),
             (DeviceBuild.installed(this)
@@ -314,6 +319,7 @@ public final class LauncherActivity extends Activity {
                 shown.play.setEnabled(false);
                 android.content.SharedPreferences chosen = shown.getSharedPreferences("controls", MODE_PRIVATE);
                 shown.startActivity(new Intent(shown, GameActivity.class).putExtra(GameActivity.TOUCH, chosen.getBoolean("touch", true))
+                    .putExtra(ArrangeActivity.PLACES, chosen.getString("touch-places", null))
                     .putExtra(GameActivity.TOUCH_SIZE, chosen.getInt(GameActivity.TOUCH_SIZE, 100))
                     .putExtra(GameActivity.TOUCH_OPACITY, chosen.getInt(GameActivity.TOUCH_OPACITY, 100)));
             });

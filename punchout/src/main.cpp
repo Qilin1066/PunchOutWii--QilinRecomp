@@ -1831,6 +1831,11 @@ int main(int argc, char** argv) {
             menu->tick();
             // A save that couldn't be written (nand.cpp): on screen, with what to do about it.
             if (const std::string warning = punchout::take_save_warning(); !warning.empty()) menu->notify(warning, 30000);
+            if (static bool away = false; punchout::disc_folder_away() != away) {
+                away = !away;
+                if (away) menu->notify("The game's files can't be reached (a drive or network that went away?). The game waits for them.", 32000);
+                else menu->notify("The game's files are back.", 3000);
+            }
             if (renderer)
                 if (const std::string notice = renderer->take_notice(); !notice.empty()) menu->notify(notice, 20000);
 #if defined(QILIN_ANDROID)

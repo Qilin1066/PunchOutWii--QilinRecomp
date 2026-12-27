@@ -114,3 +114,6 @@
 {"Circle", {"Kreis", "Rond", "Círculo", "Cerchio"}},
 {"Square", {"Quadrat", "Carré", "Cuadrado", "Quadrato"}},
 {"Triangle", {"Dreieck", "Triangle", "Triángulo", "Triangolo"}},
+{"The game's files can't be reached (a drive or network that went away?).", {"Die Dateien des Spiels sind nicht erreichbar (ein Laufwerk oder Netzwerk getrennt?).", "Les fichiers du jeu sont inaccessibles (disque ou réseau déconnecté ?).", "No se puede acceder a los archivos del juego (¿se desconectó una unidad o la red?).", "I file del gioco non sono raggiungibili (un'unità o la rete scollegata?)."}},
+{"The game waits for them.", {"Das Spiel wartet darauf.", "Le jeu les attend.", "El juego los espera.", "Il gioco li aspetta."}},
+{"The game's files are back.", {"Die Dateien des Spiels sind wieder da.", "Les fichiers du jeu sont revenus.", "Los archivos del juego han vuelto.", "I file del gioco sono tornati."}},
