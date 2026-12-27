@@ -11,6 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- Load PNG images with short repeating patterns faster.
 - An interrupted save restoration can finish after its staged file has been moved.
 - Android: choose where each touch control sits before playing.
 - On iPad, Low Power Mode can reduce optional frames.
