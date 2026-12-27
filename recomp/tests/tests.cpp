@@ -2671,6 +2671,51 @@ void test_cfg_switches() {
         const auto f = run_switch(c);
         CHECK(f && f->jtabs.empty());
     }
+    {
+        // The scaled index made from the other before the loop (slwi r19,r24,2), both counting down.
+        SwitchCase down{loop_scaled, {0x80003284, 0x8000328C}};
+        down.code.push_back({0x80003260, P::li(24, 5)});
+        down.code.push_back({0x80003264, 0x5713103A});  // slwi r19,r24,2
+        down.code.push_back({0x80003290, 0x3B18FFFF});  // addi r24,r24,-1
+        down.code.push_back({0x80003294, 0x3A73FFFC});  // addi r19,r19,-4
+        CHECK(proven_two(run_switch(down), 0x80003284, 0x8000328C));
+        SwitchCase apart = down;
+        apart.code.push_back({0x80003290, 0x3B180001});  // one up, the other down
+        const auto f = run_switch(apart);
+        CHECK(f && f->jtabs.empty());
+        SwitchCase other = down;
+        other.code.push_back({0x80003264, 0x56F3103A});  // slwi r19,r23,2: four times another register
+        const auto g = run_switch(other);
+        CHECK(g && g->jtabs.empty());
+    }
+    // A loop around a switch whose table's upper half was set before it, in a register that held another address
+    // until then: found, unless a path that skips the lis comes to the loop too. (r5 is written again below the
+    // loop's switch in the third: by the way back to the head it isn't the lis's any more.)
+    for (const int way : {0, 1, 2}) {
+        const SwitchCase c{{{0x80003260, 0x3CA08001},                           // lis r5,0x8001
+                            {0x80003264, 0x38A50010},                           // addi r5,r5,0x10
+                            {0x80003268, 0x2C850000},                           // cmpwi cr1,r5,0
+                            {0x8000326C, way == 1 ? P::bc(0x8000326C, 12, 6, 0x80003274) : 0x60000000u},  // beq cr1, past the lis
+                            {0x80003270, 0x3CA08000},                           // lis r5,0x8000
+                            {0x80003274, 0x28030001},                           // cmplwi r3,1 (the loop's head)
+                            {0x80003278, P::bc(0x80003278, 12, 1, 0x800032A0)}, // bgt default
+                            {0x8000327C, 0x5460103A},                           // slwi r0,r3,2
+                            {0x80003280, 0x38855040},                           // addi r4,r5,0x5040
+                            {0x80003284, 0x7C04002E},                           // lwzx r0,r4,r0
+                            {0x80003288, 0x7C0903A6},                           // mtctr r0
+                            {0x8000328C, 0x4E800420},                           // bctr
+                            {0x80003290, P::li(3, 0)},
+                            {0x80003294, P::b(0x80003294, 0x800032A0)},
+                            {0x80003298, P::li(3, 1)},
+                            {0x8000329C, way == 2 ? P::li(5, 0) : 0x60000000u},
+                            {0x800032A0, 0x2C060000},                           // cmpwi r6,0
+                            {0x800032A4, P::bc(0x800032A4, 12, 0, 0x80003274)}, // blt, to the loop's head
+                            {0x800032A8, 0x4E800020}},
+                           {0x80003290, 0x80003298}};
+        const auto f = run_switch(c);
+        if (way == 0) CHECK(proven_two(f, 0x80003290, 0x80003298));
+        else CHECK(f && f->jtabs.empty());
+    }
 }
 
 }  // namespace
