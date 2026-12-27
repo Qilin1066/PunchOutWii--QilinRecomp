@@ -650,6 +650,11 @@ struct Renderer::Impl {
     std::map<unsigned, VkPipeline> clear_pipelines;  // colour mask | depth write << 4 | samples << 8
     std::map<uint32_t, VkPipeline> copy_pipelines;   // by samples (more than one: drawing into efb_ms)
     std::map<SamplerKey, VkSampler> samplers;
+    struct RecentSampler {
+        gx::Sampler key{};
+        VkSampler value = VK_NULL_HANDLE;
+    };
+    std::array<RecentSampler, 32> recent_samplers{};
     VkSampler unused_sampler = VK_NULL_HANDLE;  // for texture slots a draw doesn't use (one of samplers)
     VkSampler efb_sampler = VK_NULL_HANDLE, efb_depth_sampler = VK_NULL_HANDLE;  // linear for colour, nearest for depth
 
@@ -1009,6 +1014,7 @@ struct Renderer::Impl {
         vkDeviceWaitIdle(gpu.device);  // the samplers may be in use
         for (auto& [k, v] : samplers) vkDestroySampler(gpu.device, v, nullptr);
         samplers.clear();
+        recent_samplers = {};
         anisotropy = a;
     }
     // state.glsl's FLAG_LOD_BIAS and the player's bias in quarters, 8 more: for a device whose samplers have none.
@@ -1020,6 +1026,7 @@ struct Renderer::Impl {
         vkDeviceWaitIdle(gpu.device);  // the samplers may be in use
         for (auto& [k, v] : samplers) vkDestroySampler(gpu.device, v, nullptr);
         samplers.clear();
+        recent_samplers = {};
         lod_bias = b;
     }
 
@@ -2088,8 +2095,19 @@ struct Renderer::Impl {
     }
 
     VkSampler sampler(const gx::Sampler& s) {
+        // The same few samplers tend to recur across different textures.
+        static_assert(sizeof(gx::Sampler) == 9 && offsetof(gx::Sampler, max_aniso) == 8);
+        uint64_t word;
+        std::memcpy(&word, &s, sizeof word);
+        const size_t bucket = ((word ^ (uint64_t(s.max_aniso) << 48)) * 0x9e3779b97f4a7c15ULL) >> 59;
+        auto& recent = recent_samplers[bucket];
+        if (recent.value && recent.key == s) return recent.value;
+
         auto& v = samplers[{s}];
-        if (v) return v;
+        if (v) {
+            recent = {s, v};
+            return v;
+        }
         static constexpr VkSamplerAddressMode kWrap[3] = {VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
                                                           VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
         VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -2127,6 +2145,7 @@ struct Renderer::Impl {
             if (s.mip) sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
         }
         check(vkCreateSampler(gpu.device, &sci, nullptr, &v), "vkCreateSampler");
+        recent = {s, v};
         return v;
     }
 
