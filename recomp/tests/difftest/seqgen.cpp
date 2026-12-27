@@ -17,6 +17,7 @@
 // r28. r25 holds a loop count and r26 a valid GQR value for mtspr.
 //
 //   qilin_seqtest_gen <out.cpp> [cases] [floating-point cases] [psq cases] [pipe cases] [seed]
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -278,6 +279,22 @@ std::vector<uint32_t> make_callee() {
     return w;
 }
 
+// A register save or restore helper (LiftInput::save_row): a row of stores or loads off one register,
+// then blr. In memory; or stores that begin at the pipe's address or just before it.
+std::vector<uint32_t> make_row() {
+    static const unsigned bases[] = {29, 30, 31, 24};
+    const bool load = below(2), words = below(2);
+    const unsigned base = bases[below(load ? 3 : 4)], n = 2 + below(12);
+    const int32_t size = words ? 4 : 8, first = base == 24 ? -0x8000 + size * static_cast<int32_t>(below(3)) : -size * static_cast<int32_t>(n);
+    std::vector<uint32_t> w;
+    for (unsigned k = 0; k < n; ++k) {
+        if (!words && below(8) == 0) w.push_back(d_form(14, 0, 0, static_cast<int32_t>(below(64)) - 64));  // li r0 (as a row of pairs has them)
+        w.push_back(d_form((words ? 32u : 50u) + (load ? 0u : 4u), words ? any_gpr() : any_fpr(), base, first + size * static_cast<int32_t>(k)));
+    }
+    w.push_back(kBlr);
+    return w;
+}
+
 // The caller: [A] mtctr r25 [B] bdnz B [C], forward branches that don't enter the loop from
 // outside, conditional returns, calls, and blr or a tail call at the end.
 std::vector<uint32_t> make_caller(uint32_t start, bool has_callee, uint32_t callee) {
@@ -394,7 +411,7 @@ int main(int argc, char** argv) {
         std::println(stderr, "seqtest_gen: {} psq instructions in the slice, not 8", g_psq_pool.size());
         return 1;
     }
-    unsigned single = 0, vector = 0, runs = 0;
+    unsigned single = 0, vector = 0, runs = 0, rows = 0, in_callers = 0, leaves = 0;
     std::string fns, table;
     for (unsigned k = 0; k < count + fp_count + psq_count + pipe_count; ++k) {
         const unsigned pipe_from = count + fp_count + psq_count;
@@ -402,7 +419,8 @@ int main(int argc, char** argv) {
         g_fp_bias = (k >= count && k < count + fp_count) || (g_pipe_bias && k % 3 == 1);  // (single and vector mode among the pipe's too)
         g_psq_bias = (k >= count + fp_count && !g_pipe_bias) || (g_pipe_bias && k % 3 == 2);
         const uint32_t start = kSeqBase + kCaseStride * k, callee = below(3) ? start + kCalleeOffset : 0;
-        const std::vector<uint32_t> cw = callee ? make_callee() : std::vector<uint32_t>{};
+        const bool row = callee && g_pipe_bias && below(3) == 0;
+        const std::vector<uint32_t> cw = !callee ? std::vector<uint32_t>{} : row ? make_row() : make_callee();
         const std::vector<uint32_t> w = make_caller(start, callee != 0, callee);
         if (w.size() > kMaxWords || cw.size() > kMaxWords) {
             --k;
@@ -411,6 +429,21 @@ int main(int argc, char** argv) {
         // As the lifter lifts a game: each function's summary, closed over the calls, cuts a
         // call's write-backs down to what the callee may touch.
         LiftInput caller_in = input_for(start, w, callee), callee_in = input_for(callee, cw, 0);
+        callee_in.save_row = row;
+        // Every other callee the lifter could do in place where it's called (leaf_body) is: mostly not by
+        // itself, so that the test sees what no game's functions do.
+        if (callee && !row && k % 2) {
+            const std::vector<Insn> body = leaf_body(callee, input_for(callee, cw, 0).insns);
+            const size_t before = caller_in.insns.size();
+            calls_in_place(caller_in, [&body](uint32_t, bool&) { return body; });
+            leaves += caller_in.insns.size() > before;
+        }
+        std::vector<Insn> in_place;  // a row without li: for half of them the caller does it in place (calls_in_place)
+        for (size_t i = 0; row && i + 1 < cw.size(); ++i) in_place.push_back(ppc::decode(cw[i]));
+        if (row && std::ranges::none_of(in_place, [](const Insn& i) { return i.op == Op::addi; }) && below(2)) {
+            calls_in_place(caller_in, [&in_place](uint32_t, bool& is_row) { return is_row = true, in_place; });
+            in_callers += !caller_in.rows.empty();
+        }
         std::map<uint32_t, CallSummary> summaries;
         summaries[start] = summarize(caller_in);
         if (callee) summaries[callee] = summarize(callee_in);
@@ -446,6 +479,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             fns += l.code + "\n";
+            rows += row && l.code.contains("is_slow_n(");
             single += l.code.contains("float f") || l.code.contains("ps::V q"), vector += l.code.contains("ps::V q");
         }
         const Lifted l = lift(caller_in);
@@ -470,7 +504,7 @@ int main(int argc, char** argv) {
         std::println(stderr, "seqtest_gen: cannot write {}", argv[1]);
         return 1;
     }
-    std::println("seqtest_gen: {} programs; {} functions in single mode, {} of them with paired singles as vectors; {} with runs of stores to the pipe",
-                 count + fp_count + psq_count + pipe_count, single, vector, runs);
+    std::println("seqtest_gen: {} programs; {} functions in single mode, {} of them with paired singles as vectors; {} with runs of stores to the pipe; {} rows of saves or restores, {} programs with them in place, {} with a small function in place",
+                 count + fp_count + psq_count + pipe_count, single, vector, runs, rows, in_callers, leaves);
     return 0;
 }
