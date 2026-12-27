@@ -106,6 +106,26 @@ inline bool sync_backup(std::FILE* out) {
 
 }  // namespace detail
 
+// The settings file that last read whole is kept beside it as <name>.good: a power cut or a full disk can leave
+// the file empty or cut short, which read as "every setting at its default", and the next save made that last.
+inline std::filesystem::path good_copy(const std::filesystem::path& file) {
+    std::filesystem::path copy = file;
+    copy += ".good";
+    return copy;
+}
+// What a power cut or a full disk leaves of a file: nothing, blanks, or zeros. (Lines that merely don't read
+// are the player's, and are told of one by one.)
+inline bool emptied(std::string_view raw) {
+    return raw.find_first_not_of(std::string_view("\0 \t\r\n", 5)) == std::string_view::npos;
+}
+// A part of the file lost that way: zeros in it (text has none, but for a file kept as UTF-16, which begins with
+// its mark), or the last good copy cut short within a line.
+inline bool torn(std::string_view raw, std::string_view good) {
+    const bool wide = raw.starts_with("\xFF\xFE") || raw.starts_with("\xFE\xFF");
+    if (!wide && raw.find('\0') != std::string_view::npos) return true;
+    return good.size() > raw.size() && !raw.ends_with('\n') && good.starts_with(raw);
+}
+
 // Stage the contents before exposing a backup. An existing backup always
 // owns its name, even when it appears while another process is recovering.
 inline std::filesystem::path keep_bad_copy(const std::filesystem::path& file, std::string_view bytes) {

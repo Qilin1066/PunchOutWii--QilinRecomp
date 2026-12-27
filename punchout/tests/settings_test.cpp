@@ -17,6 +17,7 @@
 
 #include "settings.hpp"
 #include "qilin/host/pad.hpp"
+#include "qilin/rt/file_worker.hpp"
 #include "qilin/rt/options.hpp"
 
 namespace {
@@ -585,6 +586,33 @@ int main() {
               "past its mistakes, every line that reads is kept; the others (and a whole unknown section) are the defaults");
         check(errors.size() == 5 && errors[0].rfind("line 3: vsync is true or false", 0) == 0, "and each mistake is told with its line: five of them");
         check(error_of("[console]\nlanguage = 9\n").rfind("line 2: language is 1 (English)", 0) == 0, "one sentence for one mistake");
+    }
+    {
+        // The last good copy, for a file a power cut emptied; a file the player removed is still the defaults.
+        std::filesystem::path dir = std::filesystem::temp_directory_path() / u8"punchout_settings_test_設定_good";
+        dir += "-" + std::to_string(std::random_device{}());
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        punchout::Settings changed = d;
+        changed.look = qilin::host::Look::crt;
+        changed.volume = 40;
+        check(punchout::save_settings(dir, changed) && same(punchout::load_settings(dir), changed) && qilin::rt::wait_for_files() &&
+                  std::filesystem::exists(dir / "punchout.ini.good"),
+              "a file that read whole is kept as the last good one");
+        const std::string whole = punchout::settings_text(changed);
+        const std::string holed = whole.substr(0, 2048) + std::string(whole.size() - 2048, '\0'), cut = whole.substr(0, whole.find("[controls]") + 5);
+        for (const std::string& left : {std::string(), std::string(4096, '\0'), std::string("\r\n"), holed, cut}) {
+            { std::ofstream(dir / "punchout.ini", std::ios::binary) << left; }
+            std::vector<std::string> told;
+            check(same(punchout::load_settings(dir, &told), changed) && told.size() == 1 && same(punchout::load_settings(dir), changed) &&
+                      qilin::rt::wait_for_files(),
+                  "an emptied or cut punchout.ini is read from its last good copy, and written back");
+        }
+        { std::ofstream(dir / "punchout.ini", std::ios::binary) << "[controls]\nvolume = 70"; }
+        check(punchout::load_settings(dir).volume == 70 && qilin::rt::wait_for_files(), "a short file of the player's own is no torn one");
+        std::filesystem::remove(dir / "punchout.ini");
+        check(same(punchout::load_settings(dir), d), "a file the player removed: the defaults");
+        std::filesystem::remove_all(dir);
     }
     {
         // The file with mistakes: the game starts, the file as it was is kept beside it, and a clean one written.

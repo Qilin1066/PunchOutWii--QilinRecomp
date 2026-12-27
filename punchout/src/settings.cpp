@@ -15,6 +15,7 @@
 #include "qilin/host/pad.hpp"
 #include "qilin/rt/system.hpp"
 #include "qilin/rt/file.hpp"
+#include "qilin/rt/file_worker.hpp"
 #include "qilin/path.hpp"
 #include <set>
 
@@ -1027,8 +1028,27 @@ Settings load_settings(const std::filesystem::path& folder, std::vector<std::str
         Settings s;
         std::string error;
         seen(file, text);
+        // Emptied or cut short by a power cut or a full disk: the copy of the last file that read whole is taken instead.
+        if (std::string last; qilin::settings_io::emptied(text) || text.find('\0') != std::string::npos || !text.ends_with('\n')) {
+            bool none = false;
+            if (qilin::settings_io::read_text(qilin::settings_io::good_copy(file), last, none) && !qilin::settings_io::emptied(last) &&
+                (qilin::settings_io::emptied(text) || qilin::settings_io::torn(text, last)) && parse_settings(last, s, error)) {
+                const bool kept = save_settings(folder, s);
+                qilin::rt::log("settings: %s was empty or cut short: the last good copy is used%s", qilin::utf8_path(file).c_str(), kept ? " and written back" : "");
+                if (problems)
+                    problems->push_back(qilin::utf8_path(file.filename()) +
+                                        " was damaged (a power cut or a full disk): the settings are those of its last good copy.");
+                return s;
+            }
+            s = Settings{};
+            error.clear();
+        }
         if (parse_settings(text, s, error)) {
             qilin::rt::log("settings: read %s", qilin::utf8_path(file).c_str());
+            if (!qilin::settings_io::emptied(text))  // (on the file thread: the start doesn't wait for a disk's sync)
+                qilin::rt::file_worker().post([copy = qilin::settings_io::good_copy(file), text] {
+                    if (std::string there; !qilin::rt::read_file(copy, there) || there != text) (void)qilin::rt::write_file_atomically(copy, text);
+                });
             return s;
         }
         // The file as it was is kept beside it as punchout.ini.bad, and a clean one written.
