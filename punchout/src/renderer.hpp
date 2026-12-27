@@ -48,6 +48,8 @@ public:
     void discard_held();
     const interp::Blender::Counts& pairing() const;
     double between_gpu_ms() const;
+    uint64_t between_gpu_ns() const;  // the GPU's time for them since the start, and how many were timed
+    uint64_t between_timed() const;
     // The latest external frame buffer copied to `address` (in
     // TRANSFER_SRC_OPTIMAL layout, sampled usage), or null if there's none.
     const qilin::host::Image* xfb(uint32_t address) const;

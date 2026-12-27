@@ -460,6 +460,7 @@ struct Frame {
     // the widening asked for when it holds a 3D scene; its cameras and flat parts are placed for it).
     float widening = 1.0f;
     uint64_t serial = 0;  // the recorder's count of frames ended, this one's (1 for the first)
+    uint64_t ended_ns = 0;  // when it was handed to the renderer (now_ns): the beat of the pictures between (between_clock.hpp)
     uint32_t retrace = 0;  // the retraces counted when it ended (g_retraces_seen)
     uint32_t textures_age = 0;  // texture.hpp's textures_age as it was recorded: the textures it draws with
     // Empty again, keeping the vectors' capacity (recycle_frame). A new
@@ -472,6 +473,7 @@ struct Frame {
         captured = false;
         widening = 1.0f;
         serial = 0;
+        ended_ns = 0;
         retrace = 0;
         textures_age = 0;
     }

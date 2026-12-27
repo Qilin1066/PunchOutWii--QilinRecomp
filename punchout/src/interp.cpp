@@ -775,15 +775,12 @@ bool between_frames() {
 }
 bool custom() { return supported() && FrameRate(g_rate.load(std::memory_order_relaxed)) == FrameRate::custom; }
 bool unlimited() { return supported() && FrameRate(g_rate.load(std::memory_order_relaxed)) == FrameRate::unlimited; }
-double phase(uint64_t arrived_ns, uint64_t now_ns) {
-    double p = now_ns > arrived_ns ? double(now_ns - arrived_ns) / kTickNs : 0.0;
-    if (const FrameRate r = FrameRate(g_rate.load(std::memory_order_relaxed)); r == FrameRate::display || r == FrameRate::custom) {
-        // A display at n times the game's rate (within half a percent): n even steps.
-        const double per_tick = g_display_hz.load(std::memory_order_relaxed) * kTickNs / 1e9, n = std::round(per_tick);
-        if (n >= 1 && std::fabs(per_tick - n) < 0.005 * n) p = std::ceil(p * n - 0.5) / n;
-    }
-    return std::clamp(p, 1.0 / 64.0, 1.0);
+unsigned steps() {
+    if (!between_frames() || unlimited()) return 0;
+    const double per_tick = g_display_hz.load(std::memory_order_relaxed) * tick_ns() / 1e9, n = std::round(per_tick);
+    return n >= 1 && n <= 64 && std::fabs(per_tick - n) < 0.005 * n ? unsigned(n) : 0;
 }
+double tick_ns() { return kTickNs; }
 
 }  // namespace punchout::interp
 

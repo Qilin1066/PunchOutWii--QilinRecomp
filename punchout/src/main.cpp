@@ -45,6 +45,8 @@
 #include "disc_folder.hpp"
 #include "audio.hpp"
 #include "enhance.hpp"
+#include "between_clock.hpp"
+#include "between_load.hpp"
 #include "interp.hpp"
 #include "latency.hpp"
 #include "hw.hpp"
@@ -506,6 +508,33 @@ private:
 };
 
 // The F3 readout's details (each second) and the timing log (each 5 s).
+// Pictures between frames that the GPU can't keep up with (between_load.hpp), with a window; as the main loop
+// last saw them. On the main thread.
+static uint64_t g_pictures_shown = 0;
+static punchout::interp::BetweenLoad g_between_load;
+static struct {
+    const punchout::Renderer* renderer = nullptr;  // (null: nothing to watch)
+    double picture_hz = 0;                     // their full rate
+} g_between_asked;
+// Each second, with the game's frames drawn in it and the GPU's time for one.
+static void watch_between_load(unsigned frames, double gpu_ms) {
+    static uint64_t shown_before = 0, ns_before = 0, timed_before = 0;
+    const punchout::Renderer* r = g_between_asked.renderer;
+    const uint64_t shown = std::exchange(shown_before, g_pictures_shown), ns = std::exchange(ns_before, r ? r->between_gpu_ns() : 0),
+                   timed = std::exchange(timed_before, r ? r->between_timed() : 0);
+    punchout::interp::BetweenLoad::Second s;
+    s.between = r && ns_before >= ns && timed_before >= timed;
+    s.frames = frames, s.tick_hz = 1e9 / punchout::interp::tick_ns(), s.picture_hz = g_between_asked.picture_hz, s.pictures = unsigned(g_pictures_shown - shown);
+    if (s.between) {
+        s.gpu_ms = gpu_ms + (frames ? double(ns_before - ns) / 1e6 / frames : 0.0);
+        s.picture_ms = timed_before > timed ? double(ns_before - ns) / 1e6 / double(timed_before - timed) : 0.0;
+    }
+    if (!g_between_load.second(s)) return;
+    if (g_between_load.off()) qilin::rt::log("GPU load: %u frames in the last second, %.1f ms of GPU each: no pictures between frames for now (the settings stay)", frames, s.gpu_ms);
+    else qilin::rt::log("GPU load: %u frames and %u pictures in the last second, %.1f ms of GPU a frame, %.1f of them a picture between: 1 in %u of these for now (the settings stay)",
+                        frames, s.pictures, s.gpu_ms, s.picture_ms, g_between_load.share());
+}
+
 static void report_timing(qilin::host::Display* display, punchout::Menu* menu, qilin::host::AudioOut* audio) {
     namespace rt = qilin::rt;
     using clock = std::chrono::steady_clock;
@@ -527,7 +556,9 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
     const double record = per(now.record, last.record, now.frames - last.frames);
     const double draw = per(now.render, last.render, now.rendered - last.rendered);
     const double gpu_ms = per(now.gpu_ns, last.gpu_ns, now.gpu_timed - last.gpu_timed);
+    const unsigned frames_drawn = unsigned(now.rendered - last.rendered);
     last = now;
+    watch_between_load(frames_drawn, gpu_ms);
     double present_wait = 0.0;
     if (display) {
         const auto ps = display->take_present_stats();
@@ -1252,7 +1283,9 @@ int main(int argc, char** argv) {
     const auto clock_ns = [] {
         return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     };
-    uint64_t arrived_ns = 0, next_present_ns = 0;
+    uint64_t looked_ns = 0, next_present_ns = 0;  // when the queue was last looked at for a frame; the next present by the clock
+    punchout::interp::BetweenClock beat;  // the moment of the game each picture between shows
+    punchout::interp::SeenAt seen_at;
     uint32_t vi_xfb = 0, vi_h = 0;
     bool was_between = false, was_unlimited = false;
     double shown_phase = 1.0;
@@ -1416,8 +1449,9 @@ int main(int argc, char** argv) {
                         xfb_widening[live_copy.dest & 0x1FFFFFFFu] = live->widening, xfb_serial[live_copy.dest & 0x1FFFFFFFu] = live->serial;
                 const uint64_t live_serial = live->serial;
                 if (was_between) {
+                    const uint64_t ended_ns = live->ended_ns;
                     renderer->render_held(std::move(live));
-                    arrived_ns = clock_ns();
+                    beat.frame(ended_ns, punchout::interp::tick_ns());
                 } else {
                     renderer->render(*live);
                     renderer->finished(std::move(live));
@@ -1513,7 +1547,7 @@ int main(int argc, char** argv) {
         if (!punchout::wait_for_saves(std::chrono::seconds(1))) rt::log("the game's save is still being written");
         drop_frames();
         [[maybe_unused]] const bool windowed = display && display->sdl_window();
-        pipelines_of = nullptr;
+        pipelines_of = nullptr, g_between_asked = {};
         shown_image = nullptr;
         menu.reset();
         if (display) display->set_pipeline_cache(VK_NULL_HANDLE);
@@ -1572,7 +1606,7 @@ int main(int argc, char** argv) {
         xfb_widening.clear(), xfb_serial.clear();
         vi_xfb = 0;
         was_between = was_unlimited = false;
-        arrived_ns = next_present_ns = 0;
+        beat.forget(), seen_at.forget(), next_present_ns = 0;
         drawing_again_at = punchout::frame_count();
         if (audio && !focus_paused) audio->set_paused(false);
         punchout::request_background_pause(false);
@@ -1888,17 +1922,31 @@ int main(int argc, char** argv) {
         // A number of the player's own (custom) is the rate presents are made at instead; with vsync no
         // more than the display's, which its phases then step by.
         const double display_hz = present_hz_override > 0 ? present_hz_override : punchout::g_display_hz.load(std::memory_order_relaxed);
-        const bool custom_rate = settings.frame_rate == punchout::FrameRate::custom;
         const bool vsync_now = display && display->sdl_window() && display->picture().vsync;
-        const double own_hz = double(settings.frame_rate_hz);
-        const double present_hz = !custom_rate || (vsync_now && display_hz > 0 && own_hz > display_hz + 0.5) ? display_hz : own_hz;
-        if (punchout::interp::supported()) punchout::interp::set_frame_rate(settings.frame_rate, present_hz);
+        double own_hz = double(settings.frame_rate_hz);
+        if (settings.frame_rate != punchout::FrameRate::custom || (vsync_now && display_hz > 0 && own_hz > display_hz + 0.5)) own_hz = display_hz;
+        {  // (what the GPU can't do of them is given up for a while: between_load.hpp)
+            static std::pair<punchout::FrameRate, unsigned> chosen{settings.frame_rate, settings.frame_rate_hz};
+            if (const std::pair now{settings.frame_rate, unsigned(settings.frame_rate_hz)}; now != chosen) chosen = now, g_between_load.reset();
+        }
+        const bool any_rate = settings.frame_rate == punchout::FrameRate::unlimited;
+        const double full_hz = any_rate ? 120.0 : own_hz;
+        const bool asked = punchout::interp::supported() && settings.frame_rate != punchout::FrameRate::original && display && display->sdl_window() &&
+                           !punchout::replay() && full_hz > 60.5;
+        g_between_asked = {asked ? renderer.get() : nullptr, full_hz};
+        const unsigned share = any_rate ? 1 : g_between_load.share();
+        const bool custom_rate = settings.frame_rate == punchout::FrameRate::custom || share > 1;  // (paced by the clock below)
+        own_hz /= share;
+        const double present_hz = own_hz;
+        if (punchout::interp::supported())
+            punchout::interp::set_frame_rate(g_between_load.off() ? punchout::FrameRate::original
+                                             : share > 1 ? punchout::FrameRate::custom : settings.frame_rate, present_hz);
         // (At the display's rate on a display no faster than the game there is nothing to put
         // between: the frames as they come, with no tick of latency added.)
         const bool between = !punchout::replay() && punchout::interp::between_frames() && (punchout::interp::unlimited() || present_hz > 60.5);
         if (between != was_between) {
             renderer->discard_held();
-            arrived_ns = next_present_ns = 0;
+            beat.forget(), seen_at.forget(), next_present_ns = 0;
             rt::log(between ? "frame rate: pictures between the game's frames (%s)" : "frame rate: the game's own%s",
                     !between ? "" : punchout::interp::unlimited() ? "unlimited, no vsync" : punchout::interp::custom() ? "a number of the player's own" : "the display's refresh rate");
             was_between = between;
@@ -1915,6 +1963,7 @@ int main(int argc, char** argv) {
         bool frame_came = false;
         main_doing("waiting for the game's frame, or drawing it");
         // Draw what the guest recorded, then show what VI shows.
+        looked_ns = clock_ns();
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
             if (auto f = waiting_frame ? std::move(waiting_frame) : !away_frames.empty() ? take_away() : punchout::gx::next_frame(between ? 0 : i == 0 ? 4 : 0, vi_ahead)) {
                 if (of_lost_device(f)) continue;
@@ -1923,10 +1972,11 @@ int main(int argc, char** argv) {
                 const uint64_t drawn_serial = f->serial;
                 if (between) {  // drawn as ever, and kept: the pictures until the next one are blended towards it
                     if (f->captured) rt::log("PUNCHOUT_DFF: no picture of the captured frame while pictures between frames are on (frame_rate)");
+                    const uint64_t ended_ns = f->ended_ns;
                     renderer->render_held(std::move(f));
                     punchout::latency::frame_drawn(drawn_serial);
                     first_frame_drawn();
-                    arrived_ns = clock_ns(), frame_came = true;
+                    beat.frame(ended_ns, punchout::interp::tick_ns()), frame_came = true;
                     continue;
                 }
                 renderer->render(*f);
@@ -1997,6 +2047,7 @@ int main(int argc, char** argv) {
         if (newest && vi_xfb) {
             const bool vsynced = display->sdl_window() && display->picture().vsync;
             uint64_t now = clock_ns(), seen = now;
+            const punchout::interp::SeenAt seen_before = seen_at;  // (a pass that shows nothing takes no vblank)
             if (punchout::interp::unlimited()) {
                 // as fast as they draw
             } else if (vsynced && !(custom_rate && (display_hz <= 0 || own_hz < display_hz - 0.5))) {
@@ -2005,7 +2056,7 @@ int main(int argc, char** argv) {
                 // The first vblank from now: DWM's may be one still ahead (priority.cpp), which is that one
                 // itself, not a refresh after it (that put every picture's phase a whole refresh late).
                 if (punchout::display_vblank(vblank, period) && period)
-                    seen = now >= vblank ? vblank + ((now - vblank) / period + 1) * period : vblank - (vblank - now) / period * period;
+                    seen = seen_at(now >= vblank ? vblank + ((now - vblank) / period + 1) * period : vblank - (vblank - now) / period * period, period);
             } else {
                 // No vsync, or no window: a clock at the display's rate (60 if that isn't known).
                 const uint64_t period = static_cast<uint64_t>(1e9 / (present_hz > 0 ? present_hz : 60.0));
@@ -2013,12 +2064,13 @@ int main(int argc, char** argv) {
                 // Until the present: a frame that comes meanwhile is drawn at once (the pass
                 // again, the present still at its time). That wait may end half a millisecond late.
                 if (now + 1'500'000 < next_present_ns && (waiting_frame = punchout::gx::next_frame(unsigned((next_present_ns - now - 500'000) / 1'000'000)))) continue;
-                now = clock_ns();
+                looked_ns = now = clock_ns();
                 if (now < next_present_ns) qilin::rt::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(next_present_ns)));
                 seen = next_present_ns;
                 next_present_ns += period;
             }
-            const double phase = punchout::interp::phase(arrived_ns, seen);
+            // (At the frame before itself, or before that: just past it.)
+            const double phase = std::max(1.0 / 64.0, beat.phase(std::min(looked_ns, seen), seen, punchout::interp::tick_ns(), punchout::interp::steps()));
             const qilin::host::Image* x = phase < 1.0 ? renderer->render_between(float(phase)) : nullptr;
             float picture_aspect = console_shape * newest->widening;
             if (!x) {  // the newest frame itself (its phase has come, or it can't be blended): its own picture
@@ -2031,6 +2083,7 @@ int main(int argc, char** argv) {
             } else {
                 shown_phase = phase;
             }
+            if (!x) seen_at = seen_before;
             if (!x) {  // (no picture of it yet: frames aren't waited for above, so not a spin)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
@@ -2043,6 +2096,8 @@ int main(int argc, char** argv) {
                 std::filesystem::remove(starting_file, ec);
             }
             shown_image = x;
+            if (presented) ++g_pictures_shown;
+            else seen_at = seen_before;
             if (menu && presented) menu->frame_shown();  // (F9: a capture takes it)
             if (presented && frame_came) steer_to_vblank();
         } else {

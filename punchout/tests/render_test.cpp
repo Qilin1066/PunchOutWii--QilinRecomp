@@ -1356,20 +1356,6 @@ void replay_changes(Target& t, Gx& g) {
     t.renderer.set_lod_bias(0.0f);
 }
 
-// The phase of each picture presented between two frames (interp::phase), as main.cpp's loop
-// asks for it.
-void phases() {
-    interp::set_frame_rate(punchout::FrameRate::display, 120.0);
-    const double tick = 1e9 / 60.0;
-    check(std::fabs(interp::phase(0, uint64_t(tick / 2)) - 0.5) < 1e-9 && interp::phase(0, uint64_t(tick)) == 1.0,
-          "at 120 Hz, the pictures are at phases 1/2 and 1");
-    check(interp::phase(0, uint64_t(3 * tick)) == 1.0 && interp::phase(1000, 0) == 1.0 / 64.0, "phases stay between 1/64 and 1");
-    interp::set_frame_rate(punchout::FrameRate::display, 144.0);
-    check(std::fabs(interp::phase(0, uint64_t(tick * 0.3)) - 0.3) < 1e-6, "at 144 Hz, where the time says");
-    check(!interp::between_frames(), "without the tagged loader in the build, no pictures between are offered");
-    interp::set_frame_rate(punchout::FrameRate::original, 0);
-}
-
 const rt::FunctionEntry kNoFunctions[] = {{0x80004000u, [](rt::Cpu&) {}}};
 
 // punchout_render_test --pack-test: texture packs (texture.hpp), without a GPU. Names: the same bytes
@@ -3635,7 +3621,6 @@ int main(int argc, char** argv) {
         g.setup();
         replay_changes(t, g);
         g.setup();
-        phases();
         g.setup();
         // The arithmetic of the shaders and the recorder, case by case.
         Stream st;

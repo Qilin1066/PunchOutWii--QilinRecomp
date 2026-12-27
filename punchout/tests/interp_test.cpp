@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "between_clock.hpp"
+#include "between_load.hpp"
 #include "hud.hpp"
 #include "interp.hpp"
 
@@ -29,6 +31,120 @@ void check(bool ok, const char* what) {
         std::fprintf(stderr, "FAIL: %s\n", what);
         ++failures;
     }
+}
+// A minute on a display at `hz` with vsync: the loop comes round after each vblank, takes a frame finished by
+// then, and its picture is seen at the next. The game finishes its frames up to `jitter_ms` early or late.
+struct Watched {
+    double worst = 0;       // the largest difference between a step of the game's time and the display's own, in ticks
+    double off = 0;         // the steps' usual difference (root mean square)
+    unsigned repeated = 0;  // pictures at the same moment as the one before
+    unsigned own = 0;       // pictures that are a frame itself (nothing drawn)
+    unsigned pictures = 0;
+};
+Watched watch(double hz, double jitter_ms, unsigned steps) {
+    constexpr double tick = 1001.0 / 60000.0 * 1e9;
+    const double refresh = steps ? tick / steps : 1e9 / hz;
+    interp::BetweenClock clock;
+    interp::SeenAt seen_at;
+    Watched w;
+    uint32_t random = 1;
+    const auto finished = [&](int64_t n) {
+        random = random * 1664525u + 1013904223u;
+        return 1e9 + double(n) * tick + (double(random >> 16) / 65535.0 * 2 - 1) * jitter_ms * 1e6;
+    };
+    int64_t newest = -1;
+    double next = finished(0), before = 0;
+    for (unsigned k = 0; k < unsigned(60 * hz); ++k) {
+        const double vblank = 1e9 + double(k) * refresh + 0.3e6;
+        while (next <= vblank) clock.frame(uint64_t(next), tick), next = finished(++newest + 1);
+        if (newest < 0) continue;
+        const uint64_t seen = seen_at(uint64_t(vblank + refresh), uint64_t(refresh));
+        const double phase = clock.phase(uint64_t(vblank), seen, tick, steps), shown = double(newest) + phase;
+        if (k > unsigned(hz)) {  // (settled within a second)
+            const double off = std::fabs(shown - before - refresh / tick);
+            w.worst = std::max(w.worst, off), w.off += off * off, ++w.pictures;
+            w.repeated += shown - before < 1e-6, w.own += phase == 1.0;
+        }
+        before = shown;
+    }
+    w.off = std::sqrt(w.off / w.pictures);
+    return w;
+}
+void even_pictures() {
+    char text[160];
+    const auto say = [&](double hz, const Watched& w) {
+        std::snprintf(text, sizeof text, "%.0f Hz: steps off by %.3f of a tick usually, %.3f at worst; %u of %u repeated", hz, w.off, w.worst, w.repeated, w.pictures);
+        return text;
+    };
+    for (const double hz : {90.0, 100.0, 144.0, 165.0}) {
+        const Watched still = watch(hz, 0, 0), lively = watch(hz, 1.5, 0);
+        check(still.worst < 0.02 && still.repeated == 0, say(hz, still));
+        check(lively.off < 0.05 && lively.repeated < lively.pictures / 200, say(hz, lively));
+    }
+    for (const unsigned n : {2u, 3u, 4u}) {
+        const Watched w = watch(59.94 * n, 0.2, n), lively = watch(59.94 * n, 1.5, n);
+        check(w.worst < 1e-6 && w.repeated == 0 && w.own >= w.pictures / n - 1, say(59.94 * n, w));
+        check(lively.repeated < lively.pictures / 200, say(59.94 * n, lively));  // (found one look late in some ticks)
+    }
+    // The loop twice round between two vblanks, then not at all: each picture still has a refresh of its own.
+    interp::SeenAt seen;
+    const uint64_t p = 7'000'000;
+    check(seen(100 * p, p) == 100 * p && seen(100 * p, p) == 101 * p && seen(102 * p, p) == 102 * p && seen(102 * p + 9, p) == 103 * p && seen(120 * p, p) == 120 * p,
+          "pictures queued for the display are seen one a vblank");
+    // A machine that manages every second frame: the pictures move evenly over both ticks.
+    for (const unsigned n : {0u, 2u}) {
+        interp::BetweenClock half;
+        const double tick = 1e9 / 60, refresh = n ? tick / 2 : 1e9 / 144;
+        double next = 1e9, before = 0, worst = 0;
+        int newest = -1;
+        for (int i = 0; i < 1000; ++i) {
+            const double look = 1e9 + i * refresh + 3e5;
+            while (next <= look) half.frame(uint64_t(next), tick), next += 2 * tick, ++newest;
+            const double shown = newest + half.phase(uint64_t(look), uint64_t(look + refresh), tick, n);
+            if (i > 300) worst = std::max(worst, std::fabs(shown - before - refresh / (2 * tick)));
+            before = shown;
+        }
+        check(worst < 0.02, "a machine that manages every second frame moves evenly");
+    }
+    // A game slower than its rate, and a stop: the newest frame's tick never lies long before it.
+    interp::BetweenClock slow;
+    const double tick = 1e9 / 60;
+    uint64_t at = 1'000'000'000;
+    for (int i = 0; i < 100; ++i) slow.frame(at += 21'000'000, tick);
+    check(slow.phase(at, at, tick, 0) < 0.35, "a game at 48 frames a second: a new frame starts near the one before it");
+    slow.frame(at += 900'000'000, tick);
+    check(slow.phase(at, at, tick, 0) < 0.02, "after a stop the beat starts afresh");
+    check(interp::whole_refreshes(240, 120) == 2 && interp::whole_refreshes(144, 100) == 0 && interp::whole_refreshes(143.98, 72) == 2 && interp::whole_refreshes(0, 60) == 0,
+          "which rates are every few refreshes");
+    uint64_t present = 50 * p + 6'900'000;  // on a vblank, nearly
+    for (int i = 0; i < 200; ++i) present = interp::off_the_vblank(present + 2 * p + 1'000, 0, p);
+    const uint64_t in = present % p;
+    check(in > p / 8 && in < p * 3 / 8, "presents every second refresh settle well inside one");
+}
+// The pictures between a small GPU can't draw: only as many given up as don't fit, and back with room.
+void giving_up() {
+    interp::BetweenLoad l;
+    interp::BetweenLoad::Second s;
+    s.between = true, s.frames = 60, s.tick_hz = 60, s.picture_hz = 240, s.pictures = 240, s.picture_ms = 3, s.gpu_ms = 5 + 3 * 3;
+    for (int i = 0; i < 100; ++i) (void)l.second(s);
+    check(l.share() == 1 && !l.off(), "a GPU that keeps up keeps all its pictures");
+    s.picture_ms = 6, s.pictures = 150, s.gpu_ms = 6 + 1.5 * 6;
+    unsigned changes = 0;
+    for (int i = 0; i < 4; ++i) changes += l.second(s);
+    check(changes == 1 && l.share() == 2 && !l.off(), "one that misses pictures shows every second, evenly");
+    s.pictures = 120, s.gpu_ms = 12;
+    for (int i = 0; i < 100; ++i) changes += l.second(s);
+    check(changes == 1 && l.share() == 2, "and stays there while there is no room for more");
+    s.gpu_ms = 4, s.picture_ms = 1;
+    for (int i = 0; i < 30; ++i) changes += l.second(s);
+    check(changes == 2 && l.share() == 1, "with room they all come back");
+    l.reset();
+    s.frames = 40, s.pictures = 60, s.picture_ms = 12, s.gpu_ms = 24;
+    for (int i = 0; i < 10; ++i) (void)l.second(s);
+    check(l.off(), "a GPU that can't do the game's own frames draws none between");
+    s.frames = 30, s.pictures = 0, s.gpu_ms = 8, l.reset();
+    for (int i = 0; i < 100; ++i) (void)l.second(s);
+    check(!l.off() && l.share() == 1, "a scene at half the rate with the GPU at rest isn't its fault");
 }
 void identity(float* m) {
     std::fill(m, m + 12, 0.0f);
@@ -675,6 +791,8 @@ void still_frames() {
 }  // namespace
 
 int main() {
+    even_pictures();
+    giving_up();
     widened_interpolation();
     independent_views();
     texture_materials();

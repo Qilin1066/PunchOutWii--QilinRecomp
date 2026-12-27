@@ -56,12 +56,11 @@ bool between_frames();
 bool unlimited();
 // custom: at a rate of the player's own, given to set_frame_rate in the display's place.
 bool custom();
-// The phase of the picture to present at `now_ns` (the time it will reach the
-// screen, as near as the caller knows), the newest frame having come at
-// `arrived_ns`: above 0, the frame before, up to 1, the newest frame itself,
-// reached one tick after it came. Where the display's rate is a whole multiple
-// n of the game's, phases are the n even steps k/n.
-double phase(uint64_t arrived_ns, uint64_t now_ns);
+// How many pictures a tick, where the rate they are shown at is a whole multiple of the game's (within half a
+// percent); 0: it isn't, or isn't known. between_clock.hpp has the phases.
+unsigned steps();
+// The game's tick, in nanoseconds.
+double tick_ns();
 
 // ---- blending (renderer.cpp)
 
