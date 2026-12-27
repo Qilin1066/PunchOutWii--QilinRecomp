@@ -333,6 +333,7 @@ struct Display::Impl {
     bool log_input = false;    // PUNCHOUT_INPUT_LOG: every change of the buttons
     uint32_t logged = 0;
 
+    std::vector<std::string> left_rumbling;  // the controllers that went away while they rumbled (their keys)
     // Every controller is played with: the first SDL lists can be a virtual pad or a wheel's base.
     void open_pad(SDL_JoystickID id) {
         for (const Pad& p : pads)
@@ -366,6 +367,9 @@ struct Display::Impl {
         entry.pad = pad; entry.id = id; entry.key = key;
         entry.faces = face_bits(pad);
         entry.pressed = std::find(joined.begin(), joined.end(), key) != joined.end();
+        // Gone in the middle of a rumble (its battery, the cable, out of range) it wasn't told to stop, and may
+        // still be at it. (SDL sends nothing for a value it holds already: the faintest one first.)
+        if (std::erase(left_rumbling, key)) (void)SDL_RumbleGamepad(pad, 1, 1, 1), (void)SDL_RumbleGamepad(pad, 0, 0, 0);
         pads.push_back(std::move(entry));
         pad_topology_changed = true;
         const char* name = SDL_GetGamepadName(pad);
@@ -377,6 +381,8 @@ struct Display::Impl {
             if (pads[i].id == id) {
                 const char* name = SDL_GetGamepadName(pads[i].pad);
                 say("controllers: \"%s\" disconnected", name ? name : "the controller");
+                if (!pads[i].rumble.is_stopped() && std::find(left_rumbling.begin(), left_rumbling.end(), pads[i].key) == left_rumbling.end())
+                    left_rumbling.push_back(pads[i].key);
                 SDL_RumbleGamepad(pads[i].pad, 0, 0, 0);
                 SDL_CloseGamepad(pads[i].pad);
                 pads.erase(pads.begin() + static_cast<std::ptrdiff_t>(i));
@@ -515,6 +521,12 @@ struct Display::Impl {
     bool headless_pixels_ready = false;
     FrameTimes times;
     std::string mode_note;  // what fullscreen chose, and why (even_mode)
+    // What full screen's mode was last chosen for (fullscreen_on): the display, and its desktop mode
+    // then. A window taken to another display (the system's own shortcut, a display unplugged) or a
+    // desktop mode changed under it (another refresh rate) has it chosen again.
+    SDL_DisplayID mode_display = 0;
+    int mode_desk_w = 0, mode_desk_h = 0;
+    float mode_desk_hz = 0, mode_desk_density = 0;
     std::chrono::steady_clock::time_point last_new{};  // when the last new picture was presented
     bool counting = false;                            // last_new is set
     void count_new() {  // a new picture was presented
@@ -569,6 +581,7 @@ struct Display::Impl {
     }
 
     // The two looks' pipelines, for the format drawn into.
+    VkPipelineCache pipeline_cache = VK_NULL_HANDLE;  // (set_pipeline_cache)
     void make_pipelines(VkFormat format) {
         if (format == pipeline_format) return;
         destroy_pipelines();
@@ -616,7 +629,7 @@ struct Display::Impl {
         const VkShaderModule frags[2] = {plain, crt};
         for (int i = 0; i < 2; ++i) {
             stages[1].module = frags[i];
-            check(vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipelines[i]), "vkCreateGraphicsPipelines");
+            check(vkCreateGraphicsPipelines(gpu.device, pipeline_cache, 1, &pci, nullptr, &pipelines[i]), "vkCreateGraphicsPipelines");
         }
     }
 
@@ -1287,6 +1300,7 @@ bool Display::poll() {
         d.moved = true;
     };
     bool refresh_pads = false;
+    [[maybe_unused]] bool rechoose_mode = false;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND ||
             (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && e.window.windowID == keyboard_window)) {
@@ -1320,6 +1334,9 @@ bool Display::poll() {
             e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED || e.type == SDL_EVENT_WINDOW_RESTORED || fullscreen_event ||
             (display_event && e.display.displayID == SDL_GetDisplayForWindow(d.window)))
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+        if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || e.type == SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED) rechoose_mode = true;
+#endif
         if (fullscreen_event) d.fullscreen_changed = true;
         // The app out of the front, and in it again (app_event_watch has seen to the picture): the controls are let go.
         if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
@@ -1439,6 +1456,18 @@ bool Display::poll() {
             d.moved = true;
         }
     }
+#if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
+    // Full screen's mode chosen again for the display the window is on now, or for its new desktop
+    // mode: it kept the old display's mode (taking the window back there) or a choice made for a
+    // refresh rate the desktop no longer has (uneven frames, or a switch no longer needed).
+    if (rechoose_mode && fullscreen()) {
+        const SDL_DisplayID now_on = SDL_GetDisplayForWindow(d.window);
+        const SDL_DisplayMode* desk = now_on ? SDL_GetDesktopDisplayMode(now_on) : nullptr;
+        if (desk && (now_on != d.mode_display || desk->w != d.mode_desk_w || desk->h != d.mode_desk_h ||
+                     desk->refresh_rate != d.mode_desk_hz || desk->pixel_density != d.mode_desk_density))
+            fullscreen_on(true, now_on);
+    }
+#endif
     // (A leave as a click on another window took the focus would otherwise be lost: the pointer
     // stayed where it was until the mouse moved again.)
     if (d.pointer_reproject && focused()) {
@@ -1959,6 +1988,27 @@ void Display::present_again() {
 }
 
 Gpu& Display::gpu() { return impl_->gpu; }
+void Display::set_pipeline_cache(VkPipelineCache cache) {
+    impl_->pipeline_cache = cache;
+    impl_->post.set_pipeline_cache(cache);
+}
+VkPipelineCache Display::pipeline_cache() const { return impl_->pipeline_cache; }
+void Display::rest(unsigned ms) {
+    Impl& d = *impl_;
+    // With a controller open SDL's own wait looks at it (and at every window message) a thousand times a second.
+    // Looked at here, every 8 ms; the keyboard, the mouse and the window end the wait at once as ever.
+    if (std::none_of(d.pads.begin(), d.pads.end(), [](const Impl::Pad& pad) { return pad.pad != nullptr; })) {
+        SDL_WaitEventTimeout(nullptr, int(ms));
+        return;
+    }
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+    for (const uint64_t end = SDL_GetTicks() + ms;;) {
+        SDL_UpdateGamepads();
+        const uint64_t now = SDL_GetTicks();
+        if (now >= end || SDL_WaitEventTimeout(nullptr, int(std::min<uint64_t>(end - now, 8)))) break;
+    }
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "1");
+}
 bool Display::fsr_available() const { return impl_->post.fsr_available(); }
 
 std::vector<uint8_t> Display::read_back() {
@@ -2067,6 +2117,11 @@ void Display::fullscreen_on(bool on, uint32_t display) {
     std::string why;
     const SDL_DisplayMode* mode = on ? even_mode(display, impl_->picture, why) : nullptr;
     impl_->mode_note = why;
+    impl_->mode_display = display;
+    if (const SDL_DisplayMode* desk = SDL_GetDesktopDisplayMode(display)) {
+        impl_->mode_desk_w = desk->w, impl_->mode_desk_h = desk->h;
+        impl_->mode_desk_hz = desk->refresh_rate, impl_->mode_desk_density = desk->pixel_density;
+    }
     SDL_SetWindowFullscreenMode(impl_->window, mode);  // nullptr: borderless, at the desktop's mode
     SDL_SetWindowFullscreen(impl_->window, on);
 }

@@ -26,6 +26,8 @@ public:
         }
     }
 
+    bool is_stopped() const { return !uncertain_ && low_ == 0 && high_ == 0; }
+
 private:
     bool uncertain_ = false;
     uint16_t low_ = 0, high_ = 0;

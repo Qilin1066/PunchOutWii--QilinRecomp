@@ -611,16 +611,23 @@ struct Renderer::Impl {
     std::vector<uint8_t> keys_new;
     std::atomic<bool> keys_waiting{false};
     std::mutex save_io;  // one writer of the files at a time (the saver, or the program ending)
-    // Writing the cache and the keys: a thread of its own, at most every 20 s
+    // Writing the cache and the keys: a thread of its own, the keys at most every 20 s, the cache ever less (save_every)
     // (and at the end), never the drawing thread.
     std::thread saver;
     std::condition_variable save_wake;
     bool save_wanted = false, save_quit = false;
+    bool save_cache_too = false;  // (under spec_lock) the cache as well as the keys
     std::atomic<bool> save_retry{false};
     host::SaveFailures save_failures;    // under spec_lock
     std::atomic<bool> saves_off{false};  // (save_failures gave up: nothing is written again)
     std::vector<uint8_t> keys_to_write;  // under spec_lock
-    std::chrono::steady_clock::time_point last_save{};
+    std::chrono::steady_clock::time_point last_save = std::chrono::steady_clock::now(), last_keys = last_save;
+    // The driver hands the whole cache over as one piece, tens of megabytes, and each save hashes and writes it and
+    // waits for the disk: ever more seldom as the game goes on finding a few more pipelines. (The keys, a few
+    // kilobytes, have the next start compile what the cache hasn't. At the end it is saved.)
+    std::chrono::seconds save_every{20};
+    static constexpr size_t kFewPipelines = size_t{256} << 10;  // some thirty (save_now)
+    size_t cache_file_bytes = 0;  // of the cache in the file, as read or last written (the saver's, after the start)
     uint64_t stalls = 0;      // pipelines compiled on the drawing thread
     double stall_ms = 0;
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
@@ -1820,16 +1827,26 @@ struct Renderer::Impl {
     void collect_specialized() {
         take_done();
         const size_t have = specialized.size() + pipelines.size();
-        const auto now = std::chrono::steady_clock::now();
-        if (!cache_path.empty() && !saves_off.load(std::memory_order_relaxed) && (have > cache_saved_at || keys_waiting.load(std::memory_order_relaxed) || save_retry.load(std::memory_order_relaxed)) && now - last_save > std::chrono::seconds(20)) {
-            last_save = now;
-            cache_saved_at = have;
-            std::lock_guard lock(spec_lock);
-            keys_to_write.insert(keys_to_write.end(), keys_new.begin(), keys_new.end());
-            keys_new.clear();
-            keys_waiting.store(false, std::memory_order_relaxed);
-            save_wanted = true;
-            save_wake.notify_all();
+        const bool new_keys = keys_waiting.load(std::memory_order_relaxed);
+        if (!cache_path.empty() && !saves_off.load(std::memory_order_relaxed) &&
+            (have > cache_saved_at || new_keys || save_retry.load(std::memory_order_relaxed))) {
+            const auto now = std::chrono::steady_clock::now();
+            const bool cache_due = (have > cache_saved_at || save_retry.load(std::memory_order_relaxed)) && now - last_save > save_every;
+            if (cache_due || (new_keys && now - last_keys > std::chrono::seconds(20))) {
+                last_keys = now;
+                if (cache_due) {
+                    last_save = now;
+                    save_every = std::min(save_every * 2, std::chrono::seconds(320));
+                    cache_saved_at = have;
+                }
+                std::lock_guard lock(spec_lock);
+                save_cache_too |= cache_due;
+                keys_to_write.insert(keys_to_write.end(), keys_new.begin(), keys_new.end());
+                keys_new.clear();
+                keys_waiting.store(false, std::memory_order_relaxed);
+                save_wanted = true;
+                save_wake.notify_all();
+            }
         }
         if (frames % 600 == 0 && draws_total)
             rt::log("pipelines: %llu specialised (%.0f ms each to compile), %llu compiling; %.0f%% of draws specialised (last 600 frames); "
@@ -1854,16 +1871,17 @@ struct Renderer::Impl {
             // with the records added, so one writer's batch was lost) never happen.
             const std::lock_guard io(save_io);
             std::vector<uint8_t> keys;
-            bool quit;
+            bool quit, cache_too;
             {
                 std::lock_guard lock(spec_lock);
                 quit = save_quit;
+                cache_too = std::exchange(save_cache_too, false) || quit;
                 keys.swap(keys_to_write);
                 save_wanted = false;
                 save_retry.store(false, std::memory_order_relaxed);
             }
             if (!saves_off.load(std::memory_order_relaxed)) {
-                const auto [keys_written, cache_written] = save_now(keys);
+                const auto [keys_written, cache_written] = save_now(keys, cache_too, quit);
                 std::lock_guard lock(spec_lock);
                 if (save_failures.record(keys_written && cache_written)) {
                     saves_off.store(true, std::memory_order_relaxed);
@@ -1877,18 +1895,32 @@ struct Renderer::Impl {
             if (quit) return;
         }
     }
-    std::pair<bool, bool> save_now(const std::vector<uint8_t>& keys) {  // (under save_io)
+    std::pair<bool, bool> save_now(const std::vector<uint8_t>& keys, bool cache_too = true, bool last = true) {  // (under save_io)
         const bool keys_written = keys.empty() || keys_path.empty() ||
             host::cache_file::append(keys_path, {reinterpret_cast<const char*>(keys.data()), keys.size()});
-        if (cache_path.empty()) return {keys_written, true};
+        if (cache_path.empty() || !cache_too) return {keys_written, true};
         size_t size = 0;
         if (vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0)
             return {keys_written, false};
+        // As large as the file's: nothing is new (a driver never drops what it was given), and the tens of megabytes
+        // needn't be fetched, hashed and compared with the file's.
+        const size_t whole = size;
+        if (whole == cache_file_bytes) return {keys_written, true};
+        // The run's last save keeps the program from ending, up to a second. For a few pipelines it isn't worth
+        // that: the keys written above have the next start compile them in the background, and the cache is saved
+        // with them then.
+        if (last && keys_written && !keys_path.empty() && whole > cache_file_bytes &&
+            whole - cache_file_bytes <= std::min(kFewPipelines, cache_file_bytes / 16)) {
+            rt::log("pipelines: %zu KB of new ones left to the next start", (whole - cache_file_bytes) >> 10);
+            return {true, true};
+        }
         std::vector<char> data(size);
         const VkResult result = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
         if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size())
             return {keys_written, false};
-        return {keys_written, host::cache_file::write_sealed(cache_path, {data.data(), size})};
+        const bool written = host::cache_file::write_sealed(cache_path, {data.data(), size});
+        if (written) cache_file_bytes = whole;
+        return {keys_written, written};
     }
 
     // The pipeline cache, from disk if there (the driver checks it's its own
@@ -1941,6 +1973,7 @@ struct Renderer::Impl {
             ci.pInitialData = nullptr;
             check(vkCreatePipelineCache(gpu.device, &ci, nullptr, &pipeline_cache), "vkCreatePipelineCache");
         }
+        cache_file_bytes = ci.initialDataSize;
         if (specialize == Specialize::kAsync) {
             // Leave a core each for the game and the drawing thread; at most 8.
             const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
@@ -4087,6 +4120,7 @@ bool Renderer::early_cover() {
 unsigned Renderer::msaa() const { return impl_->wanted_samples; }
 unsigned Renderer::max_msaa() const { return impl_->max_samples; }
 bool Renderer::fsr3_holding() const { return impl_->fsr3_ready == 1 && !impl_->fsr3_released; }
+VkPipelineCache Renderer::pipeline_cache() const { return impl_->pipeline_cache; }
 void Renderer::save_now() {
     if (impl_->saves_off.load(std::memory_order_relaxed)) return;
     // The records the saver hasn't taken, and those the drawing thread hasn't handed it yet (the

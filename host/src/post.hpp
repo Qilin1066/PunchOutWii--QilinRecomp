@@ -17,6 +17,8 @@ class Post {
 public:
     void create(const Gpu& gpu);
     void destroy();
+    // The cache the passes' pipelines come from and go to (null: none), before the first is made.
+    void set_pipeline_cache(VkPipelineCache cache) { cache_ = cache; }
     // FSR's passes are compute shaders: not on a device whose queue has none.
     bool fsr_available() const { return compute_; }
     bool fsr_upscales(uint32_t w, uint32_t h, uint32_t out_w, uint32_t out_h) const;
@@ -37,8 +39,13 @@ private:
     void make_shared();
     void make_smaa();
     void make_fsr();
+    void drop_unused(bool smaa, bool fsr);
 
     const Gpu* gpu_ = nullptr;
+    VkPipelineCache cache_ = VK_NULL_HANDLE;
+    // A pass off this many pictures gives its images back (some 60 MB at 4K); switched on again they are made anew.
+    static constexpr uint32_t kKeep = 120;
+    uint32_t smaa_idle_ = kKeep, fsr_idle_ = kKeep;
     bool compute_ = false;
     VkSampler linear_ = VK_NULL_HANDLE, nearest_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;

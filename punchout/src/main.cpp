@@ -1032,6 +1032,7 @@ int main(int argc, char** argv) {
         scale = renderer->scale();  // (less where the graphics card hasn't the memory: its notice says so)
         renderer->set_fsr3(settings.fsr3, settings.fsr3_frame_generation, float(settings.sharpness) / 100.0f);
         pipelines_of = renderer.get();
+        display->set_pipeline_cache(renderer->pipeline_cache());  // (the window's own pipelines kept with the game's)
         // The game leaving (its menu, a reset) ends the program without SDL running again: a pad
         // rumbling then was never told to stop, and some (XInput, HIDAPI) kept buzzing. Stopped
         // first, through SDL's own lock (this runs on a game thread).
@@ -1221,12 +1222,13 @@ int main(int argc, char** argv) {
 #endif
     punchout::run_on_host_thread([](void*) { punchout::start_game(); }, nullptr);
     auto last = t0;
-    bool wait_control_release = false;
+    punchout::LetGo let_go;
     auto mouse_moved_at = std::chrono::steady_clock::now();  // (hide_cursor idle: the cursor goes two seconds after)
 #if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
     qilin::host::SleepWatch sleep_watch;
     if (display && display->sdl_window()) qilin::host::watch_screen_dark();
 #endif
+    bool sound_rests = false;  // the sound device stopped for a menu left alone
     [[maybe_unused]] bool focus_paused = false;  // pause_unfocused: the game parked while the window hasn't the focus
     int joined_pads = 0;        // the controllers that have played (Display::joined_pads), as of the last pass
     uint64_t sequence = 0, shown = 0;
@@ -1342,14 +1344,12 @@ int main(int argc, char** argv) {
         }
         // (--offscreen has a display but no window, so nothing to lose focus: its scripted presses count.)
         const bool input_focused = !display || !display->sdl_window() || display->focused();
-        if (!input_focused) wait_control_release = true;
-        const bool block_controls = wait_control_release;
+        if (!input_focused) let_go.ask();
+        const bool block_controls = let_go.look(!input_focused || (controls | controls2) != 0, SDL_GetTicks());
         // Released when no button is held: a right stick resting past 10% (a worn stick, with the
         // pointer dead zone at 0%) kept every input of both players blocked after the menu closed
         // or the window came back, with nothing to say why. (The pointer isn't a press.)
         if (block_controls) {
-            if (input_focused && !(controls | controls2))
-                wait_control_release = false;
             sx = sy = sx2 = sy2 = 0;
             controls = controls2 = 0;
         }
@@ -1381,8 +1381,9 @@ int main(int argc, char** argv) {
         punchout::g_pointer2_y.store(int32_t(cursor2_y * 1000), std::memory_order_relaxed);
         punchout::g_pointer_on.store((!display || !display->sdl_window() || display->focused()) && std::fabs(cursor_x) <= 1.1f && std::fabs(cursor_y) <= 1.1f, std::memory_order_relaxed);
         if (display) {
-            const bool r1 = !block_controls && settings.rumble && punchout::g_rumble.load(std::memory_order_relaxed);
-            const bool r2 = !block_controls && settings.rumble && punchout::g_rumble2.load(std::memory_order_relaxed);
+            const bool want1 = punchout::g_rumble.take(), want2 = punchout::g_rumble2.take();
+            const bool r1 = !block_controls && settings.rumble && want1;
+            const bool r2 = !block_controls && settings.rumble && want2;
             if (place1 == -1) {
                 display->rumble(r1);
             } else {
@@ -1515,6 +1516,7 @@ int main(int argc, char** argv) {
         pipelines_of = nullptr;
         shown_image = nullptr;
         menu.reset();
+        if (display) display->set_pipeline_cache(VK_NULL_HANDLE);
         renderer.reset();
         // The driver may be away for a while (being updated): the window waits for it, and can be closed.
         if (display && losses.size() < kLosses) {
@@ -1566,7 +1568,7 @@ int main(int argc, char** argv) {
         display->set_background_step(put_away_step);
         lost_while_held = nullptr;
         look_up_controls();
-        wait_control_release = true;  // (what is held as it comes back isn't a press)
+        let_go.ask();  // (what is held as it comes back isn't a press)
         xfb_widening.clear(), xfb_serial.clear();
         vi_xfb = 0;
         was_between = was_unlimited = false;
@@ -1635,6 +1637,8 @@ int main(int argc, char** argv) {
         if (const bool asked = g_host_quit.load() > 0; asked || closing) {
             if (menu) menu->save_if_open();  // (the menu's changes were lost when the window closed over it)
             keep_window();
+            // The window goes at once: what is still written (a save, the compiled pipelines) is finished behind it.
+            if (display && display->sdl_window()) SDL_HideWindow(static_cast<SDL_Window*>(display->sdl_window()));
             rt::log(asked ? "asked to end (Ctrl+C, the console or the session closing)" : "window closed");
             if (audio) audio->set_paused(true);  // (fades out rather than stopping in the middle of a waveform)
             punchout::finish_saves();  // (a save the game is writing finishes first: nand.cpp)
@@ -1771,6 +1775,8 @@ int main(int argc, char** argv) {
 #endif
             if (menu->quit_requested()) {
                 keep_window();
+                // The window goes at once: what is still written (a save, the compiled pipelines) is finished behind it.
+                if (display && display->sdl_window()) SDL_HideWindow(static_cast<SDL_Window*>(display->sdl_window()));
                 rt::log("quit from the settings menu");
                 if (audio) audio->set_paused(true);  // (faded out)
                 punchout::finish_saves();
@@ -1784,13 +1790,24 @@ int main(int argc, char** argv) {
             if (menu->take_controls_changed()) look_up_controls();
             if (menu->take_reload_textures()) apply_texture_packs(true);  // (read now; drawn from once the menu closes)
             qilin::host::rest_screen(menu->is_open() || focus_paused);  // (the game and its sound wait: the screen may go off)
+            // (The device asked for silence for as long as the menu stood open, and kept the sound chip awake.
+            // The first touch starts it again, before the menu can be closed.)
+            if (const bool alone = menu->left_alone() || focus_paused; menu->is_open() ? alone != sound_rests : sound_rests) {
+                sound_rests = menu->is_open() && alone;
+                if (audio) audio->set_paused(sound_rests || focus_paused);
+            }
             if (menu->is_open()) {  // the game is parked: the last picture, with the menu over it
                 display->set_cursor_hidden(false);
                 mouse_moved_at = std::chrono::steady_clock::now();
-                wait_control_release = true;
+                let_go.ask();
                 punchout::g_controls.store(0, std::memory_order_relaxed);
                 punchout::g_controls2.store(0, std::memory_order_relaxed);
                 display->rumble(false);
+                if (menu->resting()) {  // nothing to show anew: until the next input, or its next look
+                    display->rest(100);
+                    last = std::chrono::steady_clock::now();
+                    continue;
+                }
                 display->present_again();
                 if (!settings.vsync) SDL_Delay(8);  // without vsync the menu needn't spin
                 last = std::chrono::steady_clock::now();
@@ -1810,13 +1827,13 @@ int main(int argc, char** argv) {
                 rt::log(away ? "the window lost the focus: the game is paused (pause_unfocused)" : "the window has the focus: the game goes on");
             }
             if (focus_paused || (menu && menu->player_paused())) {  // (and the Pause key's pause, menu.hpp)
-                wait_control_release = true;
+                let_go.ask();
                 punchout::g_controls.store(0, std::memory_order_relaxed);
                 punchout::g_controls2.store(0, std::memory_order_relaxed);
                 display->rumble(false);
                 if (!menu || !menu->is_open()) {
                     display->present_again();
-                    SDL_Delay(16);
+                    display->rest(500);  // (a still picture: twice a second, and at once when something comes)
                     continue;
                 }
             }

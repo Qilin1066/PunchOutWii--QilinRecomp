@@ -43,6 +43,7 @@ namespace ImGui = qilin::widgets;  // (each text shown is said in the menu's lan
 
 namespace {
 
+constexpr uint64_t kRestAfterMs = 700, kRestingMs = 250;  // the open menu, untouched (tick)
 constexpr uint64_t kHintMs = 8000;     // how long the hint shows at the start
 constexpr uint64_t kCaptureMs = 6000;  // how long a control waits to be pressed
 #if defined(QILIN_IOS)
@@ -177,6 +178,7 @@ Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path fol
     ii.Device = gpu.device;
     ii.QueueFamily = gpu.family;
     ii.Queue = gpu.queue;
+    ii.PipelineCache = display.pipeline_cache();
     ii.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE;
     ii.MinImageCount = std::max(2u, display.swap_image_count());
     ii.ImageCount = ii.MinImageCount;
@@ -395,6 +397,7 @@ bool Menu::handle(const void* event) {
     }
     // ImGui's SDL side opens the controllers it reads at a controller's coming or going only: one
     // plugged in (or in again) while the menu was closed couldn't work it.
+    if (open_) active_ms_ = SDL_GetTicks();  // (tick: an open menu left alone rests)
     if (!sync_backend && (open_ || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED))
         ImGui_ImplSDL3_ProcessEvent(&e);
     if (!shown) return false;
@@ -486,6 +489,8 @@ void Menu::bind(const Binding& b) {
     end_capture(release_buttons);
 }
 
+bool Menu::left_alone() const { return open_ && SDL_GetTicks() - active_ms_ > 10'000; }
+
 void Menu::tick() {
     if (!ok_) return;
     // SDL's ImGui backend shows the cursor again at every NewFrame: not while it is hidden for resting.
@@ -494,6 +499,7 @@ void Menu::tick() {
     for (auto& [text, ms] : mailbox_->take()) notify(text, ms);  // (what the file worker had to say)
     if (opening_ && game_parked()) {
         opening_ = false, open_ = true, hint_ = false;
+        active_ms_ = SDL_GetTicks();
         focus_next_ = true;  // (see draw: the window is focused at each visit's first frame)
         ImGui::GetIO().ClearEventsQueue();
         ImGui::GetIO().ClearInputKeys();
@@ -529,7 +535,17 @@ void Menu::tick() {
             capture_stuck_ = false;
         }
     }
+    built_ = false;
     if (open_) {
+        // Untouched for a while the menu is built again four times a second only (a controller plugged
+        // in, a note's end); its last drawing stays. Drawn at the display's rate all the time it was open,
+        // it kept a phone or handheld as busy as the game does.
+        const uint64_t now = SDL_GetTicks();
+        const bool busy = capture_ >= 0 || wait_release_ || quit_ || close_asked_ || frames_wanted_ || focus_next_ || !drawn_ ||
+                          display_.buttons_for_menu() != 0 || SDL_GetMouseState(nullptr, nullptr) != 0;
+        if (busy) active_ms_ = now;
+        if (now - active_ms_ > kRestAfterMs && now - built_ms_ < kRestingMs) return;
+        built_ = true, built_ms_ = now;
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, size_, s_.menu_size);
         qilin::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();

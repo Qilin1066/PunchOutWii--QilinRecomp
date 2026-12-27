@@ -92,6 +92,7 @@ public:
     // Write the pipeline cache and the keys met since the last save, now (the
     // program is about to end without its destructors).
     void save_now();
+    VkPipelineCache pipeline_cache() const;  // the one kept on disk, for the window's pipelines as well
     // Tests: where the driver's answer is taken for VK_ERROR_DEVICE_LOST: the next work given to the GPU,
     // the middle of the next frame's draws and copies, or every pipeline made from now on, on any thread.
     enum class LoseAt : uint8_t { never, submit, middle, pipeline };

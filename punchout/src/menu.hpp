@@ -55,6 +55,10 @@ public:
     // Open and showing: the main loop shows the paused picture under it
     // (present_again) and gives the game no input.
     bool is_open() const { return open_; }
+    // Open, and nothing new was drawn at the last tick (untouched for a moment): there is nothing to present.
+    bool resting() const { return open_ && !built_; }
+    // Open and untouched for ten seconds: the sound device may stop.
+    bool left_alone() const;
     // Open, or opening once the game parks (Android: the overlay hides at once).
     bool is_active() const { return open_ || opening_; }
     // Opens or closes it as its keys do (Android: the app's Settings button).
@@ -141,6 +145,9 @@ private:
     float dpi_ = 1.0f;  // the display's scale the menu is drawn at
     unsigned size_ = 100, menu_size_picked_ = 100;  // ... and the player's own (menu_size); the slider's while it is held
     bool menu_size_held_ = false;
+    uint64_t active_ms_ = 0;  // the last input or window event, in SDL ticks (the open menu is built anew after one)
+    uint64_t built_ms_ = 0;   // when the open menu's drawing was last built,
+    bool built_ = false;      // and whether that was in this tick
     bool hint_ = false, drawn_ = false, peek_ = false, controls_changed_ = false, reload_textures_ = false;
     std::vector<std::string> frame_details_;
     uint64_t hint_until_ = 0;  // SDL ticks (ms)

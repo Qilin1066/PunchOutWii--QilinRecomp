@@ -151,6 +151,13 @@ public:
     };
     PresentStats take_present_stats();
     Gpu& gpu();
+    // The game's pipeline cache, kept on disk, for the pipelines made from now on for the window (the looks,
+    // SMAA, FSR 1, the menu's). Null before it is destroyed.
+    void set_pipeline_cache(VkPipelineCache cache);
+    VkPipelineCache pipeline_cache() const;
+    // Waits up to `ms` for the player: the keyboard, the mouse and the window end it at once, a controller
+    // within 8 ms. For a still picture (an open menu left alone).
+    void rest(unsigned ms);
     // Headless: the last frame presented, as RGBA8 at the target's size.
     std::vector<uint8_t> read_back();
     const std::string& device_name() const;
