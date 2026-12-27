@@ -361,7 +361,7 @@ if(QILIN_HOST)
     set(QILIN_POST_SOURCES ${CMAKE_BINARY_DIR}/_deps/qilin_post)
     qilin_fetch_pinned_sources("${CMAKE_CURRENT_SOURCE_DIR}/host/shaders/post/third_party.txt" "${QILIN_POST_SOURCES}")
     add_library(qilin_host STATIC host/src/vulkan.cpp host/src/display.cpp host/src/post.cpp host/src/fsr_constants.cpp
-                host/src/audio.cpp host/src/thread_priority_desktop.cpp host/src/paths.cpp host/src/image.cpp host/src/capture.cpp host/src/session_end.cpp
+                host/src/audio.cpp host/src/thread_priority_desktop.cpp host/src/paths.cpp host/src/image.cpp host/src/png_write.cpp host/src/png_read.cpp host/src/capture.cpp host/src/session_end.cpp
                 host/src/screen_dark.cpp host/src/fsr3/fsr3_upscale.cpp host/src/fsr3/fsr3_fg.cpp host/src/fsr3/fsr3_inputs.cpp)
     # (host/src/fsr3: AMD FSR 3's upscaler, frame generation and inputs, which the renderer runs.)
     target_include_directories(qilin_host PUBLIC host/include host/src/fsr3 PRIVATE runtime/include ${QILIN_POST_SOURCES})  # (qilin/path.hpp)
@@ -385,6 +385,12 @@ if(QILIN_HOST)
     target_link_libraries(qilin_vktest PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
     add_test(NAME qilin_vktest COMMAND qilin_vktest)
     set_tests_properties(qilin_vktest PROPERTIES SKIP_RETURN_CODE 77)
+
+    # The texture packs' and screenshots' PNG files, written and read back, against SDL's reader too.
+    add_executable(qilin_image_test host/tests/image_test.cpp)
+    target_link_libraries(qilin_image_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_image_test COMMAND qilin_image_test)
+    set_tests_properties(qilin_image_test PROPERTIES TIMEOUT 60)
 
     # The rules that need no device, window or controller.
     add_executable(qilin_host_rules_test host/tests/host_rules_test.cpp)

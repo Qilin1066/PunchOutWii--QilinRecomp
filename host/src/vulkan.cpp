@@ -678,13 +678,17 @@ bool Gpu::pipeline_cache_fits(const void* data, size_t size) const {
 
 namespace {
 constexpr VkMemoryPropertyFlags kCoherentHostMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-Buffer host_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, bool cached) {
+bool memory_full(VkResult r) { return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS; }
+// `may_refuse`: empty where there is no room, instead of the program's end.
+Buffer host_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, bool cached, bool may_refuse = false) {
     Buffer b;
     b.size = size;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = size;
     bci.usage = usage;
-    check(vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer), "vkCreateBuffer");
+    const VkResult made = vkCreateBuffer(gpu.device, &bci, nullptr, &b.buffer);
+    if (may_refuse && memory_full(made)) return {};
+    check(made, "vkCreateBuffer");
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(gpu.device, b.buffer, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -698,9 +702,21 @@ Buffer host_buffer(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, 
                 break;
             }
     }
-    check(vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory), "vkAllocateMemory");
+    const VkResult given = vkAllocateMemory(gpu.device, &mai, nullptr, &b.memory);
+    if (may_refuse && memory_full(given)) {
+        b.memory = VK_NULL_HANDLE;
+        b.destroy(gpu);
+        return {};
+    }
+    check(given, "vkAllocateMemory");
     check(vkBindBufferMemory(gpu.device, b.buffer, b.memory, 0), "vkBindBufferMemory");
-    check(vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "vkMapMemory");
+    const VkResult mapped = vkMapMemory(gpu.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped);
+    if (may_refuse && (memory_full(mapped) || mapped == VK_ERROR_MEMORY_MAP_FAILED)) {
+        b.mapped = nullptr;
+        b.destroy(gpu);
+        return {};
+    }
+    check(mapped, "vkMapMemory");
     return b;
 }
 }  // namespace
@@ -789,6 +805,9 @@ bool image_refused() {
     return first && n >= first && n <= g_refuse_last.load(std::memory_order_relaxed);
 }
 
+Buffer Buffer::try_mapped(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, bool read) {
+    return host_buffer(gpu, size, usage, read, true);
+}
 Buffer Buffer::try_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage) {
     if (image_refused()) return {};
     Buffer b;
@@ -863,7 +882,11 @@ std::vector<uint8_t> read_image(const Gpu& gpu, const Image& image) {
     case VK_FORMAT_A2R10G10B10_UNORM_PACK32: break;
     default: return {};
     }
-    Buffer out = Buffer::host_readable(gpu, VkDeviceSize{image.width} * image.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    Buffer out = Buffer::try_mapped(gpu, VkDeviceSize{image.width} * image.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+    if (!out.size) {  // (a screenshot without the memory for it isn't the game's end)
+        std::fprintf(stderr, "[vulkan] no memory to read a picture of %ux%u back: left out\n", image.width, image.height);
+        return {};
+    }
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     pci.queueFamilyIndex = gpu.family;

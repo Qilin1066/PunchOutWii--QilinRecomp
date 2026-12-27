@@ -177,6 +177,9 @@ struct Buffer {
     static Buffer host_readable(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
     // One in the GPU's own memory, not mapped; empty where there is no room for it (tests: refused as Image::try_create's are).
     static Buffer try_local(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage);
+    // Mapped memory (`read`: for the processor to read); empty, instead of the program's end, where there is no
+    // room for it just now.
+    static Buffer try_mapped(const Gpu& gpu, VkDeviceSize size, VkBufferUsageFlags usage, bool read);
     void destroy(const Gpu& gpu);
 };
 // (Tests: QILIN_REFUSE_IMAGES=<first>[-<last>], or set_refused_images.) The images asked for by

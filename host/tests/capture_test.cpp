@@ -1,10 +1,12 @@
 // A capture's files (capture.hpp): the PNG's structure and checksums read
-// back, and the tar's headers, by an independent reading of each format.
+// back (inflated and unfiltered here), and the tar's headers, by an independent reading of each format.
 #include <array>
 #include <cstdio>
 #include <set>
 #include <thread>
 #include <cstdlib>
+#include <initializer_list>
+#include <utility>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -32,11 +34,99 @@ uint32_t crc_slow(const uint8_t* p, size_t n) {
     }
     return ~c;
 }
+// Inflate (RFC 1951) as far as these PNGs need: stored blocks and the fixed codes. `at`: where the
+// blocks start; `end`: past the last one's bytes.
+bool inflate(const std::vector<uint8_t>& z, size_t at, std::vector<uint8_t>& out, size_t& end) {
+    size_t bit = at * 8;
+    const auto take = [&](unsigned n, uint32_t& v) {
+        v = 0;
+        for (unsigned i = 0; i < n; ++i, ++bit) {
+            if (bit / 8 >= z.size()) return false;
+            v |= uint32_t((z[bit / 8] >> (bit % 8)) & 1) << i;
+        }
+        return true;
+    };
+    // A fixed code, read from its top bit: the literal or length symbol.
+    const auto symbol = [&](uint32_t& s) {
+        uint32_t code = 0, b = 0;
+        for (unsigned n = 1; n <= 9; ++n) {
+            if (!take(1, b)) return false;
+            code = code << 1 | b;
+            if (n == 7 && code <= 0x17) return s = 256 + code, true;
+            if (n == 8 && code >= 0x30 && code <= 0xBF) return s = code - 0x30, true;
+            if (n == 8 && code >= 0xC0 && code <= 0xC7) return s = 280 + code - 0xC0, true;
+            if (n == 9 && code >= 0x190) return s = 144 + code - 0x190, true;
+        }
+        return false;
+    };
+    static const uint16_t lbase[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+    static const uint8_t lextra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+    static const uint16_t dbase[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+    static const uint8_t dextra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+    for (uint32_t last = 0; !last;) {
+        uint32_t type = 0;
+        if (!take(1, last) || !take(2, type)) return false;
+        if (type == 0) {
+            bit = (bit + 7) / 8 * 8;
+            const size_t p = bit / 8;
+            if (p + 4 > z.size()) return false;
+            const uint32_t n = z[p] | uint32_t(z[p + 1]) << 8, inv = z[p + 2] | uint32_t(z[p + 3]) << 8;
+            if ((n ^ inv) != 0xFFFF || p + 4 + n > z.size()) return false;
+            out.insert(out.end(), z.begin() + std::ptrdiff_t(p + 4), z.begin() + std::ptrdiff_t(p + 4 + n));
+            bit = (p + 4 + n) * 8;
+        } else if (type == 1) {
+            for (;;) {
+                uint32_t s = 0, extra = 0, d = 0;
+                if (!symbol(s)) return false;
+                if (s < 256) {
+                    out.push_back(uint8_t(s));
+                    continue;
+                }
+                if (s == 256) break;
+                if (s > 285 || !take(lextra[s - 257], extra)) return false;
+                const size_t length = lbase[s - 257] + extra;
+                uint32_t dcode = 0;
+                for (int i = 0; i < 5; ++i) {
+                    uint32_t b1 = 0;
+                    if (!take(1, b1)) return false;
+                    dcode = dcode << 1 | b1;
+                }
+                if (dcode > 29 || !take(dextra[dcode], d)) return false;
+                const size_t distance = dbase[dcode] + d;
+                if (distance > out.size()) return false;
+                for (size_t i = 0; i < length; ++i) out.push_back(out[out.size() - distance]);
+            }
+        } else {
+            return false;
+        }
+    }
+    end = (bit + 7) / 8;
+    return true;
+}
+// PNG's five filters undone (3 bytes a pixel): the lines' RGB, or nothing if a line is malformed.
+std::vector<uint8_t> unfilter(const std::vector<uint8_t>& raw, uint32_t w, uint32_t h) {
+    const size_t line = size_t{w} * 3;
+    if (raw.size() != (line + 1) * h) return {};
+    std::vector<uint8_t> out(line * h);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t filter = raw[y * (line + 1)];
+        if (filter > 4) return {};
+        for (size_t i = 0; i < line; ++i) {
+            const int left = i >= 3 ? out[y * line + i - 3] : 0, up = y ? out[(y - 1) * line + i] : 0,
+                      corner = i >= 3 && y ? out[(y - 1) * line + i - 3] : 0;
+            const int p = left + up - corner, pa = std::abs(p - left), pb = std::abs(p - up), pc = std::abs(p - corner);
+            const int predicted = filter == 0 ? 0 : filter == 1 ? left : filter == 2 ? up : filter == 3 ? (left + up) / 2
+                                : pa <= pb && pa <= pc ? left : pb <= pc ? up : corner;
+            out[y * line + i] = uint8_t(raw[y * (line + 1) + 1 + i] + predicted);
+        }
+    }
+    return out;
+}
 }  // namespace
 
 int main() {
     using namespace qilin::host;
-    // 300x250: more than one stored block (225,250 bytes of lines).
+    // 300x250: 225,250 bytes of lines, more than deflate's 32 KB window.
     const uint32_t w = 300, h = 250;
     std::vector<uint8_t> rgba(size_t{w} * h * 4);
     for (uint32_t y = 0; y < h; ++y)
@@ -74,28 +164,41 @@ int main() {
     check(chunks_ok && saw_end && pw == w && ph == h, "chunks: IHDR, IDAT, IEND, each CRC right");
     std::vector<uint8_t> raw;
     bool z_ok = z.size() > 6 && z[0] == 0x78 && (z[0] * 256 + z[1]) % 31 == 0;
-    size_t at = 2;
-    for (bool last = false; z_ok && !last;) {
-        if (at + 5 > z.size()) {
-            z_ok = false;
-            break;
-        }
-        last = z[at] == 1;
-        const uint32_t n = z[at + 1] | uint32_t(z[at + 2]) << 8, inv = z[at + 3] | uint32_t(z[at + 4]) << 8;
-        z_ok = (z[at] == 0 || z[at] == 1) && (n ^ inv) == 0xFFFF && at + 5 + n <= z.size();
-        if (z_ok) raw.insert(raw.end(), z.begin() + std::ptrdiff_t(at + 5), z.begin() + std::ptrdiff_t(at + 5 + n));
-        at += 5 + n;
-    }
+    size_t used = 0;
+    z_ok = z_ok && inflate(z, 2, raw, used);
     uint32_t a = 1, b = 0;
     for (uint8_t v : raw) a = (a + v) % 65521, b = (b + a) % 65521;
-    check(z_ok && at + 4 == z.size() && be32(&z[at]) == (b << 16 | a), "the zlib stream: stored blocks and Adler-32");
-    bool pixels = raw.size() == (size_t{w} * 3 + 1) * h;
-    for (uint32_t y = 0; pixels && y < h; y += 37)
-        for (uint32_t x = 0; pixels && x < w; x += 41) {
-            const uint8_t* p = &raw[size_t{y} * (w * 3 + 1)];
-            pixels = p[0] == 0 && p[1 + x * 3] == uint8_t(x) && p[2 + x * 3] == uint8_t(y) && p[3 + x * 3] == uint8_t(x ^ y);
+    check(z_ok && used + 4 == z.size() && be32(&z[used]) == (b << 16 | a), "the zlib stream: deflate blocks and Adler-32");
+    check(z.size() < raw.size() / 2, "the lines are compressed");
+    const std::vector<uint8_t> lines = unfilter(raw, w, h);
+    bool pixels = lines.size() == size_t{w} * 3 * h;
+    for (uint32_t y = 0; pixels && y < h; ++y)
+        for (uint32_t x = 0; pixels && x < w; ++x) {
+            const uint8_t* p = &lines[(size_t{y} * w + x) * 3];
+            pixels = p[0] == uint8_t(x) && p[1] == uint8_t(y) && p[2] == uint8_t(x ^ y);
         }
-    check(pixels, "the lines: unfiltered RGB, as given");
+    check(pixels, "the lines: RGB as given, once unfiltered");
+    {
+        // Noise (no matches, filters of every kind) and a single pixel decode back to the same.
+        std::mt19937 noise(7);
+        for (const auto& [nw, nh] : {std::pair<uint32_t, uint32_t>{97, 61}, {1, 1}, {3, 1}}) {
+            std::vector<uint8_t> px(size_t{nw} * nh * 4);
+            for (uint8_t& v : px) v = uint8_t(noise());
+            const std::vector<uint8_t> p = png_rgb(px, nw, nh);
+            std::vector<uint8_t> zz, out;
+            for (size_t at = 8; at + 12 <= p.size();) {
+                const uint32_t len = be32(&p[at]);
+                if (std::memcmp(&p[at + 4], "IDAT", 4) == 0) zz.insert(zz.end(), p.begin() + std::ptrdiff_t(at + 8), p.begin() + std::ptrdiff_t(at + 8 + len));
+                at += 12 + len;
+            }
+            size_t end = 0;
+            bool same = zz.size() > 2 && inflate(zz, 2, out, end);
+            const std::vector<uint8_t> back = unfilter(out, nw, nh);
+            same = same && back.size() == size_t{nw} * nh * 3;
+            for (size_t i = 0; same && i < size_t{nw} * nh; ++i) same = std::memcmp(&back[i * 3], &px[i * 4], 3) == 0;
+            check(same, "noise and tiny pictures decode back to their pixels");
+        }
+    }
 
     // Named for this run: the sister projects' tests, run at once, wrote and removed one file of that name.
     const std::filesystem::path file =

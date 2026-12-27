@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fstream>
@@ -79,6 +80,9 @@ std::FILE* open_staged_tar(const std::filesystem::path& file, std::filesystem::p
         auto* out = _wfopen(stage.c_str(), L"wbx");
 #else
         auto* out = std::fopen(stage.c_str(), "wbx");
+        // Not kept across an exec, as qilin::rt::open_file's: a reset (restart.cpp) during a capture
+        // left the staging file open, unseen, in the new copy of the game.
+        if (out) (void)fcntl(fileno(out), F_SETFD, FD_CLOEXEC);
 #endif
         if (out || errno != EEXIST) return out;
     }
@@ -195,6 +199,134 @@ std::string capture_archive_name() {
            std::to_string(tick) + "-" + std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
 }
 
+namespace {
+// The fixed codes, each reversed once here (a Huffman code goes in from its top bit), with its length.
+struct Code {
+    uint16_t bits;
+    uint8_t length;
+};
+constexpr Code reversed(uint32_t code, unsigned n) {
+    uint32_t r = 0;
+    for (unsigned i = 0; i < n; ++i) r |= ((code >> i) & 1u) << (n - 1 - i);
+    return {uint16_t(r), uint8_t(n)};
+}
+constexpr std::array<Code, 288> kLiterals = [] {
+    std::array<Code, 288> t{};
+    for (unsigned v = 0; v < 288; ++v)
+        t[v] = v < 144 ? reversed(0x30 + v, 8) : v < 256 ? reversed(0x190 + v - 144, 9) : v < 280 ? reversed(v - 256, 7) : reversed(0xC0 + v - 280, 8);
+    return t;
+}();
+constexpr std::array<Code, 30> kDistances = [] {
+    std::array<Code, 30> t{};
+    for (unsigned d = 0; d < 30; ++d) t[d] = reversed(d, 5);
+    return t;
+}();
+
+// Deflate (RFC 1951) with its fixed codes, over LZ77 matches found through a hash of each three
+// bytes: no tables to send, and a capture's frames (flat menus, sky, letterboxing) shrink to a
+// fraction. Fed in pieces, it keeps the last 32 KB (the farthest a match may reach back) and what
+// is still to be coded.
+class Deflate {
+public:
+    explicit Deflate(std::vector<uint8_t>& out) : out_(out), head_(kHashSize, -1), prev_(kWindow, -1) {
+        put(1, 1), put(1, 2);  // the one block, final; fixed codes
+    }
+    void feed(const uint8_t* p, size_t n) {
+        data_.insert(data_.end(), p, p + n);
+        code(false);
+        // What a match can't reach any more goes (once there's a fair amount of it).
+        if (at_ - base_ > 4 * kWindow) {
+            const size_t drop = at_ - base_ - kWindow;
+            data_.erase(data_.begin(), data_.begin() + std::ptrdiff_t(drop));
+            base_ += drop;
+        }
+    }
+    void finish() {
+        code(true);
+        literal(256);  // the block's end
+        if (count_) out_.push_back(uint8_t(bits_));
+        bits_ = 0, count_ = 0;
+    }
+
+private:
+    static constexpr size_t kWindow = 32768, kHashSize = 1 << 15, kLongest = 258, kChain = 16, kGoodEnough = 64;
+    void put(uint32_t value, unsigned n) {
+        bits_ |= uint64_t{value} << count_;
+        for (count_ += n; count_ >= 8; count_ -= 8) out_.push_back(uint8_t(bits_)), bits_ >>= 8;
+    }
+    void literal(unsigned v) { put(kLiterals[v].bits, kLiterals[v].length); }
+    void match(unsigned length, unsigned distance) {
+        static constexpr uint16_t kLengthBase[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
+                                                     31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+        static constexpr uint8_t kLengthExtra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+        static constexpr uint16_t kDistanceBase[30] = {1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
+                                                       193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+        static constexpr uint8_t kDistanceExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+        unsigned l = 28;
+        while (kLengthBase[l] > length) --l;
+        literal(257 + l);
+        put(length - kLengthBase[l], kLengthExtra[l]);
+        unsigned d = 29;
+        while (kDistanceBase[d] > distance) --d;
+        put(kDistances[d].bits, 5);
+        put(distance - kDistanceBase[d], kDistanceExtra[d]);
+    }
+    size_t hash(size_t at) const {
+        const uint8_t* p = &data_[at - base_];
+        return ((size_t{p[0]} << 10) ^ (size_t{p[1]} << 5) ^ p[2]) & (kHashSize - 1);
+    }
+    void insert(size_t at, size_t end) {
+        if (at + 3 > end) return;
+        const size_t h = hash(at);
+        prev_[at & (kWindow - 1)] = head_[h];
+        head_[h] = static_cast<int64_t>(at);
+    }
+    // Codes what has the longest match's worth after it (all of it at the end).
+    void code(bool last) {
+        const size_t end = base_ + data_.size();
+        while (at_ < end && (last || end - at_ >= kLongest)) {
+            const size_t limit = std::min(end - at_, kLongest);
+            const uint8_t* p = &data_[at_ - base_];
+            size_t best = 0, distance = 0;
+            if (limit >= 3) {
+                int64_t candidate = head_[hash(at_)];
+                for (size_t chain = 0; candidate >= 0 && at_ - size_t(candidate) <= kWindow && chain < kChain; ++chain) {
+                    const uint8_t* q = &data_[size_t(candidate) - base_];
+                    size_t n = 0;
+                    while (n < limit && q[n] == p[n]) ++n;
+                    if (n > best) {
+                        best = n, distance = at_ - size_t(candidate);
+                        if (n >= std::min(limit, kGoodEnough)) break;
+                    }
+                    candidate = prev_[size_t(candidate) & (kWindow - 1)];
+                }
+            }
+            if (best >= 3) {
+                match(unsigned(best), unsigned(distance));
+                for (size_t i = 0; i < best; ++i) insert(at_ + i, end);
+                at_ += best;
+            } else {
+                literal(*p);
+                insert(at_, end);
+                ++at_;
+            }
+        }
+    }
+
+    std::vector<uint8_t>& out_;
+    uint64_t bits_ = 0;
+    unsigned count_ = 0;
+    std::vector<uint8_t> data_;  // the input from base_ on
+    size_t base_ = 0, at_ = 0;   // (positions in the whole input)
+    std::vector<int64_t> head_, prev_;
+};
+
+uint8_t paeth(uint8_t a, uint8_t b, uint8_t c) {
+    const int p = int(a) + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+}  // namespace
+
 std::vector<uint8_t> png_rgb(std::span<const uint8_t> rgba, uint32_t width, uint32_t height) try {
     if (width == 0 || height == 0 || width > 16384 || height > 16384 || size_t{width} * height * 4 != rgba.size()) return {};
     std::vector<uint8_t> png = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};  // "\x89PNG", CR LF, ^Z, LF
@@ -202,38 +334,47 @@ std::vector<uint8_t> png_rgb(std::span<const uint8_t> rgba, uint32_t width, uint
     put32(header, width), put32(header, height);
     header.insert(header.end(), {8, 2, 0, 0, 0});  // 8 bits a channel, RGB, deflate, the one filter set, not interlaced
     chunk(png, "IHDR", header);
-    // Write the stored zlib blocks directly into IDAT, buffering one RGB row
-    // rather than keeping both a full unfiltered image and a second zlib stream.
-    const size_t stride = size_t{width} * 3 + 1;
-    constexpr size_t kBlock = 65535, kAdlerBatch = 5552;
-    size_t remaining = stride * height, block_left = 0;
-    const size_t idat_size = remaining + ((remaining + kBlock - 1) / kBlock) * 5 + 6;
-    png.reserve(png.size() + idat_size + 24);  // IDAT overhead and IEND
-    put32(png, static_cast<uint32_t>(idat_size));
+    // Each line filtered as PNG encoders do (the filter of the five whose bytes, taken as signed,
+    // sum smallest), then deflated, one line at a time. Stored uncompressed, a capture's frames were
+    // 2.7 MB each at 1280x720, and an archive of a few too large for most bug trackers to take.
+    const size_t line = size_t{width} * 3, stride = line + 1;
+    png.reserve(png.size() + stride * height / 4 + 64);
+    put32(png, 0);  // IDAT's length, filled in below
     const size_t idat = png.size();
     png.insert(png.end(), {'I', 'D', 'A', 'T', 0x78, 0x01});
-    std::vector<uint8_t> row(stride);
+    Deflate deflate(png);
+    std::vector<uint8_t> above(line, 0), here(line), trial(stride), best(stride);
     uint32_t a = 1, b = 0;
     for (uint32_t y = 0; y < height; ++y) {
-        const uint8_t* line = rgba.data() + size_t{y} * width * 4;
-        uint8_t* out = row.data() + 1;  // first byte is filter 0
-        for (uint32_t x = 0; x < width; ++x, out += 3, line += 4) out[0] = line[0], out[1] = line[1], out[2] = line[2];
-        for (size_t i = 0; i < stride;) {
-            if (!block_left) {
-                block_left = std::min(remaining, kBlock);
-                remaining -= block_left;
-                png.insert(png.end(), {uint8_t(remaining == 0), uint8_t(block_left), uint8_t(block_left >> 8),
-                                       uint8_t(~block_left), uint8_t(~block_left >> 8)});
+        const uint8_t* source = rgba.data() + size_t{y} * width * 4;
+        for (uint32_t x = 0; x < width; ++x) here[size_t{x} * 3] = source[x * 4], here[size_t{x} * 3 + 1] = source[x * 4 + 1], here[size_t{x} * 3 + 2] = source[x * 4 + 2];
+        uint64_t best_cost = ~uint64_t{0};
+        for (uint8_t filter = 0; filter < 5; ++filter) {
+            trial[0] = filter;
+            uint64_t cost = 0;
+            for (size_t i = 0; i < line; ++i) {
+                const uint8_t left = i >= 3 ? here[i - 3] : 0, up = above[i], corner = i >= 3 ? above[i - 3] : 0;
+                const uint8_t predicted = filter == 0 ? 0 : filter == 1 ? left : filter == 2 ? up
+                                        : filter == 3 ? uint8_t((unsigned(left) + up) / 2) : paeth(left, up, corner);
+                const uint8_t v = uint8_t(here[i] - predicted);
+                trial[i + 1] = v;
+                cost += v < 128 ? v : 256u - v;
             }
-            const size_t count = std::min({stride - i, block_left, kAdlerBatch});
-            png.insert(png.end(), row.data() + i, row.data() + i + count);
-            block_left -= count;
-            const size_t end = i + count;
-            for (; i < end; ++i) a += row[i], b += a;
+            if (cost < best_cost) best_cost = cost, best.swap(trial);
+        }
+        for (size_t i = 0; i < stride;) {
+            const size_t end = std::min(stride, i + 5552);  // (Adler-32's sums stay in 32 bits)
+            for (; i < end; ++i) a += best[i], b += a;
             a %= 65521, b %= 65521;
         }
+        deflate.feed(best.data(), stride);
+        above.swap(here);
     }
+    deflate.finish();
     put32(png, b << 16 | a);
+    const size_t length = png.size() - idat - 4;
+    if (length > 0x7FFFFFFFu) return {};
+    for (int i = 0; i < 4; ++i) png[idat - 4 + size_t(i)] = uint8_t(length >> (24 - 8 * i));
     put32(png, crc32(png.data() + idat, png.size() - idat));
     chunk(png, "IEND", {});
     return png;

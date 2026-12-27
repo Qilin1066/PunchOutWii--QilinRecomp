@@ -70,6 +70,10 @@ bool FileWorker::wait(std::chrono::milliseconds limit) {
     return idle_.wait_for(hold, limit, done);
 }
 
+size_t FileWorker::waiting() {
+    const std::lock_guard hold(mutex_);
+    return jobs_.size() + (running_ ? 1 : 0);
+}
 bool FileWorker::busy() {
     const std::lock_guard hold(mutex_);
     return !jobs_.empty() || running_;

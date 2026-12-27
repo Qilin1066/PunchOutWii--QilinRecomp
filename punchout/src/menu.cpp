@@ -658,15 +658,16 @@ bool Menu::key_bound(const char* name) const {
 // the data folder's screenshots/, named for the moment ("Punch-Out 2026-12-22 18-04-05.png", with
 // " (2)" and on for more in one second). Said where the hint goes.
 void Menu::screenshot() {
-    std::vector<uint8_t> rgba;
+    if (qilin::rt::file_worker().waiting() >= 8) {  // (33 MB each at 4K)
+        notify("The disk is still busy with the last screenshots.", 4000);
+        return;
+    }
+    std::vector<uint8_t> picture;
     uint32_t w = 0, h = 0;
-    if (!frame_source_ || !frame_source_(rgba, w, h)) {
+    if (!frame_source_ || !frame_source_(picture, w, h) || w == 0 || h == 0 || picture.size() < size_t(w) * h * 4) {
         notify("No picture to take a screenshot of yet.", 4000);
         return;
     }
-    const std::filesystem::path dir = folder_ / "screenshots";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
     const std::time_t now = std::time(nullptr);
     std::tm local{};
 #if defined(_WIN32)
@@ -676,18 +677,23 @@ void Menu::screenshot() {
 #endif
     char stamp[32] = "unknown time";
     if (converted) std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &local);
-    std::string error;
-    for (unsigned n = 1; n <= 99; ++n) {
-        const std::string name = std::string("Punch-Out ") + stamp + (n > 1 ? " (" + std::to_string(n) + ")" : std::string()) + ".png";
-        const std::filesystem::path file = dir / qilin::native_path(name);
-        const host::NewPng result = host::save_new_png(file, w, h, rgba.data(), error);
-        if (result == host::NewPng::kept) continue;  // (one already so named)
-        if (result == host::NewPng::written) notify("Screenshot: " + qilin::utf8_path(file), 6000);
-        else notify("The screenshot couldn't be written: " + error, 10000);
-        qilin::rt::log("%s", banner_.c_str());
-        return;
-    }
-    notify("The screenshot couldn't be written: too many in one second.", 6000);
+    qilin::rt::file_worker().post([rgba = std::move(picture), w, h, dir = folder_ / "screenshots",
+                                   base = std::string("Punch-Out") + " " + stamp, mailbox = mailbox_] {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        std::string error = "too many in one second", said;
+        for (unsigned n = 1; n <= 99; ++n) {
+            const std::filesystem::path file = dir / qilin::native_path(base + (n > 1 ? " (" + std::to_string(n) + ")" : std::string()) + ".png");
+            const host::NewPng result = host::save_new_png(file, w, h, rgba.data(), error);
+            if (result == host::NewPng::kept) continue;  // (one already so named)
+            if (result == host::NewPng::written) said = "Screenshot: " + qilin::utf8_path(file);
+            break;
+        }
+        const bool ok = !said.empty();
+        if (!ok) said = "The screenshot couldn't be written: " + error;
+        qilin::rt::log("%s", said.c_str());
+        mailbox->post(said, ok ? 6000 : 10000);
+    });
 }
 
 void Menu::finish_pending_capture() {

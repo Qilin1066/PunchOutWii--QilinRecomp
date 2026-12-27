@@ -1933,11 +1933,22 @@ bool Display::present(uint32_t width, uint32_t height, const uint8_t* rgba, floa
     const VkDeviceSize bytes = VkDeviceSize{width} * height * 4;
     if (d.staging.size < bytes) {
         d.staging.destroy(d.gpu);
-        d.staging = Buffer::host_visible(d.gpu, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        d.staging = Buffer::try_mapped(d.gpu, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false);
+        if (!d.staging.size) {  // no memory for it just now: this picture is left out, the next tries again
+            if (!d.last_image) d.shown_any = false;  // (nothing left to show again)
+            d.counting = false;
+            return false;
+        }
     }
     if (d.frame.width != width || d.frame.height != height) {
         d.frame.destroy(d.gpu);
-        d.frame = Image::create(d.gpu, width, height, kFrameFormat, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        d.frame = Image::try_create(d.gpu, width, height, kFrameFormat, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        if (!d.frame.image) {
+            d.frame = {};
+            if (!d.last_image) d.shown_any = false;
+            d.counting = false;
+            return false;
+        }
     }
     std::memcpy(d.staging.mapped, rgba, bytes);
     const bool shown = d.show(VK_NULL_HANDLE, VK_NULL_HANDLE, width, height, aspect, lines);

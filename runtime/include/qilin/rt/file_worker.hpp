@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -30,6 +31,8 @@ public:
     // worker's own thread) it returns false at once rather than wait for itself.
     bool wait(std::chrono::milliseconds limit = std::chrono::milliseconds::max());
     bool busy();  // a job queued or running
+    // How many wait or run: on a disk that has stopped answering, what holds much memory isn't added to them.
+    size_t waiting();
 
 private:
     void run();
