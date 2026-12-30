@@ -1640,7 +1640,7 @@ int main(int argc, char** argv) {
             lose_at.push_back(seconds);
         }
     // The player's key or button for the sound: true once a press, not while the menu is open (it has its own box).
-    auto mute_pressed = [&, was = false]() mutable {
+    auto mute_pressed = [&, key = punchout::Press()]() mutable {
         bool on = false;
         if (display && menu && !settings.controls[punchout::kCtlMute].empty()) {
             const uint32_t held = display->buttons();
@@ -1649,7 +1649,7 @@ int main(int argc, char** argv) {
                       : b.kind == punchout::Binding::kKey ? display->key_down(display->key_code(b.key.c_str()))
                                                  : (held & (b.pad ? b.pad : qilin::host::kPadClick)) != 0;
         }
-        const bool now = on && !std::exchange(was, on);
+        const bool now = key.look(on);  // (at every look: it is to see the key let go as well)
         return now && !menu->is_active();
     };
     if (display) qilin::host::throw_lost(true);

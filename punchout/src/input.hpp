@@ -28,6 +28,19 @@ private:
     uint64_t since_ms_ = 0;
 };
 
+// A key or button that does its thing once a press: `down` at every look, true at the look that finds it newly down.
+class Press {
+public:
+    bool look(bool down) {
+        const bool before = down_;
+        down_ = down;
+        return down && !before;
+    }
+
+private:
+    bool down_ = false;
+};
+
 // A remote's motor as the game sets it. One put on and off again between two looks of the main thread (a short
 // knock) is still given on once: only the last value was looked at, and the knock was never felt.
 class Motor {

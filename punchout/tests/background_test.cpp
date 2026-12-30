@@ -62,6 +62,9 @@ int main() {
         check(l.look(true, 1000) && l.look(true, 2400) && l.look(true, 2500) && !l.look(true, 2510), "a button that never rests is played with after a moment");
         l.ask(), (void)l.look(true, 3000), l.ask();
         check(l.look(true, 9000) && l.waiting(), "the moment begins when the menu has closed");
+        punchout::Press key;
+        const bool first = key.look(true), held_on = key.look(true) || key.look(false);
+        check(first && !held_on && key.look(true) && !key.look(true), "a key counts once a press, and again at the next one");
         punchout::Motor m;
         check(!m.take(), "a motor at rest");
         m.store(true), m.store(false);
