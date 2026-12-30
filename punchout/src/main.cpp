@@ -1324,16 +1324,14 @@ int main(int argc, char** argv) {
     bool closing_away = false;    // closed there (Android: swiped away): it ends once that is so
 #endif
     bool end_now = false;  // (iOS, Android: it is)
-    // The program ended with the menu open over a game in the middle of a save (several calls, the game parked between
-    // them): the menu closes and the game runs on until it is done, `most` at the longest. Ended there, the save was
-    // left half made. False: nothing to wait for.
+    // The program ended with the game in the middle of a save (several calls; the menu, the Pause key or pause_unfocused
+    // may have parked it between them): what holds the game goes, and it runs on until the save is done, `most` at the
+    // longest. Ended there, the save was left half made. False: nothing to wait for.
     std::optional<std::chrono::steady_clock::time_point> save_deadline;
     const auto finish_save_first = [&](std::chrono::milliseconds most) {
-        if (save_deadline || !menu || !(menu->is_active() || menu->restarting()) || (display && display->in_background()) ||
-            !punchout::save_under_way(std::chrono::milliseconds(500)))
-            return false;
+        if (save_deadline || (display && display->in_background()) || !punchout::save_under_way(std::chrono::milliseconds(500))) return false;
         rt::log("closing while the game is saving: it finishes first");
-        menu->close_now();
+        if (menu && (menu->is_active() || menu->restarting() || menu->player_paused())) menu->close_now();
         save_deadline = std::chrono::steady_clock::now() + most;
         return true;
     };
@@ -1851,11 +1849,7 @@ int main(int argc, char** argv) {
             menu->tick();
             // A save that couldn't be written (nand.cpp): on screen, with what to do about it.
             if (const std::string warning = punchout::take_save_warning(); !warning.empty()) menu->notify(warning, 30000);
-            if (static bool away = false; punchout::disc_folder_away() != away) {
-                away = !away;
-                if (away) menu->notify("The game's files can't be reached (a drive or network that went away?). The game waits for them.", 86'400'000);  // (until they are back)
-                else menu->notify("The game's files are back.", 3000);
-            }
+            menu->disc_away(punchout::disc_folder_away());
             if (renderer)
                 if (const std::string notice = renderer->take_notice(); !notice.empty()) menu->notify(notice, 20000);
 #if defined(QILIN_ANDROID)
@@ -1908,7 +1902,8 @@ int main(int argc, char** argv) {
         // its sound paused) as for the menu, the last picture kept on screen; back when it has the
         // focus again (the controls held then are let go first).
         if (display && display->sdl_window()) {
-            const bool away = settings.pause_unfocused && !display->focused() && !punchout::replay();
+            // (Not while a save is let finish before the end or a restart: it never would.)
+            const bool away = settings.pause_unfocused && !display->focused() && !punchout::replay() && !save_deadline && !(menu && menu->restarting());
             if (away != focus_paused) {
                 focus_paused = away;
                 punchout::request_focus_pause(away);

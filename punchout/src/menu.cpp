@@ -439,6 +439,16 @@ void Menu::toggle() {
     }
 }
 
+void Menu::close_now() {
+    restart_wait_.cancel();
+    if (player_paused_) {  // (the Pause key's pause goes too)
+        player_paused_ = false;
+        request_player_pause(false);
+        banner_until_ = 0;
+    }
+    close();
+}
+
 void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
@@ -621,7 +631,8 @@ bool Menu::take_capture_frame() {
 // The game's save folder copied whole to save-exports/Punch-Out save <date> <time> in the data folder.
 std::string Menu::export_save() {
     namespace fs = std::filesystem;
-    const fs::path from = folder_ / "nand" / "title" / "00010000" / "52375050";
+    const fs::path folder = qilin::long_folder(folder_);  // (a copy's names are longer than the save's own)
+    const fs::path from = folder / "nand" / "title" / "00010000" / "52375050";
     std::error_code ec;
     if (!fs::is_directory(from, ec)) return "There's no save yet (the game makes one the first time it saves).";
     const std::time_t now = std::time(nullptr);
@@ -636,11 +647,12 @@ std::string Menu::export_save() {
     fs::path to;
     for (unsigned n = 1; n <= 99 && to.empty(); ++n) {
         const fs::path candidate =
-            folder_ / "save-exports" / qilin::native_path(std::string("Punch-Out save ") + stamp + (n > 1 ? " (" + std::to_string(n) + ")" : ""));
+            folder / "save-exports" / qilin::native_path(std::string("Punch-Out save ") + stamp + (n > 1 ? " (" + std::to_string(n) + ")" : ""));
         if (!fs::exists(candidate, ec)) to = candidate;
     }
     if (to.empty()) return "The save couldn't be copied: too many copies in one second.";
     fs::create_directories(to.parent_path(), ec);
+    const fs::path shown = folder_ / "save-exports" / to.filename();
     // Into a folder of its own first, then given its name: a copy cut short is never taken for a whole one.
     const fs::path partial = fs::path(to).concat(".part");
     fs::remove_all(partial, ec);
@@ -650,10 +662,10 @@ std::string Menu::export_save() {
     if (ec) {
         std::error_code ignored;
         fs::remove_all(partial, ignored);
-        return "The save couldn't be copied to " + qilin::utf8_path(to) + ": " + ec.message();
+        return "The save couldn't be copied to " + qilin::utf8_path(shown) + ": " + ec.message();
     }
     qilin::rt::log("save copied to %s", qilin::utf8_path(to).c_str());
-    return "The save is copied to " + qilin::utf8_path(to) + ". To use it on another computer, copy its folders into nand/title/00010000/52375050 in that one's data folder.";
+    return "The save is copied to " + qilin::utf8_path(shown) + ". To use it on another computer, copy its folders into nand/title/00010000/52375050 in that one's data folder.";
 }
 
 bool Menu::key_bound(const char* name) const {
@@ -912,7 +924,7 @@ void Menu::live_input() {
     if (tested_pads_ && test_b_since_ && SDL_GetTicks() - test_b_since_ >= 1000) ImGui::SetNextItemOpen(false);
     if (!ImGui::TreeNode("Test the controllers")) return;
     testing_pads_ = true;
-    ImGui::TextDisabled("Every button can be tried here. Hold B for a second to end the test.");
+    ImGui::TextDisabled("Every button can be tried here. Hold B (Circle on a PlayStation controller) for a second to end the test.");
     int n = 0;
     SDL_JoystickID* const ids = SDL_GetGamepads(&n);
     if (n == 0) ImGui::TextDisabled("None connected.");
@@ -1554,6 +1566,15 @@ void Menu::display_page() {
         s_.hide_cursor = d.hide_cursor, s_.pause_unfocused = d.pause_unfocused;
         display_.set_picture(picture_of(s_));
     }
+}
+
+// The one notice there is may be replaced (the sound's key, a battery running low) or cleared (the Pause key).
+void Menu::disc_away(bool away) {
+    if (away && (!disc_away_ || SDL_GetTicks() >= banner_until_))
+        notify("The game's files can't be reached (a drive or network that went away?). The game waits for them.", 86'400'000);
+    else if (!away && disc_away_)
+        notify("The game's files are back.", 3000);
+    disc_away_ = away;
 }
 
 void Menu::restart_when_saved() {
