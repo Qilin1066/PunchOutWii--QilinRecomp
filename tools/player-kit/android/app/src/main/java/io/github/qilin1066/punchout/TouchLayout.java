@@ -34,7 +34,7 @@ final class TouchLayout {
     // them half a thumb wide. Android advises 48 dp for one, so there they keep that and stand closer together.
     private static final float NARROW = .7f;
     final float scale;
-    private final float areaLeft, areaTop, areaWidth, areaHeight;
+    private final float areaLeft, areaTop, areaWidth, areaHeight, density;
     final Button stick, tap;
     final Button[] buttons;
     private final Map<Integer, Pointer> pointers = new HashMap<>();
@@ -47,6 +47,7 @@ final class TouchLayout {
         this(width, height, density, left, top, right, bottom, 100);
     }
     TouchLayout(float width, float height, float density, float left, float top, float right, float bottom, int size) {
+        this.density = density;
         areaLeft = left;
         areaTop = top;
         areaWidth = width - left - right;
@@ -119,6 +120,13 @@ final class TouchLayout {
     void moveButton(Button control, float x, float y) {
         control.x = inside(x, areaLeft, areaWidth, control.radius);
         control.y = inside(y, areaTop, areaHeight, control.radius);
+        // Clear of the game's Settings button (GameActivity: 96 x 48 dp, 8 dp down and 12 dp in from the top right),
+        // which lies over the controls and took their touches: beside it or under it, whichever is nearer.
+        float r = control.radius + 1, beside = areaLeft + areaWidth - 108 * density - r, under = areaTop + 56 * density + r;
+        if (control.x <= beside || control.y >= under) return;
+        boolean left = beside - r >= areaLeft, down = under + r <= areaTop + areaHeight;
+        if (left && (!down || control.x - beside <= under - control.y)) control.x = beside;
+        else if (down) control.y = under;
     }
 
     String placesWith(String places, Button control) {

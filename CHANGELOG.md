@@ -16,7 +16,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: choose where each touch control sits before playing.
 - Android: "Feel each press" in the app gives a short vibration as a finger reaches a touch button (off unless you choose it).
 - On iPad, Low Power Mode can reduce optional frames.
-- Disc reads wait briefly and resume if a disconnected drive comes back.
+- The game waits for the disc's folder when its drive goes away, and goes on once it is back.
 - Windows: saving works in a data folder with a long path; every save after the first was refused there.
 - The game goes on when there is too little memory to keep its compiled pipelines.
 
