@@ -693,6 +693,9 @@ int main() try {
         punchout::Settings s = punchout::default_settings();
         check(punchout::apply_preset(s, "desktop") && s.scale == 0 && s.anisotropy == 16 && s.msaa == 4, "the desktop preset");
         check(punchout::apply_preset(s, "low-end") && s.scale == 1 && s.anisotropy == 1 && s.msaa == 1 && s.true_color, "the low-end preset");
+        s.vsync = false, s.frame_rate = punchout::FrameRate::display, s.fsr3 = punchout::Fsr3::native, s.fsr3_frame_generation = true;
+        check(punchout::apply_preset(s, "low-end") && s.frame_rate == punchout::FrameRate::original && s.fsr3 == punchout::Fsr3::off &&
+                  !s.fsr3_frame_generation && !s.vsync, "low-end: nothing drawn between frames; vsync as the player has it");
         check(!punchout::apply_preset(s, "ultra"), "no other preset");
         const auto pads = [&](punchout::Control c) {
             std::vector<uint32_t> out;

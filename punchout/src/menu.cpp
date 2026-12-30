@@ -304,7 +304,7 @@ bool Menu::handle(const void* event) {
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
                                              e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_,
+                                             display_.focused() && !peek_ && !preview_input_.waiting() && capture_ < 0 && !wait_release_ && !testing_pads_,
                                              SDL_GetTicks());
     }
     if (capture_ >= 0 && lost_focus) {
@@ -439,7 +439,7 @@ void Menu::toggle() {
 void Menu::close() {
     if (open_) save();
     if (open_) ImGui::SetWindowFocus(nullptr);
-    open_ = opening_ = peek_ = false;
+    open_ = opening_ = peek_ = testing_pads_ = false;
     preview_input_.clear();
     capture_ = -1;
     drawn_ = false;
@@ -546,7 +546,7 @@ void Menu::tick() {
         // in, a note's end); its last drawing stays. Drawn at the display's rate all the time it was open,
         // it kept a phone or handheld as busy as the game does.
         const uint64_t now = SDL_GetTicks();
-        const bool busy = capture_ >= 0 || wait_release_ || quit_ || close_asked_ || frames_wanted_ || focus_next_ || !drawn_ ||
+        const bool busy = capture_ >= 0 || wait_release_ || quit_ || close_asked_ || frames_wanted_ || focus_next_ || !drawn_ || testing_pads_ ||
                           display_.buttons_for_menu() != 0 || SDL_GetMouseState(nullptr, nullptr) != 0;
         if (busy) active_ms_ = now;
         if (now - active_ms_ > kRestAfterMs && now - built_ms_ < kRestingMs) return;
@@ -555,7 +555,7 @@ void Menu::tick() {
         qilin::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
-        if (!display_.focused() || peek_ || preview_input_.waiting())
+        if (!display_.focused() || peek_ || preview_input_.waiting() || testing_pads_)
             ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
         ImGui::NewFrame();
         if (!peek_) draw_menu();
@@ -820,6 +820,7 @@ void Menu::draw_hint() {
 }
 
 void Menu::draw_menu() {
+    tested_pads_ = std::exchange(testing_pads_, false);  // (live_input says so again)
     ImVec2 at, size;
     usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
     ImGui::SetNextWindowPos(at);
@@ -881,9 +882,33 @@ void Menu::toggle_mute() {
     notify(s_.muted ? "Sound off." : "Sound on.", 2000);
 }
 
-// Each controller as it is now: the sticks, the triggers, the buttons held (by the settings file's names).
+namespace {
+// A button as the list of controls calls it (SDL's own word for one it doesn't know).
+const char* button_called(SDL_GamepadButton b) {
+    static constexpr std::pair<SDL_GamepadButton, uint32_t> kBits[] = {
+        {SDL_GAMEPAD_BUTTON_DPAD_UP, host::kPadUp}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, host::kPadDown},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, host::kPadLeft}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, host::kPadRight},
+        {SDL_GAMEPAD_BUTTON_START, host::kPadStart}, {SDL_GAMEPAD_BUTTON_BACK, host::kPadBack}, {SDL_GAMEPAD_BUTTON_GUIDE, host::kPadGuide},
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, host::kPadLB}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, host::kPadRB},
+        {SDL_GAMEPAD_BUTTON_LEFT_STICK, host::kPadL3}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, host::kPadR3}, {SDL_GAMEPAD_BUTTON_MISC1, host::kPadMisc},
+        {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, host::kPadP1}, {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, host::kPadP2},
+        {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, host::kPadP3}, {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, host::kPadP4}, {SDL_GAMEPAD_BUTTON_TOUCHPAD, host::kPadTouchpad}};
+    for (const auto& [button, bit] : kBits)
+        if (button == b) return pad_button_name(bit);
+    return SDL_GetGamepadStringForButton(b);
+}
+}  // namespace
+
+// Each controller as it is now: the sticks, the triggers, the buttons held (as the list of controls calls them).
 void Menu::live_input() {
+    // While it is open the controllers don't work the menu (testing_pads_, in tick and handle): every button can be
+    // tried. The keyboard, the mouse and touch still do; on a controller B held for a second ends it.
+    if (!(display_.buttons_for_menu() & host::kPadB)) test_b_since_ = 0;
+    else if (!test_b_since_) test_b_since_ = SDL_GetTicks();
+    if (tested_pads_ && test_b_since_ && SDL_GetTicks() - test_b_since_ >= 1000) ImGui::SetNextItemOpen(false);
     if (!ImGui::TreeNode("Test the controllers")) return;
+    testing_pads_ = true;
+    ImGui::TextDisabled("Every button can be tried here. Hold B for a second to end the test.");
     int n = 0;
     SDL_JoystickID* const ids = SDL_GetGamepads(&n);
     if (n == 0) ImGui::TextDisabled("None connected.");
@@ -896,7 +921,7 @@ void Menu::live_input() {
         const SDL_PowerState power = SDL_GetGamepadPowerInfo(pad, &charge);
         if (charge >= 0 && power != SDL_POWERSTATE_NO_BATTERY) {
             ImGui::SameLine();
-            ImGui::TextDisabled(power == SDL_POWERSTATE_ON_BATTERY ? "battery %d%%" : "battery %d%%, charging", charge);
+            ImGui::TextDisabled(power == SDL_POWERSTATE_CHARGING ? "battery %d%%, charging" : "battery %d%%", charge);
         }
         std::string held;
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b) {
@@ -911,7 +936,7 @@ void Menu::live_input() {
                 case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: called = "Circle"; break;
                 case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: called = "Square"; break;
                 case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: called = "Triangle"; break;
-                default: called = SDL_GetGamepadStringForButton(SDL_GamepadButton(b)); break;
+                default: called = button_called(SDL_GamepadButton(b)); break;
             }
             held += std::string(held.empty() ? "" : ", ") + (called ? called : "?");
         }

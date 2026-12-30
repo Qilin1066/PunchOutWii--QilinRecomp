@@ -164,6 +164,8 @@ private:
     uint64_t capture_until_ = 0;
     uint32_t capture_held_ = 0;  // held inputs to ignore during capture, or wait for after it
     bool wait_release_ = false;  // after a pad button was taken: gamepad navigation back once it's let go
+    bool testing_pads_ = false, tested_pads_ = false;  // "Test the controllers" is open (in this drawing, in the last)
+    uint64_t test_b_since_ = 0;                        // B held there since (SDL_GetTicks; 0: not)
     std::string note_;           // said under the table (what moved where)
     bool restore_pending_ = false;
     std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)

@@ -14,6 +14,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Load PNG images with short repeating patterns faster.
 - An interrupted save restoration can finish after its staged file has been moved.
 - Android: choose where each touch control sits before playing.
+- Android: uninstalling the app offers to keep its saves.
+- The presets leave vsync as you set it, and Low-end turns off FSR 3 and pictures between frames.
 - Android: "Feel each press" in the app gives a short vibration as a finger reaches a touch button (off unless you choose it).
 - On iPad, Low Power Mode can reduce optional frames.
 - The game waits for the disc's folder when its drive goes away, and goes on once it is back.
@@ -23,7 +25,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Sound off and on: a box beside the volume, and a key or button of your choice (Controls page, "Sound off and on"). The volume stays as it is.
 - Sound: mono, a left and right balance, and a night mode that makes loud moments quieter and quiet ones louder.
 - The picture's brightness, contrast, gamma and saturation can be set, and colours that red-weak, green-weak or blue-weak eyes confuse moved apart ("Colours" on the Display page). As it comes, the picture is the game's own.
-- "Test the controllers" on the Controls page shows each controller's sticks, triggers, buttons and battery as they arrive.
+- "Test the controllers" on the Controls page shows each controller's sticks, triggers, buttons and battery as they arrive. Every button can be tried there; hold B for a second to end it.
 - "Least delay" on the Display page sets the shortest way from a press to the picture.
 - F3's frame times say when the graphics card or the processor is the limit, and what helps.
 - Pictures between the game's frames come evenly at every refresh rate, 90, 144 and 165 Hz too. A graphics card that can't draw them all draws every second or third, and all of them again when it can.

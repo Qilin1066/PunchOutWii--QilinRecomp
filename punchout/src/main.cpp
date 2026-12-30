@@ -1580,6 +1580,7 @@ int main(int argc, char** argv) {
             if (waited == qilin::host::Display::CardWait::Closed) {
                 rt::log("closed, or asked to end, while waiting for the graphics driver");
                 follow_window();
+                (void)rt::wait_for_files(std::chrono::seconds(1));  // (an earlier save still queued isn't written over this one)
                 if (!punchout::save_settings(data, settings)) rt::log("the settings can't be saved");
                 punchout::finish_saves();
                 finish_dumps();

@@ -103,6 +103,7 @@
 {"Least delay", {"Geringste Verzögerung", "Délai minimal", "Menor retardo", "Ritardo minimo"}},
 {"The shortest way from a press to the picture: no vsync (the picture may tear) and none drawn between the game's frames.", {"Der kürzeste Weg vom Tastendruck zum Bild: kein Vsync (das Bild kann reißen) und keine Zwischenbilder.", "Le plus court chemin d'une pression à l'image : pas de vsync (l'image peut se déchirer) ni d'images intermédiaires.", "El camino más corto de la pulsación a la imagen: sin vsync (la imagen puede cortarse) ni imágenes intermedias.", "La via più breve dalla pressione all'immagine: niente vsync (l'immagine può spezzarsi) né immagini intermedie."}},
 {"Test the controllers", {"Controller testen", "Tester les manettes", "Probar los mandos", "Prova i controller"}},
+{"Every button can be tried here. Hold B for a second to end the test.", {"Hier lässt sich jede Taste ausprobieren. B eine Sekunde halten beendet den Test.", "Tous les boutons peuvent être essayés ici. Maintenez B une seconde pour finir le test.", "Aquí se puede probar cada botón. Mantén B un segundo para terminar la prueba.", "Qui si può provare ogni pulsante. Tieni premuto B per un secondo per finire la prova."}},
 {"None connected.", {"Keiner angeschlossen.", "Aucune connectée.", "Ninguno conectado.", "Nessuno collegato."}},
 {"battery {0}%", {"Batterie {0}%", "batterie {0}%", "batería {0}%", "batteria {0}%"}},
 {"battery {0}%, charging", {"Batterie {0}%, lädt", "batterie {0}%, en charge", "batería {0}%, cargando", "batteria {0}%, in carica"}},
