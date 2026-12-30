@@ -360,9 +360,9 @@ int main() {
         write_live("one");
         const bool first = punchout::backup_save(root / "nand", live, error);
         write_live("two");
-        const bool second = punchout::backup_save(deep / "nand", deep / "nand" / "title" / "game" / "save.dat", error);
+        const bool again = punchout::backup_save(deep / "nand", deep / "nand" / "title" / "game" / "save.dat", error);
         const auto list = punchout::save_backups(deep);
-        check(first && second && list.size() == 2, "a long data folder: each save's copy is kept, whichever way it is named");
+        check(first && again && list.size() == 2, "a long data folder: each save's copy is kept, whichever way it is named");
         write_live("three");
         const bool chosen = list.size() == 2 && punchout::request_save_restore(deep, deep / list.back().file.lexically_relative(root), error);
         const bool applied = chosen && punchout::apply_save_restore(deep, error);
