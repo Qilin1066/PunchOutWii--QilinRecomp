@@ -1329,7 +1329,7 @@ int main(int argc, char** argv) {
     // left half made. False: nothing to wait for.
     std::optional<std::chrono::steady_clock::time_point> save_deadline;
     const auto finish_save_first = [&](std::chrono::milliseconds most) {
-        if (save_deadline || !menu || !menu->is_active() || (display && display->in_background()) ||
+        if (save_deadline || !menu || !(menu->is_active() || menu->restarting()) || (display && display->in_background()) ||
             !punchout::save_under_way(std::chrono::milliseconds(500)))
             return false;
         rt::log("closing while the game is saving: it finishes first");
@@ -1558,7 +1558,8 @@ int main(int argc, char** argv) {
         display->rumble(false);
         // (A player who had paused finds the menu open over the game, not the game gone on without them.)
         const bool was_paused = menu && (menu->is_active() || menu->player_paused());
-        if (menu && menu->is_active()) menu->close_now();
+        const bool restarting = menu && menu->restarting();  // (the game's save is waited for below)
+        if (menu && (menu->is_active() || restarting)) menu->close_now();
         punchout::request_player_pause(false);  // (the Pause key's pause goes with its menu)
         const auto pass_until = [&](std::chrono::seconds most, const auto& done) {
             const auto end = std::chrono::steady_clock::now() + most;
@@ -1580,6 +1581,7 @@ int main(int argc, char** argv) {
         menu.reset();
         if (display) display->set_pipeline_cache(VK_NULL_HANDLE);
         renderer.reset();
+        if (restarting) punchout::restart_program();
         // The driver may be away for a while (being updated): the window waits for it, and can be closed.
         if (display && losses.size() < kLosses) {
             main_doing("waiting for a graphics card after the device was lost");

@@ -4,6 +4,7 @@
 // better wording is a change here alone.)
 
 // The pages.
+{"The game finishes its save, then starts again.", {"Das Spiel speichert noch fertig und startet dann neu.", "Le jeu termine sa sauvegarde, puis redémarre.", "El juego termina de guardar y luego se reinicia.", "Il gioco finisce di salvare, poi si riavvia."}},
 {"it can't be written (a read-only or full folder?)", {"es kann nicht geschrieben werden (Ordner schreibgeschützt oder voll?)", "impossible à écrire (dossier en lecture seule ou plein ?)", "no se puede escribir (¿carpeta de solo lectura o llena?)", "non si può scrivere (cartella in sola lettura o piena?)"}},
 {"it is left as it was this run (it couldn't be read or backed up at the start)", {"es bleibt diesmal, wie es war (am Anfang nicht lesbar oder nicht zu sichern)", "il reste tel quel cette fois (il n'a pas pu être lu ou copié au démarrage)", "se deja como estaba esta vez (no se pudo leer o copiar al empezar)", "resta com'era questa volta (non si è potuto leggere o copiare all'avvio)"}},
 {"Pause", {"Pause", "Pause", "Pausa", "Pausa"}},

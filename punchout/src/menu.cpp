@@ -3,6 +3,7 @@
 
 #include <utility>
 #include <array>
+#include <chrono>
 #include <cmath>
 
 #include <SDL3/SDL.h>
@@ -18,6 +19,7 @@
 #include <system_error>
 #include <vector>
 
+#include "boot.hpp"
 #include "build.hpp"
 #include "interp.hpp"
 #include "menu_language.hpp"
@@ -422,6 +424,7 @@ bool Menu::handle(const void* event) {
 }
 
 void Menu::toggle() {
+    if (restart_wait_.on()) return;  // (the game is about to start again)
     if (open_ || opening_) {
         close();
         return;
@@ -502,6 +505,7 @@ void Menu::tick() {
     if (display_.cursor_hidden()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     else ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     for (auto& [text, ms] : mailbox_->take()) notify(text, ms);  // (what the file worker had to say)
+    restart_when_saved();
     if (opening_ && game_parked()) {
         opening_ = false, open_ = true, hint_ = false;
         active_ms_ = SDL_GetTicks();
@@ -1552,6 +1556,15 @@ void Menu::display_page() {
     }
 }
 
+void Menu::restart_when_saved() {
+    if (!restart_wait_.on() || open_) return;
+    switch (restart_wait_.step(save_under_way(std::chrono::milliseconds(500)), game_parked(), SDL_GetTicks())) {
+        case RestartWait::Act::none: break;
+        case RestartWait::Act::park: request_pause(true); break;
+        case RestartWait::Act::restart: restart_program();
+    }
+}
+
 void Menu::game_page() {
     ImGui::SeparatorText("Save recovery");
     ImGui::TextWrapped("The five latest previous copies of each save are kept, and one for each of the seven days before them. "
@@ -1572,7 +1585,12 @@ void Menu::game_page() {
                 if (request_save_restore(folder_, backups[i].file, restore_note_)) {
                     if (!settings_saved) qilin::rt::log("settings: not saved before the save restore's restart");
                     restore_pending_ = true;
-                    restart_program();
+                    // (The restore is asked for already: however the program ends, it is done at the next start.)
+                    if (!save_under_way(std::chrono::milliseconds(500))) restart_program();
+                    qilin::rt::log("restore: the game finishes its save first");
+                    restart_wait_.begin(SDL_GetTicks());
+                    close_asked_ = true;
+                    notify("The game finishes its save, then starts again.", 10'000);
                 }
             }
             ImGui::PopID();

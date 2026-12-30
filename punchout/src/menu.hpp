@@ -33,6 +33,7 @@
 
 #include "qilin/host/display.hpp"
 #include "settings.hpp"
+#include "restart_wait.hpp"
 #include "save_history.hpp"
 
 // A phone or tablet: the menu without what only a computer has (a window, screens to choose, F keys).
@@ -66,7 +67,13 @@ public:
         if (ok_) toggle();
     }
     // Closed at once, its changes kept and the game free to go on (the device was lost: main.cpp makes another menu).
-    void close_now() { close(); }
+    // (Or the program is about to end: a restart waiting for the game's save is given up, its restore done at the next start.)
+    void close_now() {
+        restart_wait_.cancel();
+        close();
+    }
+    // A restart waits for the game to finish its save, the menu closed meanwhile.
+    bool restarting() const { return restart_wait_.on(); }
     // Once per pass of the main loop, after the display's poll: opens once
     // the game has parked, builds the menu's (or the hint's) drawing.
     void tick();
@@ -168,6 +175,8 @@ private:
     uint64_t test_b_since_ = 0;                        // B held there since (SDL_GetTicks; 0: not)
     std::string note_;           // said under the table (what moved where)
     bool restore_pending_ = false;
+    RestartWait restart_wait_;   // "Restore and restart" with the game in the middle of a save
+    void restart_when_saved();
     std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)
     bool history_loaded_ = false;
     std::vector<std::string> sound_devices_;  // the playback devices, asked once when the page is first shown

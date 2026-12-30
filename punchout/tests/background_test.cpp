@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "background.hpp"
+#include "restart_wait.hpp"
 #include "input.hpp"
 #include "kept_geometry.hpp"
 
@@ -191,6 +192,22 @@ int main() {
         kept->release(Kept::kIndices, room, 3, number);
         for (int i = 0; i < 20; ++i) kept->done(begin().kept_number);
         check(room != Kept::kNone && kept->place(Kept::kIndices, 3) == room, "and so it is where the frames are dropped, none drawn");
+    }
+    {   // A restart asked for in the middle of a save.
+        using Wait = punchout::RestartWait;
+        using Act = Wait::Act;
+        Wait w;
+        check(!w.on() && w.step(false, true, 0) == Act::none, "no restart was asked for: none comes");
+        w.begin(1000);
+        check(w.on() && w.step(true, true, 1000) == Act::none && w.step(true, false, 3000) == Act::none, "the game saves: the restart waits");
+        check(w.step(false, false, 3001) == Act::park && w.step(false, false, 3002) == Act::none, "the save done: the game is to stand still");
+        check(w.step(true, true, 3020) == Act::restart && !w.on() && w.step(false, true, 3021) == Act::none, "it does: the restart, once");
+        w.begin(10'000);
+        check(w.step(true, false, 14'999) == Act::none && w.step(true, false, 15'000) == Act::park, "a save without an end is waited for five seconds");
+        check(w.step(true, false, 16'999) == Act::none && w.step(true, false, 17'000) == Act::restart, "a game that doesn't stop, two more");
+        w.begin(20'000);
+        w.cancel();
+        check(!w.on() && w.step(false, true, 20'001) == Act::none, "the program ending meanwhile takes the restart back");
     }
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
