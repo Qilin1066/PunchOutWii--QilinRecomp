@@ -49,6 +49,7 @@ This folder isn't a whole extracted disc: it needs sys/main.dol, sys/boot.bin, s
 Extract the entire disc with Dolphin.	Entpacke die ganze Disc mit Dolphin.	Extrayez le disque entier avec Dolphin.	Extrae el disco entero con Dolphin.	Estrai l'intero disco con Dolphin.
 This phone ran out of storage space.	Der Speicher dieses Handys ist voll.	Ce téléphone n'a plus d'espace de stockage.	Este teléfono se quedó sin almacenamiento.	Questo telefono ha esaurito la memoria.
 Touch controls' opacity	Deckkraft der Touch-Steuerung	Opacité des commandes tactiles	Opacidad de los controles táctiles	Opacità dei comandi touch
+Feel each press	Jeden Druck spüren	Vibrer à chaque appui	Vibrar con cada pulsación	Vibra a ogni pressione
 Touch controls' size	Größe der Touch-Steuerung	Taille des commandes tactiles	Tamaño de los controles táctiles	Dimensione dei comandi touch
 Your disc is copied: ready to build the game.	Deine Disc ist kopiert: bereit zum Bauen.	Votre disque est copié : prêt à compiler le jeu.	Tu disco está copiado: listo para compilar el juego.	Il tuo disco è copiato: pronto per la compilazione.
 Your disc is copied: ready to play.	Deine Disc ist kopiert: spielbereit.	Votre disque est copié : prêt à jouer.	Tu disco está copiado: listo para jugar.	Il tuo disco è copiato: pronto per giocare.

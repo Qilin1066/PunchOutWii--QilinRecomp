@@ -14,6 +14,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Load PNG images with short repeating patterns faster.
 - An interrupted save restoration can finish after its staged file has been moved.
 - Android: choose where each touch control sits before playing.
+- Android: "Feel each press" in the app gives a short vibration as a finger reaches a touch button (off unless you choose it).
 - On iPad, Low Power Mode can reduce optional frames.
 - Disc reads wait briefly and resume if a disconnected drive comes back.
 

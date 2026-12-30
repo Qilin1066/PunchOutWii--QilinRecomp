@@ -25,6 +25,7 @@ import android.widget.RelativeLayout;
 public final class GameActivity extends SDLActivity {
     // What the launcher passes: its own choices, in a file only it writes.
     static final String TOUCH = "touch", TOUCH_SIZE = "touchSize", TOUCH_OPACITY = "touchOpacity";
+    static final String TOUCH_BUZZ = "touchBuzz";
     // The game's own choice (Tap), in a file only the game writes: the two run in processes of their own,
     // each with its own copy of a file it has read, and wrote back the other's old value.
     private static final String GAME_CONTROLS = "game-controls";
@@ -105,6 +106,7 @@ public final class GameActivity extends SDLActivity {
         nativeConfigure(touch, tapA);
         controls = new TouchControls(this, touch, tapA, getIntent().getIntExtra(TOUCH_SIZE, 100), getIntent().getIntExtra(TOUCH_OPACITY, 100));
         controls.setPlaces(getIntent().getStringExtra(ArrangeActivity.PLACES));
+        controls.setBuzz(getIntent().getBooleanExtra(TOUCH_BUZZ, false));
         if (mSurface!=null) mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder holder) { askPictureRate(); }  // (a new one after each time away)
             @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height) {}

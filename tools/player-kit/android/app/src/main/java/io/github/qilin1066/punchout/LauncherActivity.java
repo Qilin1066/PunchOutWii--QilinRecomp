@@ -191,6 +191,9 @@ public final class LauncherActivity extends Activity {
         touch.setOnCheckedChangeListener((button, checked) -> preferences.edit().putBoolean("touch", checked).apply());
         slider(view, preferences, "Touch controls' size", GameActivity.TOUCH_SIZE, TouchLayout.SMALLEST, TouchLayout.LARGEST);
         slider(view, preferences, "Touch controls' opacity", GameActivity.TOUCH_OPACITY, TouchControls.FAINTEST, 100);
+        CheckBox buzz = new CheckBox(this); buzz.setText(Say.it(this, "Feel each press"));
+        buzz.setChecked(preferences.getBoolean("touch-buzz", false)); view.addView(buzz);
+        buzz.setOnCheckedChangeListener((button, checked) -> preferences.edit().putBoolean("touch-buzz", checked).apply());
         Button arrange = new Button(this);
         arrange.setText(R.string.arrange_touch_controls);
         arrange.setAllCaps(false);
@@ -320,6 +323,7 @@ public final class LauncherActivity extends Activity {
                 android.content.SharedPreferences chosen = shown.getSharedPreferences("controls", MODE_PRIVATE);
                 shown.startActivity(new Intent(shown, GameActivity.class).putExtra(GameActivity.TOUCH, chosen.getBoolean("touch", true))
                     .putExtra(ArrangeActivity.PLACES, chosen.getString("touch-places", null))
+                    .putExtra(GameActivity.TOUCH_BUZZ, chosen.getBoolean("touch-buzz", false))
                     .putExtra(GameActivity.TOUCH_SIZE, chosen.getInt(GameActivity.TOUCH_SIZE, 100))
                     .putExtra(GameActivity.TOUCH_OPACITY, chosen.getInt(GameActivity.TOUCH_OPACITY, 100)));
             });

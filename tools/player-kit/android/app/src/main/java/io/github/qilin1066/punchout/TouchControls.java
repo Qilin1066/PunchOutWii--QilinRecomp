@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Paint;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
@@ -64,6 +65,10 @@ final class TouchControls extends View {
 
     void setPlaces(String value) { places = value; }
 
+    // A short knock of the phone as a finger reaches a button (the launcher's "Feel each press").
+    private boolean buzz;
+    void setBuzz(boolean on) { buzz = on; }
+
     private void rebuild() {
         release();
         if (getWidth() <= 0 || getHeight() <= 0) return;
@@ -106,7 +111,7 @@ final class TouchControls extends View {
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (layout == null) return false;
         layout.mode(enabled,menu);
-        int action=event.getActionMasked(), at=event.getActionIndex();
+        int action=event.getActionMasked(), at=event.getActionIndex(), held=layout.held;
         if (idle && action == MotionEvent.ACTION_DOWN) { idle=false; invalidate(); }  // (and the touch is taken as ever)
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             if (action == MotionEvent.ACTION_DOWN) passed.clear();
@@ -140,7 +145,9 @@ final class TouchControls extends View {
             tapA=layout.tapA;
             ((GameActivity)getContext()).tapChanged(tapA);
         }
-        send(); invalidate(); return true;
+        send();  // (the game first)
+        if (buzz && (layout.held & ~held) != 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        invalidate(); return true;
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     // The buttons' labels in the player's language, looked up once each.
