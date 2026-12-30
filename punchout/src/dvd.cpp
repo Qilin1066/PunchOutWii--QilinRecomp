@@ -103,19 +103,12 @@ bool files_folder_missing() {
     return !g_files_folder.empty() && !std::filesystem::is_directory(g_files_folder, error);
 }
 
-bool wait_for_files_folder() {
-    if (!files_folder_missing()) return true;
+// However long that takes, as the console waits for its disc: the window goes on and says so (disc_folder_away).
+void wait_for_files_folder() {
     if (disc_waiters.fetch_add(1) == 0)
         rt::log("DVD: waiting for %s to reconnect", qilin::utf8_path(g_files_folder).c_str());
-    // Keep the existing read failure path if a disconnected drive never returns.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    bool available = false;
-    do {
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        available = !files_folder_missing();
-    } while (!available && std::chrono::steady_clock::now() < deadline);
-    if (disc_waiters.fetch_sub(1) == 1 && available) rt::log("DVD: the disc's folder is back");
-    return available;
+    while (files_folder_missing()) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    if (disc_waiters.fetch_sub(1) == 1) rt::log("DVD: the disc's folder is back");
 }
 
 std::vector<Entry> g_fst;
@@ -538,19 +531,13 @@ void perform_one(Read& r) {
     };
     const char* why = "";
     bool ok = read(why);
-    bool waited_for_folder = false;
     const auto reconnect = [&] {
-        if (ok || waited_for_folder || !files_folder_missing()) return true;
-        waited_for_folder = true;
-        if (!wait_for_files_folder()) return false;
-        ok = read(why);
-        return true;
+        while (!ok && files_folder_missing()) {
+            wait_for_files_folder();
+            ok = read(why);
+        }
     };
-    if (!reconnect()) {
-        r.result = Read::Result::failed;
-        r.why = "the disc's folder did not reconnect";
-        return timed();
-    }
+    reconnect();
     if (!ok && file_missing(r.host)) {
         // Development, with part of a disc: PUNCHOUT_DEV_MISSING_FILES=<list> reads a missing file
         // as zeros and adds its name to the list (once), to find what a scene needs.
@@ -588,11 +575,7 @@ void perform_one(Read& r) {
         rt::log("DVD read of %u bytes at %u from %s failed (%s): trying again", r.length, r.offset, qilin::utf8_path(r.host).c_str(), why);
         std::this_thread::sleep_for(std::chrono::milliseconds(100u << attempt));  // 0.1 s, then twice as long: 6.3 s in all
         ok = read(why);
-        if (!reconnect()) {
-            r.result = Read::Result::failed;
-            r.why = "the disc's folder did not reconnect";
-            return timed();
-        }
+        reconnect();
     }
     if (!ok) r.result = Read::Result::failed, r.why = why;
     timed();
