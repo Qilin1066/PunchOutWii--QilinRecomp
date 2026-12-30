@@ -308,8 +308,8 @@ int main() {
               "a start with no request clears earlier restore errors");
     }
     {
-        const fs::path test_folder = folder / "ordering";
-        const fs::path history = test_folder / "save-backups" / "title/game";
+        const fs::path test_folder = qilin::long_folder(folder / "ordering");
+        const fs::path history = test_folder / "save-backups" / "title" / "game";
         const fs::path a = history / "a.history" / "00000000000000000001-000000.bak";
         const fs::path z = history / "z.history" / a.filename();
         fs::create_directories(a.parent_path());
