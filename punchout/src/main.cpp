@@ -1322,8 +1322,21 @@ int main(int argc, char** argv) {
 #if defined(QILIN_IOS) || defined(QILIN_ANDROID)
     punchout::Background background;  // the app in the background: its sound paused, and the game parked once its save is done
     bool closing_away = false;    // closed there (Android: swiped away): it ends once that is so
-    bool end_now = false;         // (it is)
 #endif
+    bool end_now = false;  // (iOS, Android: it is)
+    // The program ended with the menu open over a game in the middle of a save (several calls, the game parked between
+    // them): the menu closes and the game runs on until it is done, `most` at the longest. Ended there, the save was
+    // left half made. False: nothing to wait for.
+    std::optional<std::chrono::steady_clock::time_point> save_deadline;
+    const auto finish_save_first = [&](std::chrono::milliseconds most) {
+        if (save_deadline || !menu || !menu->is_active() || (display && display->in_background()) ||
+            !punchout::save_under_way(std::chrono::milliseconds(500)))
+            return false;
+        rt::log("closing while the game is saving: it finishes first");
+        menu->close_now();
+        save_deadline = std::chrono::steady_clock::now() + most;
+        return true;
+    };
     std::deque<std::unique_ptr<punchout::gx::Frame>> away_frames;  // the frames of a save finished in the background, to be drawn first
     const auto take_away = [&] {
         auto f = std::move(away_frames.front());
@@ -1699,7 +1712,11 @@ int main(int argc, char** argv) {
         if (closing && display->in_background()) closing_away = true, closing = false;
         if (end_now) closing = true;
 #endif
-        if (const bool asked = g_host_quit.load() > 0; asked || closing) {
+        if (const bool asked = g_host_quit.load() > 0;
+            (asked || closing) && !end_now && finish_save_first(asked ? std::chrono::milliseconds(2500) : std::chrono::milliseconds(5000))) {
+            // (the game runs on; the passes below draw it)
+        } else if (save_deadline ? end_now || std::chrono::steady_clock::now() >= *save_deadline || !punchout::save_under_way(std::chrono::milliseconds(500))
+                                 : asked || closing) {
             if (menu) menu->save_if_open();  // (the menu's changes were lost when the window closed over it)
             keep_window();
             // The window goes at once: what is still written (a save, the compiled pipelines) is finished behind it.
@@ -1843,7 +1860,7 @@ int main(int argc, char** argv) {
             // The open menu has every touch: the overlay hides, and holds nothing for the game.
             punchout::android_touch::update_ui(menu->is_active(), menu->is_active());
 #endif
-            if (menu->quit_requested()) {
+            if (menu->quit_requested() && !save_deadline && !finish_save_first(std::chrono::milliseconds(5000))) {
                 keep_window();
                 // The window goes at once: what is still written (a save, the compiled pipelines) is finished behind it.
                 if (display && display->sdl_window()) SDL_HideWindow(static_cast<SDL_Window*>(display->sdl_window()));

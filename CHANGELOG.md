@@ -19,6 +19,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: "Feel each press" in the app gives a short vibration as a finger reaches a touch button (off unless you choose it).
 - On iPad, Low Power Mode can reduce optional frames.
 - The game waits for the disc's folder when its drive goes away, and goes on once it is back.
+- Quitting from the settings menu while the game is in the middle of a save lets it finish the save first.
 - Windows: saving works in a data folder with a long path; every save after the first was refused there.
 - The game goes on when there is too little memory to keep its compiled pipelines.
 

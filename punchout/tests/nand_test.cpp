@@ -18,6 +18,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 #include <chrono>
 #if !defined(_WIN32)
@@ -48,7 +49,10 @@ void guest_callback(rt::Cpu&, uint32_t, uint32_t result, uint32_t) { ++callbacks
 // Without the OS and thread model (os.cpp, threads.cpp): closes are done on the caller's thread, as
 // in a deterministic replay, so each is on the disk when its call returns (the save thread's own
 // path is gpu_test's, with the whole runtime).
-bool replay() { return true; }
+bool replay_mode = true;
+bool replay() { return replay_mode; }
+uint64_t game_clock = 1000;  // (the game's own, which stands still while it is parked)
+uint64_t time_base() { return game_clock; }
 void add_timer_source(std::function<void()>, std::function<uint64_t()>, bool) {}
 void wake_idle() {}
 void wait_on(rt::Cpu&, uint32_t) {}
@@ -428,6 +432,19 @@ int main(int argc, char** argv) {
         check(call("NANDCreate", path, 0x30, 0) != 0 || !fs::exists(saved.parent_path() / "other.dat"),
               "another game's title folder (Wii Sports, RSPE) isn't this game's");
         punchout::build::run_supported();
+    }
+    {   // A save under way: by the game's own clock, so a menu open over it for longer doesn't make it done.
+        using std::chrono::milliseconds;
+        check(!punchout::save_under_way(milliseconds(500)), "no save is under way in a replay");
+        punchout::replay_mode = false;
+        std::strcpy(reinterpret_cast<char*>(rt::guest_ptr(path)), "/tmp/under-way.dat");
+        (void)call("NANDCreate", path);
+        punchout::replay_mode = true;
+        check(punchout::wait_for_saves(milliseconds(5000)) && punchout::save_under_way(milliseconds(500)), "a file just made is a save under way");
+        std::this_thread::sleep_for(milliseconds(30));
+        check(punchout::save_under_way(milliseconds(10)), "and still is while the game's clock stands");
+        punchout::game_clock += punchout::kTimerHz / 2;
+        check(!punchout::save_under_way(milliseconds(500)), "done once the game has run on for half a second");
     }
     fs::remove_all(folder);
     return failures ? 1 : 0;

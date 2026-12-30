@@ -433,9 +433,12 @@ public:
 // The disk, once the closes asked before have finished (the guest's operations).
 Disk take_disk() { return Disk(true); }
 
-// When the game last changed one of its files (steady_clock's ticks; 0: never), for save_under_way.
-std::atomic<std::chrono::steady_clock::rep> g_changed_at{0};
-void note_change() { g_changed_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed); }
+// When the game last changed one of its files (its own clock, which stands still while it is parked: a menu open over
+// a save half made doesn't make it done; 0: never), for save_under_way. (Not under a replay, whose clock each reading moves.)
+std::atomic<uint64_t> g_changed_at{0};
+void note_change() {
+    if (!replay()) g_changed_at.store(std::max<uint64_t>(time_base(), 1), std::memory_order_relaxed);
+}
 
 // ---- the operations, each giving a NAND result
 int32_t do_create(const std::string& path) {
@@ -1175,7 +1178,9 @@ bool save_under_way(std::chrono::milliseconds quiet) {
         if (!g_save_queue.empty()) return true;
     }
     const auto at = g_changed_at.load(std::memory_order_relaxed);
-    return at && std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(at) < quiet;
+    if (!at) return false;
+    const uint64_t now = time_base();  // (the clock may be a tick behind the other thread's)
+    return now <= at || now - at < static_cast<uint64_t>(quiet.count()) * (kTimerHz / 1000);
 }
 bool wait_for_saves(std::chrono::milliseconds limit) {
     std::unique_lock l(g_save_lock);
