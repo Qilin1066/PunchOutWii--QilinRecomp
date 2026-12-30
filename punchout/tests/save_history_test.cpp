@@ -1,4 +1,5 @@
 #include "save_history.hpp"
+#include "qilin/path.hpp"
 #include <algorithm>
 #include <chrono>
 #include <fstream>
@@ -348,6 +349,28 @@ int main() {
         const auto sorted = punchout::save_backups(merged);
         check(sorted.size() == 2 && sorted[0].file.filename() == "00000000000000000001-000000-2.bak",
               "a copy with a collision suffix is the newer");
+    }
+    {
+        // A data folder so long that the history's names pass Windows' limit: the second save was refused there.
+        fs::path deep = folder;
+        while (deep.native().size() < 185) deep /= "a folder in a folder";
+        const fs::path root = qilin::long_folder(deep), live = root / "nand" / "title" / "game" / "save.dat";
+        fs::create_directories(live.parent_path());
+        const auto write_live = [&](const std::string& data) { std::ofstream(live, std::ios::binary) << data; };
+        write_live("one");
+        const bool first = punchout::backup_save(root / "nand", live, error);
+        write_live("two");
+        const bool second = punchout::backup_save(deep / "nand", deep / "nand" / "title" / "game" / "save.dat", error);
+        const auto list = punchout::save_backups(deep);
+        check(first && second && list.size() == 2, "a long data folder: each save's copy is kept, whichever way it is named");
+        write_live("three");
+        const bool chosen = list.size() == 2 && punchout::request_save_restore(deep, deep / list.back().file.lexically_relative(root), error);
+        const bool applied = chosen && punchout::apply_save_restore(deep, error);
+        check(applied && read(live) == "one", "and one of them restored");
+        if (!error.empty()) std::printf("(%s)\n", error.c_str());
+        fs::path top = root;
+        while (top.parent_path().filename() == "a folder in a folder") top = top.parent_path();
+        fs::remove_all(top);
     }
     fs::remove_all(folder);
     return failures ? 1 : 0;

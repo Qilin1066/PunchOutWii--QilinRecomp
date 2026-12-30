@@ -17,6 +17,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: "Feel each press" in the app gives a short vibration as a finger reaches a touch button (off unless you choose it).
 - On iPad, Low Power Mode can reduce optional frames.
 - Disc reads wait briefly and resume if a disconnected drive comes back.
+- Windows: saving works in a data folder with a long path; every save after the first was refused there.
+- The game goes on when there is too little memory to keep its compiled pipelines.
 
 - Sound off and on: a box beside the volume, and a key or button of your choice (Controls page, "Sound off and on"). The volume stays as it is.
 - Sound: mono, a left and right balance, and a night mode that makes loud moments quieter and quiet ones louder.

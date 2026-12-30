@@ -54,6 +54,7 @@
 #include "priority.hpp"
 #include "qilin/host/image.hpp"
 #include "qilin/path.hpp"
+#include "qilin/rt/memory_fault.hpp"
 #include "qilin/rt/system.hpp"
 #include "qilin/rt/thread.hpp"
 
@@ -377,7 +378,8 @@ LONG CALLBACK on_access_violation(EXCEPTION_POINTERS* e) {
 #else
 struct sigaction g_old_segv, g_old_bus;
 void on_fault(int sig, siginfo_t* info, void* context) {
-    if (info && fault_ours(info->si_addr)) return;
+    // (A store refused by a protected page only: a misaligned atomic, a jump there or a bus error was made again for ever.)
+    if (rt::write_refused(sig, info, context) && fault_ours(info->si_addr)) return;
     // Not ours: whatever handled it before (report.cpp's crash report), or the default.
     const struct sigaction& old = sig == SIGBUS ? g_old_bus : g_old_segv;
     if ((old.sa_flags & SA_SIGINFO) && old.sa_sigaction) return old.sa_sigaction(sig, info, context);

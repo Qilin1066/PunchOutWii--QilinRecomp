@@ -1090,6 +1090,7 @@ target_link_libraries(punchout_nand_test PRIVATE qilin_rt qilin_dol qilin_warnin
 qilin_tool(punchout_nand_test)
 add_test(NAME punchout_nand_test COMMAND punchout_nand_test)
 add_test(NAME punchout_nand_test_deep COMMAND punchout_nand_test deep)  # its data folder very deep in others
+add_test(NAME punchout_nand_test_long COMMAND punchout_nand_test long)  # its data folder long, named plainly
 
 # The Mii database: its build and CRC, the starter Miis against RFL's checks, edits, sharing between the games
 # (Wii Sports and Wii Play QilinRecomp's test, whose database this is).

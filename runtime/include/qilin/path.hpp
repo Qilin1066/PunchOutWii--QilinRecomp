@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace qilin {
 // On Windows with '\' between the folders: in a \\?\C:\... path, as the launcher names a folder very deep in others,
@@ -21,6 +22,35 @@ inline std::filesystem::path normal_path(const std::filesystem::path& path) {
                                      std::filesystem::path(path.native().substr(4)).lexically_normal().make_preferred().native());
 #endif
     return path.lexically_normal();
+}
+// A folder whose files' names may pass Windows' limit of 260 characters: once the folder's own is long, whole and in
+// the form without the limit (\\?\ before it). The save history's names add over a hundred characters, so in a long data
+// folder no copy could be kept, and every save after the first was refused for want of one. Shorter ones, and other
+// systems', stay as they are.
+inline std::filesystem::path long_folder(const std::filesystem::path& folder) {
+#if defined(_WIN32)
+    const auto unlimited = [](const std::filesystem::path& p) {
+        return p.native().starts_with(L"\\\\?\\") || p.native().starts_with(L"\\\\.\\");
+    };
+    if (folder.empty() || unlimited(folder)) return folder;
+    std::error_code ec;
+    std::filesystem::path whole = std::filesystem::absolute(folder, ec);
+    if (ec) return folder;
+    if (unlimited(whole)) return whole;
+    whole = whole.lexically_normal().make_preferred();
+    const std::wstring& name = whole.native();
+    if (name.size() < 100) return folder;
+    return std::filesystem::path(name.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + name.substr(2) : L"\\\\?\\" + name);
+#else
+    return folder;
+#endif
+}
+// `file`, named in `from`, as it is named in `to`: the same folder in long_folder's form. One elsewhere stays.
+inline std::filesystem::path in_folder(const std::filesystem::path& file, const std::filesystem::path& from, const std::filesystem::path& to) {
+    if (from == to) return file;
+    const std::filesystem::path relative = file.lexically_relative(from);
+    if (relative.empty() || *relative.begin() == "..") return file;
+    return (to / relative).make_preferred();
 }
 // Never throws: a Windows name can hold a lone UTF-16 surrogate (NTFS allows it), which
 // u8string() refuses with an exception (MSVC: "No mapping for the Unicode character"); such a

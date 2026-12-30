@@ -50,6 +50,7 @@
 #include "video.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/rt/cpu.hpp"
+#include "qilin/rt/memory_fault.hpp"
 #include "qilin/rt/native_memory.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/system.hpp"
@@ -204,6 +205,12 @@ int pages() {
     check(!w.start(base + 1, page) && !w.start(base, page + 1) && !w.start(base, 0) && !w.on(),
           "watch: a region not of whole pages isn't watched");
     check(w.start(base, 4 * page) && !w.start(base, 4 * page), "watch: started again after stopping; not twice");
+    using rt::FaultAccess;
+    check(rt::x86_fault(0x7) == FaultAccess::write && rt::x86_fault(0x5) == FaultAccess::other && rt::x86_fault(0x15) == FaultAccess::other,
+          "watch: x86-64's refused store is told from a load and a fetch");
+    check(rt::arm64_fault(0x9200004F) == FaultAccess::write && rt::arm64_fault(0x9200000F) == FaultAccess::other &&
+              rt::arm64_fault(0x8200000F) == FaultAccess::other && rt::arm64_fault(0x92000061) == FaultAccess::other,
+          "watch: ARM64's refused store is told from a load, a fetch and a misaligned access");
     gx::PageWatch other;
     check(other.start(base + 4 * page, 4 * page), "watch: a second watch over other pages");
     const uint64_t a = w.protect(base + page - 8, 16), o = other.protect(base + 4 * page, 4 * page);  // (16 bytes across pages 0 and 1)

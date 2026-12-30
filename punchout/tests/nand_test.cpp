@@ -8,6 +8,7 @@
 #include "mii_db.hpp"
 #include "held_save_cases.hpp"
 #include "../../recomp/tests/deep_folder.hpp"
+#include "qilin/path.hpp"
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -63,12 +64,15 @@ int main(int argc, char** argv) {
     // Or one very deep in others, named as the launcher names such a folder on Windows (\\?\C:\...).
     std::optional<deep::Folder> far_down;
     if (argc > 1 && std::strcmp(argv[1], "deep") == 0) folder = far_down.emplace("nand-test").path / u8"セーブ";
+    // Or one long enough for the save history's names to pass Windows' limit, named plainly: the second save was refused.
+    if (argc > 1 && std::strcmp(argv[1], "long") == 0) folder += "-" + std::string(90, 'x');
     // The shared Mii database in the test's own folder (<PUNCHOUT_SAVE_DIR>/miis), not beside it.
 #if defined(_WIN32)
     _wputenv_s(L"PUNCHOUT_SAVE_DIR", folder.c_str());
 #else
     setenv("PUNCHOUT_SAVE_DIR", folder.c_str(), 1);
 #endif
+    folder = qilin::long_folder(folder);  // (the test looks into it without the limit)
     rt::init({{}, {}});
     punchout::build::run_supported();  // R7PP01: its home is /title/00010000/52375050/data
     auto cpu = rt::new_cpu();

@@ -52,6 +52,7 @@
 #include <filesystem>
 #include <iterator>
 #include <map>
+#include <new>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -1921,18 +1922,22 @@ struct Renderer::Impl {
             rt::log("pipelines: %zu KB of new ones left to the next start", (whole - cache_file_bytes) >> 10);
             return {true, true};
         }
-        std::vector<char> data;
-        data.reserve(size + sizeof(uint64_t));  // (the stamp's too: tens of megabytes aren't moved for it)
-        data.resize(size);
-        const VkResult result = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
-        if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size())
-            return {keys_written, false};
-        data.resize(size);
-        const uint64_t stamp = shaders_hash();
-        data.insert(data.end(), reinterpret_cast<const char*>(&stamp), reinterpret_cast<const char*>(&stamp) + sizeof stamp);
-        const bool written = host::cache_file::write_sealed(cache_path, {data.data(), data.size()});
-        if (written) cache_file_bytes = whole;
-        return {keys_written, written};
+        try {
+            std::vector<char> data;
+            data.reserve(size + sizeof(uint64_t));  // (the stamp's too: tens of megabytes aren't moved for it)
+            data.resize(size);
+            const VkResult result = vkGetPipelineCacheData(gpu.device, pipeline_cache, &size, data.data());
+            if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size())
+                return {keys_written, false};
+            data.resize(size);
+            const uint64_t stamp = shaders_hash();
+            data.insert(data.end(), reinterpret_cast<const char*>(&stamp), reinterpret_cast<const char*>(&stamp) + sizeof stamp);
+            const bool written = host::cache_file::write_sealed(cache_path, {data.data(), data.size()});
+            if (written) cache_file_bytes = whole;
+            return {keys_written, written};
+        } catch (const std::bad_alloc&) {
+            return {keys_written, false};  // (no memory for the copy just now: tried again later, and the game goes on)
+        }
     }
 
     // The shaders this program has, at the end of its saved pipelines: a driver never drops what it was given, so the
