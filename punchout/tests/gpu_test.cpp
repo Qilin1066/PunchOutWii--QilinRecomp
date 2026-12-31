@@ -86,7 +86,8 @@ int g_failures = 0;
 // The matrix indices of the vertices the renderer was given (bit 0: position 3 with texture 3's
 // matrix 0, as XF's registers set them; bit 1: position 6 with texture 3's 60, as the CP's then).
 std::atomic<uint32_t> g_indices_seen{0};
-// The rematch case's frames: bit 0 the scene kept, bit 1 cleared as the game asks (the one it draws again).
+// The frames with a clear of the colour under the HUD: bit 0 one where it was left out, bit 1 one
+// where it was made, bit 2 one where the scene is drawn again after it, made too.
 std::atomic<uint32_t> g_clears_seen{0};
 void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
@@ -726,7 +727,7 @@ int main(int argc, char** argv) {
                 for (const auto& v : f->vertices) note(v.matrices);
                 for (const auto& v : f->small) note(v.matrices);
                 if (f->copies.size() == 3 && f->copies[0].half_scale && f->copies[1].half_scale && f->copies[2].to_xfb)
-                    g_clears_seen.fetch_or(f->copies[1].clear_color ? 2 : 1);
+                    g_clears_seen.fetch_or(!f->copies[1].clear_color ? 1 : f->draws.size() < 4 ? 2 : 4);
                 punchout::gx::recycle_frame(std::move(f));
             }
     });
@@ -846,9 +847,9 @@ int main(int argc, char** argv) {
         check(rt::read32(c, 0xC8400000u | (20u << 12) | (10u << 2)) <= 0x00FFFFFFu, "a pixel's depth can be read");
     }
 
-    // A rematch's frame: the scene, a clear of the depth, more of the scene, then the game's clear of the
-    // colour (a half-size copy) with nothing drawn after it but the flat HUD. That clear left the ring
-    // black under the HUD; the scene is kept. With the scene drawn again after it, the clear is made.
+    // The scene, a clear of the depth, more of the scene, then the game's clear of the colour (a
+    // half-size copy) with nothing drawn after it but the flat HUD: how the game blacks the screen out
+    // (its 2D view's clear). The clear is made as the game asks, as when the scene is drawn again after it.
     {
         const auto projection = [&](bool flat) {
             byte(c, 0x10), word(c, (6u << 16) | 0x1020u);
@@ -875,10 +876,9 @@ int main(int argc, char** argv) {
         flush(c);
         punchout::catch_up_gpu();
         for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-             g_clears_seen.load() != 3 && std::chrono::steady_clock::now() < until;)
+             (g_clears_seen.load() | 1) != 7 && std::chrono::steady_clock::now() < until;)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        check((g_clears_seen.load() & 1) != 0, "the scene under the HUD is kept when the game clears it and draws none after");
-        check((g_clears_seen.load() & 2) != 0, "and cleared as the game asks when it draws it again");
+        check(g_clears_seen.load() == 6, "the game's clear of the colour is made, with only the HUD drawn after it and with the scene drawn again");
     }
 
     // The pixel engine's interrupts are levels until GX acknowledges them, as on the console: two

@@ -28,7 +28,10 @@ void guest_callback(rt::Cpu&, uint32_t fn, uint32_t a0, uint32_t) { called.empla
 // Without the OS and thread model: reads on the caller's thread, as in a deterministic replay
 // (the drive's thread is gpu_test's, with the whole runtime).
 bool replay() { return true; }
-void add_timer_source(std::function<void()>, std::function<uint64_t()>, bool) {}
+std::function<void()> polled;  // what the DVD library does at each safe point
+void add_timer_source(std::function<void()> poll, std::function<uint64_t()>, bool) { polled = std::move(poll); }
+uint32_t frames_shown = 0;
+uint32_t frame_count() { return frames_shown; }
 void wake_idle() {}
 void wait_on(rt::Cpu&, uint32_t) {}
 void wake_all(rt::Cpu&, uint32_t) {}
@@ -207,6 +210,51 @@ int main(int argc, char** argv) {
     if (cpu.r[3] != 0 || qilin::rt::peek32(fi + 0x20) != 4) {
         std::fprintf(stderr, "FAIL an async read's interrupt did not publish the final status and count\n");
         ++failures;
+    }
+
+    // A wipe's file (art/NIS/Transitions) is answered three frames after the ask, as no disc drive has it
+    // in the frame that asks: there at once, the round's wipe after a rematch ended the black under the
+    // HUD before the menu's background set it once more, and the fight stayed black. Any other file is
+    // answered at once, and a wipe's too after half a second in which no frame is shown.
+    {
+        const std::string names("Art\0NIS\0Transitions\0wipe.data\0face.data\0", 40);
+        data = Bytes(6*12 + names.size()); data[0] = 1; put(data,8,6);
+        put(data,12,0x01000000); put(data,16,0); put(data,20,6);      // Art/
+        put(data,24,0x01000004); put(data,28,1); put(data,32,6);      // Art/NIS/
+        put(data,36,0x01000008); put(data,40,2); put(data,44,5);      // Art/NIS/Transitions/
+        put(data,48,20); put(data,52,0x20); put(data,56,4);           // Art/NIS/Transitions/wipe.data
+        put(data,60,30); put(data,64,0x30); put(data,68,4);           // Art/NIS/face.data
+        std::copy(names.begin(), names.end(), data.begin() + 72);
+        check(data, true, "the wipes' folder");
+        fs::create_directories(folder / "files" / "Art" / "NIS" / "Transitions");
+        { std::ofstream file(folder / "files" / "Art" / "NIS" / "Transitions" / "wipe.data", std::ios::binary); file.write("WIPE", 4); }
+        { std::ofstream file(folder / "files" / "Art" / "NIS" / "face.data", std::ios::binary); file.write("FACE", 4); }
+        punchout::DVDInit(cpu);
+        const auto answered = [&] {
+            if (punchout::polled) punchout::polled();
+            for (auto& work : punchout::posted) work(cpu);
+            punchout::posted.clear();
+            return std::exchange(punchout::called, {}).size() == 1;
+        };
+        const auto ask = [&](uint32_t start) {
+            punchout::called.clear();
+            qilin::rt::poke32(fi + 0x30, start);
+            read_async(0x333);
+        };
+        bool ok = true;
+        ask(0x30);
+        ok = answered() && ok;  // not a wipe's
+        ask(0x20);
+        for (int frame = 0; frame < 3; ++frame) ok = !answered() && ok, ++punchout::frames_shown;
+        ok = answered() && std::memcmp(qilin::rt::guest_ptr(buffer), "WIPE", 4) == 0 && ok;
+        ask(0x20);
+        ok = !answered() && ok;
+        punchout::gx::g_retraces_seen += 30;
+        ok = answered() && ok;
+        if (!ok) {
+            std::fprintf(stderr, "FAIL a wipe's file is answered three frames after the ask (or half a second without any), others at once\n");
+            ++failures;
+        }
     }
 
     // A name with a letter outside ASCII (Windows-1252 on the disc, as a European disc's): read from

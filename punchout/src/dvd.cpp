@@ -41,6 +41,7 @@
 
 #include "boot.hpp"
 #include "build.hpp"
+#include "gx.hpp"
 #include "qilin/disc_assets.hpp"
 #include "qilin/path.hpp"
 #include "qilin/rt/file.hpp"
@@ -49,6 +50,7 @@
 #include "os.hpp"
 #include "priority.hpp"
 #include "threads.hpp"
+#include "video.hpp"
 
 namespace punchout {
 namespace rt = qilin::rt;
@@ -446,6 +448,9 @@ struct Read {
     uint32_t block = 0;
     uint64_t id = 0;
     bool async = false;
+    // A wipe's file (wipe_read_due), with the frames shown and the retraces when it was asked for.
+    bool wipe = false;
+    uint32_t asked_frames = 0, asked_retraces = 0;
     // A synchronous read on the drive's thread: whether its answer has come (the guest's thread
     // reads and writes it, in the completion's interrupt and the waiting DVDReadPrio).
     bool answered = false;
@@ -673,6 +678,41 @@ void complete(Cpu& c, const Read& r) {
     if (callback) guest_callback(c, callback, static_cast<uint32_t>(n), r.block);
 }
 
+// ---- a wipe's file is never there in the frame that asks for it.
+// Rematch, on the screen after a lost fight, blacks out everything under the HUD (the game's
+// BlackOutScreen: its 2D view clears the picture) and asks for the round's wipe, whose first event,
+// FadeFromBlack, ends that. One frame later the menu's background goes, and as it does it sets the
+// same clear once more. The disc's drive needs several frames for a wipe, so the event comes last.
+// Read from a PC's disk the wipe was there at once, its event came first, and nothing ended the
+// background's clear: the whole fight stayed black under the HUD (PunchOutWii #3). So these reads
+// are answered once the game has shown three more frames, or after half a second without them (a
+// load that shows none). All of this is on the guest's thread.
+constexpr uint32_t kWipeFrames = 3, kWipeRetraces = 30;
+
+bool is_wipe(const Entry& e) {
+    static constexpr std::string_view folder = "art/nis/transitions/";
+    return same_name(e.path.substr(0, folder.size()), folder);
+}
+
+bool wipe_read_due(uint32_t frames, uint32_t retraces) { return frames >= kWipeFrames || retraces >= kWipeRetraces; }
+
+std::vector<std::shared_ptr<Read>> g_wipe_reads;  // read, not yet answered
+
+// The interrupt that says an asynchronous read is done: now, or a wipe's when it is due.
+void answer(const std::shared_ptr<Read>& r) {
+    if (r->wipe && !wipe_read_due(frame_count() - r->asked_frames, gx::g_retraces_seen.load(std::memory_order_relaxed) - r->asked_retraces))
+        g_wipe_reads.push_back(r);
+    else
+        post_interrupt([r](Cpu& c) { complete(c, *r); });
+}
+
+void answer_wipes() {
+    if (g_wipe_reads.empty()) return;
+    std::vector<std::shared_ptr<Read>> reads;
+    reads.swap(g_wipe_reads);
+    for (const auto& r : reads) answer(r);
+}
+
 // Threads in DVDReadPrio waiting for the drive's thread (a key of our own, as vi.cpp's).
 constexpr uint32_t kDriveQueue = 0x00000200u;
 
@@ -778,12 +818,16 @@ void queue_read(const std::shared_ptr<Read>& r) {
                     done.swap(g_drive_done);
                     g_drive_has_done.store(false, std::memory_order_relaxed);
                 }
-                for (auto& d : done)
+                for (auto& d : done) {
+                    if (d->async) {
+                        answer(d);
+                        continue;
+                    }
                     post_interrupt([d](Cpu& cc) {
-                        if (d->async) return complete(cc, *d);
                         d->answered = true;  // DVDReadPrio's thread delivers it
                         wake_all(cc, kDriveQueue);
                     });
+                }
             },
             [] { return UINT64_MAX; });
         return true;
@@ -823,7 +867,14 @@ int32_t read_now(Cpu& c, const std::shared_ptr<Read>& r) {
 }
 
 // ---- the API
-void DVDInit(Cpu&) { load_fst(); }
+void DVDInit(Cpu&) {
+    load_fst();
+    static const bool started = [] {
+        add_timer_source(answer_wipes, [] { return UINT64_MAX; });
+        return true;
+    }();
+    (void)started;
+}
 
 void DVDConvertPathToEntrynum(Cpu& c) {
     load_fst();
@@ -909,12 +960,15 @@ void DVDReadAsyncPrio(Cpu& c) {  // (fileInfo, addr, length, offset, callback, p
     r->id = ++g_next_read_id;
     r->async = true;
     r->prio = std::min(c.r[8], 3u);
+    r->wipe = is_wipe(*r->e);
+    r->asked_frames = frame_count();
+    r->asked_retraces = gx::g_retraces_seen.load(std::memory_order_relaxed);
     g_pending_reads[fi] = {r->id, callback};
     if (g_drive_threaded) {
         queue_read(r);  // its interrupt when the drive has read it
     } else {
         perform(*r);
-        post_interrupt([r](Cpu& cc) { complete(cc, *r); });
+        answer(r);
     }
     c.r[3] = 1;
 }
