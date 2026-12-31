@@ -109,6 +109,9 @@ bool accepts_event(const SDL_Event& event, SDL_WindowID window) {
 
 constexpr VkFormat kFrameFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
+// The window has another surface to draw on than the one it was made with (Display::surface_renewed).
+std::atomic<bool> g_new_surface{false};
+
 #if !defined(QILIN_IOS)
 VkSurfaceKHR make_sdl_surface(VkInstance instance, void* window) {
     VkSurfaceKHR s = VK_NULL_HANDLE;
@@ -260,9 +263,7 @@ struct Display::Impl {
     bool background = false;
     // The system's word on the app itself (app_event_watch), and what is done as it goes (set_background_step).
     std::atomic<bool> low_memory{false};  // (take_low_memory)
-    // Back from the background (Android): its window is another one, and some makers' drivers refuse the old
-    // surface with an error of their own. A new surface with the next swapchain.
-    bool surface_stale = false;
+    unsigned surfaces_made = 0;  // (the tests')
     std::thread::id loop_thread;  // the one that made the window: SDL's events come on it, inside poll
     bool app_watched = false;
     std::function<void()> on_background;
@@ -694,6 +695,8 @@ struct Display::Impl {
         surface = VK_NULL_HANDLE;
         need_rebuild = true;
         waitable_id = 0;
+        g_new_surface.store(false);  // (before it is asked for: one that comes meanwhile is told of again)
+        ++surfaces_made;
 #if defined(QILIN_IOS)
         surface = make_metal_surface(gpu.instance, window);
 #else
@@ -741,7 +744,7 @@ struct Display::Impl {
 
     bool build_swapchain() {
         need_rebuild = true;
-        if (std::exchange(surface_stale, false) || !surface) {
+        if (g_new_surface.load() || !surface) {
             recreate_surface();
             if (!surface) return false;
         }
@@ -1198,6 +1201,7 @@ Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
         d.window = SDL_CreateWindowWithProperties(props);
         SDL_DestroyProperties(props);
         if (!d.window) die("can't open a window: %s", SDL_GetError());
+        g_new_surface.store(false);  // (the one it begins with)
         d.loop_thread = std::this_thread::get_id();
         d.app_watched = SDL_AddEventWatch(Impl::app_event_watch, &d);
 #if !defined(QILIN_IOS) && !defined(QILIN_ANDROID)
@@ -1797,10 +1801,12 @@ bool Display::Impl::show_now(VkImage src, VkImageView view, uint32_t sw, uint32_
     uint32_t index = 0;
     bool acquire_suboptimal = false;
     if (d.window) {
-        if (d.background || (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) {
+        if (d.background || (!d.options.never_shown && (SDL_GetWindowFlags(d.window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)))) {
             if (!d.background) d.wait_hidden();
             return false;
         }
+        // Drivers don't all say that the old one is gone, and some refuse it with an error of their own.
+        if (g_new_surface.load()) d.need_rebuild = true, d.suboptimal_rebuilds = 0;
         if ((d.need_rebuild || d.vsync_built != d.picture.vsync || (!d.picture.vsync && d.vrr_built != d.picture.variable_refresh) ||
              !d.swapchain) && !d.build_swapchain()) {
             int ww = 0, wh = 0;
@@ -2248,9 +2254,6 @@ bool Display::Impl::app_event_watch(void* user, SDL_Event* event) {
         // The window's images are made again (they may have changed size, or be out of date).
         if (std::exchange(d.background, false)) {
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
-#if defined(__ANDROID__)
-            d.surface_stale = true;
-#endif
             say("the app is in front again: the game goes on");
         }
         break;
@@ -2277,6 +2280,8 @@ void Display::Impl::finish_submitted() {
     }
     vkDestroyFence(gpu.device, all, nullptr);
 }
+void Display::surface_renewed() { g_new_surface.store(true); }
+unsigned Display::surfaces_made() const { return impl_->surfaces_made; }
 bool Display::take_low_memory() { return impl_->low_memory.exchange(false, std::memory_order_relaxed); }
 void Display::set_background_step(std::function<void()> step) { impl_->on_background = std::move(step); }
 

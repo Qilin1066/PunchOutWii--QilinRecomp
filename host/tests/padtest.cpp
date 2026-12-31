@@ -179,6 +179,13 @@ void app_events() {
     SDL_OnApplicationDidReceiveMemoryWarning();
     check(d.take_low_memory() && !d.take_low_memory(), "the system's memory warning reaches the game, once");
     d.set_background_step({});
+    // A new surface for the window, told by the window and by no event: the next picture goes to it, once.
+    const std::vector<uint8_t> picture(64 * 36 * 4, 0x80);
+    const auto show = [&] { return d.present(64, 36, picture.data(), 16.0f / 9.0f, 36); };
+    check(show() && d.surfaces_made() == 0, "a picture on the window's first surface");
+    qilin::host::Display::surface_renewed();
+    check(show() && d.surfaces_made() == 1, "the next picture goes to the new surface");
+    check(show() && d.surfaces_made() == 1, "and the one after it needs no other");
 }
 }  // namespace
 

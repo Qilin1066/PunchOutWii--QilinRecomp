@@ -6,6 +6,7 @@
 #include <cstdint>
 #if defined(QILIN_ANDROID)
 #include <jni.h>
+#include "qilin/host/display.hpp"
 #endif
 
 namespace punchout::android_touch {
@@ -64,6 +65,7 @@ JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeTouc
 JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeConfigure(JNIEnv*, jclass, jboolean touch, jboolean tap_a) {
     punchout::android_touch::configure(touch, tap_a);
 }
+JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeSurface(JNIEnv*, jclass) { qilin::host::Display::surface_renewed(); }
 JNIEXPORT void JNICALL Java_io_github_qilin1066_punchout_GameActivity_nativeResumed(JNIEnv*, jclass, jboolean resumed) {
     punchout::android_touch::set_resumed(resumed);
 }
