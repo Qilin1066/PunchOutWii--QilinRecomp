@@ -448,7 +448,7 @@ struct Read {
     uint32_t block = 0;
     uint64_t id = 0;
     bool async = false;
-    // A wipe's file (wipe_read_due), with the frames shown and the retraces when it was asked for.
+    // A wipe's first file (is_wipe, wipe_read_due), with the frames shown and the retraces when it was asked for.
     bool wipe = false;
     uint32_t asked_frames = 0, asked_retraces = 0;
     // A synchronous read on the drive's thread: whether its answer has come (the guest's thread
@@ -683,15 +683,21 @@ void complete(Cpu& c, const Read& r) {
 // BlackOutScreen: its 2D view clears the picture) and asks for the round's wipe, whose first event,
 // FadeFromBlack, ends that. One frame later the menu's background goes, and as it does it sets the
 // same clear once more. The disc's drive needs several frames for a wipe, so the event comes last.
-// Read from a PC's disk the wipe was there at once, its event came first, and nothing ended the
-// background's clear: the whole fight stayed black under the HUD (PunchOutWii #3). So these reads
-// are answered once the game has shown three more frames, or after half a second without them (a
-// load that shows none). All of this is on the guest's thread.
+// Read inside the call (every version until 0.26.5, and still PUNCHOUT_REPLAY and
+// PUNCHOUT_DVD_THREAD=0) the wipe was there at once, its event came first, and nothing ended the
+// background's clear: the whole fight stayed black under the HUD (PunchOutWii #3). With the drive's
+// thread a wipe's seven or so reads, each asked for when the one before is in, take a frame each,
+// which was enough, but only by the threads' timing. So a wipe's first file, its .dict, is answered
+// once the game has shown three more frames, or after half a second without them (a load that shows
+// none). Its .data is asked for only then and isn't held: with every read held, each wipe came a
+// third of a second later, and up to half a second a read later where no frames are shown.
+// All of this is on the guest's thread.
 constexpr uint32_t kWipeFrames = 3, kWipeRetraces = 30;
 
 bool is_wipe(const Entry& e) {
-    static constexpr std::string_view folder = "art/nis/transitions/";
-    return same_name(e.path.substr(0, folder.size()), folder);
+    static constexpr std::string_view folder = "art/nis/transitions/", first = ".dict";
+    return e.path.size() > folder.size() + first.size() && same_name(e.path.substr(0, folder.size()), folder) &&
+           same_name(e.path.substr(e.path.size() - first.size()), first);
 }
 
 bool wipe_read_due(uint32_t frames, uint32_t retraces) { return frames >= kWipeFrames || retraces >= kWipeRetraces; }

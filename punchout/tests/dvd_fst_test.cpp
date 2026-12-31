@@ -26,11 +26,11 @@ bool enabled = true, called_enabled = true;  // the interrupts, and as the last 
 bool interrupts_enabled() { return enabled; }
 void set_interrupts_enabled(bool on) { enabled = on; }
 void guest_callback(rt::Cpu&, uint32_t fn, uint32_t a0, uint32_t) { called.emplace_back(fn, static_cast<int32_t>(a0)); called_enabled = enabled; }
-// Without the OS and thread model: reads on the caller's thread, as in a deterministic replay
-// (the drive's thread is gpu_test's, with the whole runtime).
-bool replay() { return true; }
-std::function<void()> polled;  // what the DVD library does at each safe point
-void add_timer_source(std::function<void()> poll, std::function<uint64_t()>, bool) { polled = std::move(poll); }
+// Without the OS and thread model: reads on the caller's thread, as in a deterministic replay.
+// With DVD_TEST_DRIVE=1 (a run of its own, drive_checks) on the drive's threads, as players have them.
+bool replay() { return std::getenv("DVD_TEST_DRIVE") == nullptr; }
+std::vector<std::function<void()>> polls;  // what the DVD library does at each safe point
+void add_timer_source(std::function<void()> poll, std::function<uint64_t()>, bool) { polls.push_back(std::move(poll)); }
 uint32_t frames_shown = 0;
 uint32_t frame_count() { return frames_shown; }
 void wake_idle() {}
@@ -39,12 +39,137 @@ void wake_all(rt::Cpu&, uint32_t) {}
 bool guest_threads_running() { return false; }
 bool set_this_thread_priority(Priority) { return true; }
 }
+// Reads on the drive's threads, as players have them (DVD_TEST_DRIVE=1): a wipe's first file waits for its three
+// frames after the drive has read it, whatever else is asked for, closed or read meanwhile.
+void drive_checks() {
+    namespace rt = qilin::rt;
+    using Bytes = std::vector<uint8_t>;
+    using Calls = std::vector<std::pair<uint32_t, int32_t>>;
+    const auto put = [](Bytes& data, size_t at, uint32_t value) {
+        for (unsigned k = 0; k < 4; ++k) data[at + k] = uint8_t(value >> (24 - 8 * k));
+    };
+    const std::string names("art\0NIS\0Transitions\0one.dict\0two.dict\0face.data\0", 48);
+    Bytes data(7 * 12 + names.size());
+    data[0] = 1, put(data, 8, 7);
+    put(data, 12, 0x01000000), put(data, 16, 0), put(data, 20, 7);              // art/
+    put(data, 24, 0x01000004), put(data, 28, 1), put(data, 32, 7);              // art/NIS/
+    put(data, 36, 0x01000008), put(data, 40, 2), put(data, 44, 7);              // art/NIS/Transitions/
+    put(data, 48, 20), put(data, 52, 0x20), put(data, 56, 4);                   // .../one.dict
+    put(data, 60, 29), put(data, 64, 0x30), put(data, 68, 4);                   // .../two.dict
+    put(data, 72, 38), put(data, 76, 0x40), put(data, 80, 4);                   // .../face.data
+    std::copy(names.begin(), names.end(), data.begin() + 84);
+    const fs::path wipes = folder / "files" / "art" / "NIS" / "Transitions";
+    fs::create_directories(wipes);
+    std::ofstream(folder / "sys" / "fst.bin", std::ios::binary).write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    std::ofstream(wipes / "one.dict", std::ios::binary) << "ONE1";
+    std::ofstream(wipes / "two.dict", std::ios::binary) << "TWO2";
+    std::ofstream(wipes / "face.data", std::ios::binary) << "FACE";
+    rt::Cpu cpu;
+    punchout::DVDInit(cpu);
+    constexpr uint32_t kOne = 4, kTwo = 5, kFace = 6;  // their entries
+    constexpr uint32_t kBlock = 0x80000100u, kOther = 0x80000180u, kBuffer = 0x80000200u, kSecond = 0x80000240u;
+    const auto expect = [](bool ok, const char* what) {
+        if (!ok) std::fprintf(stderr, "FAIL the drive's thread: %s\n", what), ++failures;
+    };
+    const auto ask = [&](uint32_t entry, uint32_t block, uint32_t buffer, uint32_t callback) {
+        cpu.r[3] = entry, cpu.r[4] = block, punchout::DVDFastOpen(cpu);
+        std::memset(rt::guest_ptr(buffer), 0xEE, 4);
+        cpu.r[3] = block, cpu.r[4] = buffer, cpu.r[5] = 4, cpu.r[6] = 0, cpu.r[7] = callback, cpu.r[8] = 2;
+        punchout::DVDReadAsyncPrio(cpu);
+    };
+    const auto close = [&](uint32_t block) { cpu.r[3] = block, punchout::DVDClose(cpu); };
+    const auto holds = [](uint32_t buffer, const char* bytes) { return std::memcmp(rt::guest_ptr(buffer), bytes, 4) == 0; };
+    const auto safe_point = [&] {
+        for (const auto& poll : punchout::polls) poll();
+        const auto work = std::exchange(punchout::posted, {});
+        for (const auto& w : work) w(cpu);
+    };
+    // Safe points until the drive has read everything asked for and the game's thread has taken it.
+    const auto drive_done = [&] {
+        for (int i = 0; i < 5000; ++i) {
+            bool idle;
+            {
+                std::lock_guard l(punchout::g_drive_lock);
+                idle = punchout::g_drive_queue.empty();
+            }
+            safe_point();
+            if (idle) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    const auto calls = [] { return std::exchange(punchout::called, {}); };
+    expect(punchout::g_drive_threaded, "the reads aren't on it");
+
+    // Read by the drive at once, and held: busy, its bytes not in, until the third frame.
+    ask(kOne, kBlock, kBuffer, 0x11);
+    bool ok = drive_done();
+    for (int frame = 0; frame < 3; ++frame) {
+        safe_point();
+        ok = ok && calls().empty() && rt::peek32(kBlock + 0x0C) == 1 && holds(kBuffer, "\xEE\xEE\xEE\xEE");
+        ++punchout::frames_shown;
+    }
+    safe_point();
+    expect(ok && calls() == Calls{{0x11, 4}} && holds(kBuffer, "ONE1") && rt::peek32(kBlock + 0x0C) == 0, "a wipe's file isn't answered at the third frame");
+
+    // A drive that takes longer than the three frames: answered when it is done, once.
+    ask(kOne, kBlock, kBuffer, 0x12);
+    punchout::frames_shown += 3;
+    ok = drive_done();
+    safe_point();
+    expect(ok && calls() == Calls{{0x12, 4}} && holds(kBuffer, "ONE1"), "a wipe's file from a slow drive isn't answered once");
+
+    // No frames shown: after half a second of retraces.
+    ask(kOne, kBlock, kBuffer, 0x13);
+    ok = drive_done() && calls().empty();
+    punchout::gx::g_retraces_seen += 29;
+    safe_point();
+    ok = ok && calls().empty();
+    ++punchout::gx::g_retraces_seen;
+    safe_point();
+    expect(ok && calls() == Calls{{0x13, 4}}, "a wipe's file isn't answered after 30 retraces without a frame");
+
+    // Two wipes, then another file (a wipe's .data): that one at once, waited for or not, and the wipes in the order asked.
+    ask(kOne, kBlock, kBuffer, 0x21), ask(kTwo, kOther, kSecond, 0x22);
+    ok = drive_done() && calls().empty();
+    constexpr uint32_t kFaceBlock = 0x80000300u, kFaceBuffer = 0x80000380u;
+    ask(kFace, kFaceBlock, kFaceBuffer, 0x23);
+    ok = drive_done() && calls() == Calls{{0x23, 4}} && holds(kFaceBuffer, "FACE") && ok;
+    cpu.r[3] = kFaceBlock, cpu.r[4] = kFaceBuffer, cpu.r[5] = 4, cpu.r[6] = 0, cpu.r[7] = 2;
+    punchout::DVDReadPrio(cpu);
+    ok = cpu.r[3] == 4 && calls().empty() && ok;
+    punchout::frames_shown += 3;
+    safe_point();
+    expect(ok && calls() == Calls{{0x21, 4}, {0x22, 4}} && holds(kBuffer, "ONE1") && holds(kSecond, "TWO2"),
+           "two wipes with another file between them: held up, or not in the order asked");
+
+    // Closed while held, its block and buffer used for another file: told -3 once, and never heard of again.
+    ask(kOne, kBlock, kBuffer, 0x31);
+    ok = drive_done();
+    close(kBlock);
+    ok = ok && calls() == Calls{{0x31, -3}};
+    ask(kFace, kBlock, kBuffer, 0x32);
+    ok = drive_done() && calls() == Calls{{0x32, 4}} && ok;
+    punchout::frames_shown += 3;
+    safe_point();
+    expect(ok && calls().empty() && holds(kBuffer, "FACE") && punchout::g_wipe_reads.empty() && punchout::g_pending_reads.empty(),
+           "a wipe closed while it is held isn't cancelled");
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     folder = fs::absolute(argv[1]).lexically_normal();
     if (folder.parent_path() != fs::current_path() || !folder.filename().string().starts_with("dvd-fst-")) return 2;
     fs::create_directories(folder / "sys");
     struct Cleanup { ~Cleanup() { punchout::g_open_files.close_all(); std::error_code ec; fs::remove_all(folder,ec); } } cleanup;
+    if (!punchout::replay()) {
+        drive_checks();
+        punchout::g_open_files.close_all();
+        std::error_code ec;
+        fs::remove_all(folder, ec);
+        std::fflush(nullptr);
+        std::_Exit(failures ? 1 : 0);  // (as the game leaves: the drive's threads are still there)
+    }
     using Bytes = std::vector<uint8_t>;
     const auto put = [](Bytes& data, size_t at, uint32_t value) {
         for (unsigned k = 0; k < 4; ++k) data[at+k] = uint8_t(value >> (24-8*k));
@@ -213,26 +338,26 @@ int main(int argc, char** argv) {
         ++failures;
     }
 
-    // A wipe's file (art/NIS/Transitions) is answered three frames after the ask, as no disc drive has it
+    // A wipe's first file (art/NIS/Transitions/*.dict) is answered three frames after the ask, as no disc drive has it
     // in the frame that asks: there at once, the round's wipe after a rematch ended the black under the
-    // HUD before the menu's background set it once more, and the fight stayed black. Any other file is
+    // HUD before the menu's background set it once more, and the fight stayed black. Any other file, its .data too, is
     // answered at once, and a wipe's too after half a second in which no frame is shown.
     {
-        const std::string names("Art\0NIS\0Transitions\0wipe.data\0face.data\0", 40);
+        const std::string names("Art\0NIS\0Transitions\0wipe.dict\0face.data\0", 40);
         data = Bytes(6*12 + names.size()); data[0] = 1; put(data,8,6);
         put(data,12,0x01000000); put(data,16,0); put(data,20,6);      // Art/
         put(data,24,0x01000004); put(data,28,1); put(data,32,6);      // Art/NIS/
         put(data,36,0x01000008); put(data,40,2); put(data,44,5);      // Art/NIS/Transitions/
-        put(data,48,20); put(data,52,0x20); put(data,56,4);           // Art/NIS/Transitions/wipe.data
+        put(data,48,20); put(data,52,0x20); put(data,56,4);           // Art/NIS/Transitions/wipe.dict
         put(data,60,30); put(data,64,0x30); put(data,68,4);           // Art/NIS/face.data
         std::copy(names.begin(), names.end(), data.begin() + 72);
         check(data, true, "the wipes' folder");
         fs::create_directories(folder / "files" / "Art" / "NIS" / "Transitions");
-        { std::ofstream file(folder / "files" / "Art" / "NIS" / "Transitions" / "wipe.data", std::ios::binary); file.write("WIPE", 4); }
+        { std::ofstream file(folder / "files" / "Art" / "NIS" / "Transitions" / "wipe.dict", std::ios::binary); file.write("WIPE", 4); }
         { std::ofstream file(folder / "files" / "Art" / "NIS" / "face.data", std::ios::binary); file.write("FACE", 4); }
         punchout::DVDInit(cpu);
         const auto answered = [&] {
-            if (punchout::polled) punchout::polled();
+            for (const auto& poll : punchout::polls) poll();
             for (auto& work : punchout::posted) work(cpu);
             punchout::posted.clear();
             return std::exchange(punchout::called, {}).size() == 1;
