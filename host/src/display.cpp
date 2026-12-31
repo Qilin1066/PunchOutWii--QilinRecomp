@@ -20,6 +20,7 @@
 #include <SDL3/SDL_vulkan.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <string_view>
@@ -258,6 +259,10 @@ struct Display::Impl {
     // over it). Nothing is drawn or submitted then (in_background).
     bool background = false;
     // The system's word on the app itself (app_event_watch), and what is done as it goes (set_background_step).
+    std::atomic<bool> low_memory{false};  // (take_low_memory)
+    // Back from the background (Android): its window is another one, and some makers' drivers refuse the old
+    // surface with an error of their own. A new surface with the next swapchain.
+    bool surface_stale = false;
     std::thread::id loop_thread;  // the one that made the window: SDL's events come on it, inside poll
     bool app_watched = false;
     std::function<void()> on_background;
@@ -736,7 +741,7 @@ struct Display::Impl {
 
     bool build_swapchain() {
         need_rebuild = true;
-        if (!surface) {
+        if (std::exchange(surface_stale, false) || !surface) {
             recreate_surface();
             if (!surface) return false;
         }
@@ -834,6 +839,10 @@ struct Display::Impl {
             if (refused_for.count() == 0) note("display: vkCreateSwapchainKHR: %s: trying again", result_name(made));
             if (refused_for > std::chrono::seconds(10)) check(made, "vkCreateSwapchainKHR");
             std::this_thread::sleep_for(std::chrono::milliseconds(20));  // (nothing else paces the main loop meanwhile)
+#if defined(__ANDROID__)
+            // (There it is the window itself that is gone: a surface for the new one.)
+            if (made == VK_ERROR_INITIALIZATION_FAILED || made == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) recreate_surface();
+#endif
             return false;
         }
         if (!surface_ready(made, "vkCreateSwapchainKHR")) return false;
@@ -1108,7 +1117,7 @@ std::string controller_key(const std::string& family, const char* path, const st
 
 // Steam's game mode (gamescope) shows every window over the whole screen: a smaller one was drawn
 // small and enlarged, blurred. The game starts full screen there.
-static bool steam_game_mode() {
+[[maybe_unused]] static bool steam_game_mode() {
 #if defined(__linux__) && !defined(__ANDROID__)
     const char* const desktop = SDL_getenv("XDG_CURRENT_DESKTOP");
     const char* const gamescope = SDL_getenv("GAMESCOPE_WAYLAND_DISPLAY");
@@ -1119,7 +1128,12 @@ static bool steam_game_mode() {
 }
 
 Display::Display(const Options& options) : impl_(std::make_unique<Impl>()) {
+#if defined(__ANDROID__)
+    // The whole screen, always: SDL lays the system's bars over the picture otherwise.
+    [[maybe_unused]] const bool full_screen = true;
+#else
     [[maybe_unused]] const bool full_screen = options.fullscreen || steam_game_mode();
+#endif
     Impl& d = *impl_;
     d.options = options;
     set_picture(options.picture);
@@ -2233,11 +2247,14 @@ bool Display::Impl::app_event_watch(void* user, SDL_Event* event) {
         // The window's images are made again (they may have changed size, or be out of date).
         if (std::exchange(d.background, false)) {
             d.need_rebuild = true, d.suboptimal_rebuilds = 0;
+#if defined(__ANDROID__)
+            d.surface_stale = true;
+#endif
             say("the app is in front again: the game goes on");
         }
         break;
-    case SDL_EVENT_WILL_ENTER_FOREGROUND:
-    case SDL_EVENT_LOW_MEMORY: break;
+    case SDL_EVENT_LOW_MEMORY: d.low_memory.store(true, std::memory_order_relaxed); break;
+    case SDL_EVENT_WILL_ENTER_FOREGROUND: break;
     default: return true;
     }
     // Into the queue, for poll and the menu, in its place among the others. (Not SDL_PushEvent, which would come back here.)
@@ -2259,6 +2276,7 @@ void Display::Impl::finish_submitted() {
     }
     vkDestroyFence(gpu.device, all, nullptr);
 }
+bool Display::take_low_memory() { return impl_->low_memory.exchange(false, std::memory_order_relaxed); }
 void Display::set_background_step(std::function<void()> step) { impl_->on_background = std::move(step); }
 
 // Windows runs a window's move and resize in a loop of its own, inside the message pump: poll's

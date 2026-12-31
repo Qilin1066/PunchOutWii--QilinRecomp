@@ -723,11 +723,11 @@ struct Renderer::Impl {
     } frame_cost;
     unsigned slow_frames_said = 0;
     // What is only kept for later, destroyed.
-    void give_back_spares() {
+    size_t give_back_spares() {
         const std::lock_guard lock(image_lock);
         for (Spare& sp : spares)
             if (sp.image.image != shown) destroy_image(sp.image);
-        std::erase_if(spares, [](const Spare& sp) { return !sp.image.image; });
+        return std::erase_if(spares, [](const Spare& sp) { return !sp.image.image; });
     }
     // An image of this size and use: a spare one if there is one.
     Image obtain(uint32_t w, uint32_t h, uint32_t levels, VkImageUsageFlags usage) {
@@ -4151,6 +4151,10 @@ Renderer::Renderer(host::Gpu& gpu, unsigned scale, unsigned anisotropy, unsigned
     }
 }
 void Renderer::set_anisotropy(unsigned level) { impl_->set_anisotropy(level); }
+void Renderer::give_back_memory() {
+    host::check(vkDeviceWaitIdle(impl_->gpu.device), "vkDeviceWaitIdle before memory is given back");
+    rt::log("render: the system is short of memory: %zu spare images given back", impl_->give_back_spares());
+}
 void Renderer::set_lod_bias(float bias) { impl_->set_lod_bias(bias); }
 void Renderer::set_true_color(bool on) { impl_->true_color = on; }
 void Renderer::set_msaa(unsigned samples) { impl_->wanted_samples = impl_->supported_samples(samples); }

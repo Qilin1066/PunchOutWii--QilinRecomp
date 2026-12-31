@@ -94,6 +94,8 @@ public:
     // Run as the app leaves the front, or the system ends it, before the system may stop it (which it does without another
     // word): what is only in memory is written there. Inside poll().
     void set_background_step(std::function<void()> step);
+    // Whether the system has said that it is short of memory since the last call.
+    bool take_low_memory();
     void set_input_thresholds(unsigned stick, unsigned trigger, unsigned pointer);
     void set_rumble_strength(unsigned percent);
     // Whether the left stick presses the cross pad's directions (pad:Up ...) as well as the D-pad.

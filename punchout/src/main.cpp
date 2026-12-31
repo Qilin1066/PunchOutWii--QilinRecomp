@@ -103,6 +103,7 @@
 #include "qilin/rt/memory.hpp"
 #endif
 #if defined(QILIN_ANDROID)
+#include <malloc.h>  // (mallopt)
 // Android: SDL's Java activity (tools/player-kit/android, GameActivity) loads
 // the game's library and calls this file's main (renamed SDL_main) on a
 // thread of its own, with the extracted disc's folder as its argument.
@@ -1707,6 +1708,16 @@ int main(int argc, char** argv) {
         bool closing = display && !display->poll();
         if (lost_while_held) throw qilin::host::DeviceLost{lost_while_held};
 #if defined(QILIN_IOS) || defined(QILIN_ANDROID)
+        // The system is short of memory (Android asks at each way into the background too), and ends the apps that
+        // hold the most: what is only kept for later goes back to it.
+        if (display && display->take_low_memory()) {
+            if (renderer) renderer->give_back_memory();
+#if defined(QILIN_ANDROID)
+            (void)mallopt(M_PURGE, 0);  // (what the game's own allocations left free)
+#endif
+        }
+#endif
+#if defined(QILIN_IOS) || defined(QILIN_ANDROID)
         // Swiped away while it is in the background (Android gives it some five seconds then): a save under way is let
         // finish, and the program ends (end_now, below).
         if (closing && display->in_background()) closing_away = true, closing = false;
@@ -1903,11 +1914,18 @@ int main(int argc, char** argv) {
         // focus again (the controls held then are let go first).
         if (display && display->sdl_window()) {
             // (Not while a save is let finish before the end or a restart: it never would.)
-            const bool away = settings.pause_unfocused && !display->focused() && !punchout::replay() && !save_deadline && !(menu && menu->restarting());
+            // (Not before the first picture: it would stand on a black screen, with nothing to say why.)
+            const bool away = settings.pause_unfocused && !display->focused() && !punchout::replay() && !save_deadline && !(menu && menu->restarting()) &&
+                              (focus_paused || g_pictures_shown);
             if (away != focus_paused) {
                 focus_paused = away;
                 punchout::request_focus_pause(away);
                 if (audio) audio->set_paused(away);
+#if defined(QILIN_ANDROID)
+                if (menu) menu->notify(away ? "Paused: another app is in front. Touch the picture to go on." : "", away ? uint64_t{1} << 40 : 0);
+#else
+                if (menu) menu->notify(away ? "Paused: another window is in front." : "", away ? uint64_t{1} << 40 : 0);
+#endif
                 rt::log(away ? "the window lost the focus: the game is paused (pause_unfocused)" : "the window has the focus: the game goes on");
             }
             if (focus_paused || (menu && menu->player_paused())) {  // (and the Pause key's pause, menu.hpp)

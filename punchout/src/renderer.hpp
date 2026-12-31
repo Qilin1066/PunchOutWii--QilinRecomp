@@ -66,6 +66,7 @@ public:
     // True colour: an EFB with alpha (six bits a channel on the console, dithered) keeps all
     // eight bits, with no dither. Off, the console's own colour depth. From the next frame.
     void set_true_color(bool on);
+    void give_back_memory();  // what is only kept for later, back to the system (it is short of memory)
     // Multisampling (MSAA), an enhancement: `samples` a pixel, 1 (none, the console's), 2, 4 or 8,
     // at most what the device has (the most below or at it). Polygons' edges are smoothed; what the
     // game reads of the EFB (its copies) is the samples resolved. Applied at the next frame's start

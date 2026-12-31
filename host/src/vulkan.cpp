@@ -97,8 +97,34 @@ bool throw_lost(bool on) {
     return was;
 }
 
+// The device whose driver can say why it was lost (VK_EXT_device_fault), or none. Its answer goes into the
+// log once for each: a report of a lost device ended at the name of a call.
+static std::atomic<VkDevice> g_tells_faults{VK_NULL_HANDLE};
+static void log_device_fault() {
+    const VkDevice device = g_tells_faults.exchange(VK_NULL_HANDLE);
+    if (!device || !vkGetDeviceFaultInfoEXT) return;
+    VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+    if (vkGetDeviceFaultInfoEXT(device, &counts, nullptr) != VK_SUCCESS) return;
+    counts.addressInfoCount = std::min(counts.addressInfoCount, 4u), counts.vendorInfoCount = std::min(counts.vendorInfoCount, 4u);
+    counts.vendorBinarySize = 0;
+    std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<VkDeviceFaultVendorInfoEXT> vendor(counts.vendorInfoCount);
+    VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+    info.pAddressInfos = addresses.empty() ? nullptr : addresses.data();
+    info.pVendorInfos = vendor.empty() ? nullptr : vendor.data();
+    const VkResult got = vkGetDeviceFaultInfoEXT(device, &counts, &info);
+    if (got != VK_SUCCESS && got != VK_INCOMPLETE) return;
+    note("Vulkan: the driver's report on the lost device: %s", info.description[0] ? info.description : "(nothing)");
+    for (uint32_t i = 0; i < std::min<size_t>(counts.addressInfoCount, addresses.size()); ++i)
+        note("Vulkan:   address %#llx, kind %d", static_cast<unsigned long long>(addresses[i].reportedAddress), static_cast<int>(addresses[i].addressType));
+    for (uint32_t i = 0; i < std::min<size_t>(counts.vendorInfoCount, vendor.size()); ++i)
+        note("Vulkan:   %s (%#llx, %#llx)", vendor[i].description, static_cast<unsigned long long>(vendor[i].vendorFaultCode),
+            static_cast<unsigned long long>(vendor[i].vendorFaultData));
+}
+
 void check(VkResult r, const char* what) {
     if (r == VK_SUCCESS) return;
+    if (r == VK_ERROR_DEVICE_LOST) log_device_fault();
     if (r == VK_ERROR_DEVICE_LOST && tl_throw_lost) throw DeviceLost{what};
     // What a player can do about the commonest: a driver that stopped is the driver's (or the
     // GPU's) failure, not something a restart of this program alone prevents next time.
@@ -539,6 +565,20 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
                 }
             }
         }
+        // Optional: the driver's word on why the device was lost (log_device_fault).
+        VkPhysicalDeviceFaultFeaturesEXT ffault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+        bool tells_faults = false;
+        if (has_extension(selected_extensions, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &ffault};
+            vkGetPhysicalDeviceFeatures2(g.physical, &q);
+            if (ffault.deviceFault) {
+                tells_faults = true;
+                ffault.deviceFaultVendorBinary = VK_FALSE;  // (not read)
+                dext.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+                ffault.pNext = f13.pNext;
+                f13.pNext = &ffault;
+            }
+        }
         // Optional: a fence for each present (see Gpu::present_fences).
         VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT fsm1{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
         if (surface_maintenance && has_extension(selected_extensions, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
@@ -580,6 +620,7 @@ Gpu Gpu::create(std::span<const char* const> instance_extensions, bool want_swap
         }
         volkLoadDevice(g.device);
         vkGetDeviceQueue(g.device, g.family, 0, &g.queue);
+        if (tells_faults) g_tells_faults = g.device;
         return g;
     }
 }
@@ -650,6 +691,7 @@ bool Gpu::offered([[maybe_unused]] bool software) {
 }
 
 void Gpu::destroy() {
+    if (VkDevice gone = device; gone) g_tells_faults.compare_exchange_strong(gone, VK_NULL_HANDLE);
     if (device) vkDestroyDevice(device, nullptr);
     if (instance) let_go_of_instance(instance);
     device = VK_NULL_HANDLE;
