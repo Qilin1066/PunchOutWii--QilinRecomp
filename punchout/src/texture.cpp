@@ -1707,6 +1707,14 @@ static int32_t texture_lookup(const uint32_t*, unsigned, Frame& frame, uint32_t&
             return c->second.id;
         }
     }
+    // Formats 7, 11-13 and 15 aren't GX's: such a texture (a register left wild) is drawn as none,
+    // said once, where decoding it stopped the game.
+    if (format == 7 || (format > 10 && format != 14)) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true, std::memory_order_relaxed))
+            rt::log("gx: a texture at %08X has format %u, which isn't one of GX's: drawn as none", address, format);
+        return -1;
+    }
     // Mip levels: as many as the sampler can reach.
     uint32_t levels = 1;
     if (((mode0 >> 5) & 3) != 0) {

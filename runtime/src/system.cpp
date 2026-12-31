@@ -236,10 +236,13 @@ uint8_t* slow_ptr(Cpu& c, uint32_t a, unsigned size) {
     return nullptr;
 }
 bool is_hardware(uint32_t a) { return a >= 0xCC000000u && a < 0xCD010000u; }
+// The picture being drawn, which the CPU reads and writes a pixel at a time (GXPeekARGB, GXPokeARGB
+// at 0xC8000000; GXPeekZ, GXPokeZ at 0xC8400000).
+bool is_efb(uint32_t a) { return a - 0xC8000000u < 0x00800000u; }
 uint32_t on_read(Cpu& c, uint32_t a, unsigned size) {
     if (const uint8_t* p = slow_ptr(c, a, size))
         return size == 1 ? p[0] : size == 2 ? uint32_t{p[0]} << 8 | p[1] : uint32_t{p[0]} << 24 | uint32_t{p[1]} << 16 | uint32_t{p[2]} << 8 | p[3];
-    if (is_hardware(a) && g->mmio_read) return g->mmio_read(c, a, size);
+    if ((is_hardware(a) || is_efb(a)) && g->mmio_read) return g->mmio_read(c, a, size);
     fatal(&c, "load of %u bytes from %08X: nothing is there", size, a);
 }
 void on_write(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
@@ -247,7 +250,7 @@ void on_write(Cpu& c, uint32_t a, uint32_t v, unsigned size) {
         for (unsigned i = 0; i < size; ++i) p[i] = static_cast<uint8_t>(v >> (8 * (size - 1 - i)));
         return;
     }
-    if (is_hardware(a) && g->mmio_write) return g->mmio_write(c, a, v, size);
+    if ((is_hardware(a) || is_efb(a)) && g->mmio_write) return g->mmio_write(c, a, v, size);
     fatal(&c, "store of %u bytes (%08X) to %08X: nothing is there", size, v, a);
 }
 void on_call(Cpu& c, uint32_t target) { call(c, target); }

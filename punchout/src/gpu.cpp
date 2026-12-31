@@ -1361,6 +1361,33 @@ void dff_note_memory(uint32_t physical, uint32_t size) {
 }
 }  // namespace
 
+namespace {
+// CPU reads of the EFB's depth (GXPeekZ: 0xC8400000 | y << 12 | x << 2): the EFB is the renderer's,
+// a frame or two behind, so the answer is "far": nothing in front (said once).
+uint32_t peek_z_read(Cpu&, uint32_t a, unsigned) {
+    static bool said = false;
+    if (!said) said = true, rt::log("gpu: the game reads the EFB's depth (first at %u,%u): far", (a >> 2) & 0x3FFu, (a >> 12) & 0x3FFu);
+    return 0x00FFFFFFu;
+}
+// A poke (GXPokeZ, GXPokeARGB) changes the renderer's EFB, which isn't the CPU's to reach: left
+// undone and said once, where it stopped the game.
+void peek_z_write(Cpu&, uint32_t a, uint32_t v, unsigned size) {
+    static bool said = false;
+    if (!said) said = true, rt::log("gpu: the game writes the EFB's depth (%u bytes, %08X at %08X): not modelled, left as drawn", size, v, a);
+}
+// CPU reads of the EFB's colour (GXPeekARGB: 0xC8000000 | y << 12 | x << 2): the renderer's EFB is a
+// frame or two behind, so the answer is opaque black (said once). It stopped the game ("nothing is there").
+uint32_t peek_color_read(Cpu&, uint32_t a, unsigned) {
+    static bool said = false;
+    if (!said) said = true, rt::log("gpu: the game reads the EFB's colour (first at %u,%u): black", (a >> 2) & 0x3FFu, (a >> 12) & 0x3FFu);
+    return 0xFF000000u;
+}
+void peek_color_write(Cpu&, uint32_t a, uint32_t v, unsigned size) {
+    static bool said = false;
+    if (!said) said = true, rt::log("gpu: the game writes the EFB's colour (%u bytes, %08X at %08X): not modelled, left as drawn", size, v, a);
+}
+}  // namespace
+
 void init_gpu() {
     // Writing WPAR resets the pipe: bytes not yet sent as a burst are dropped.
     // GX does it after switching the CPU's FIFO (GXBeginDisplayList), so
@@ -1370,6 +1397,8 @@ void init_gpu() {
     map_mmio({0xCC001000u, 0xCC001080u, "the pixel engine", read_reg, write_reg});
     map_mmio({0xCC003000u, 0xCC003100u, "the processor interface", read_reg, write_reg});
     map_mmio({0xCC008000u, 0xCC008020u, "the write-gather pipe", read_reg, write_reg});
+    map_mmio({0xC8000000u, 0xC8400000u, "the EFB's colour (GXPeekARGB)", peek_color_read, peek_color_write});
+    map_mmio({0xC8400000u, 0xC8800000u, "the EFB's depth (GXPeekZ)", peek_z_read, peek_z_write});
     rt::g_pipe_write = pipe_write, rt::g_pipe_send = send_bursts;  // the stores' direct route (cpu.hpp)
     add_timer_source(poll_pe, pe_deadline);
     set_between_polls(hand_over);  // (as poll_pe does first)
