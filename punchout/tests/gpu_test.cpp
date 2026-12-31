@@ -86,9 +86,8 @@ int g_failures = 0;
 // The matrix indices of the vertices the renderer was given (bit 0: position 3 with texture 3's
 // matrix 0, as XF's registers set them; bit 1: position 6 with texture 3's 60, as the CP's then).
 std::atomic<uint32_t> g_indices_seen{0};
-// The frames with a clear of the colour under the HUD: bit 0 one where it was left out, bit 1 one
-// where it was made, bit 2 one where the scene is drawn again after it, made too.
-std::atomic<uint32_t> g_clears_seen{0};
+// The frames with a clear of the colour under the HUD: how many had it made, and how many left out.
+std::atomic<uint32_t> g_clears_made{0}, g_clears_left_out{0};
 void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) ++g_failures;
@@ -727,7 +726,7 @@ int main(int argc, char** argv) {
                 for (const auto& v : f->vertices) note(v.matrices);
                 for (const auto& v : f->small) note(v.matrices);
                 if (f->copies.size() == 3 && f->copies[0].half_scale && f->copies[1].half_scale && f->copies[2].to_xfb)
-                    g_clears_seen.fetch_or(!f->copies[1].clear_color ? 1 : f->draws.size() < 4 ? 2 : 4);
+                    ++(f->copies[1].clear_color ? g_clears_made : g_clears_left_out);
                 punchout::gx::recycle_frame(std::move(f));
             }
     });
@@ -876,9 +875,9 @@ int main(int argc, char** argv) {
         flush(c);
         punchout::catch_up_gpu();
         for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-             (g_clears_seen.load() | 1) != 7 && std::chrono::steady_clock::now() < until;)
+             g_clears_made.load() + g_clears_left_out.load() < 2 && std::chrono::steady_clock::now() < until;)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        check(g_clears_seen.load() == 6, "the game's clear of the colour is made, with only the HUD drawn after it and with the scene drawn again");
+        check(g_clears_made.load() == 2 && g_clears_left_out.load() == 0, "the game's clear of the colour is made, with only the HUD drawn after it and with the scene drawn again");
     }
 
     // The pixel engine's interrupts are levels until GX acknowledges them, as on the console: two

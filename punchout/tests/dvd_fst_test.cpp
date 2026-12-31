@@ -1,4 +1,5 @@
 // Exercise the actual extracted-disc loader with synthetic FST bytes and no game files.
+#include "../src/gx.hpp"
 #include "../src/dvd.cpp"
 #include <cstring>
 #include <fstream>
