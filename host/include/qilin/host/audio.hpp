@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "qilin/host/audio_band_limit.hpp"
+#include "qilin/host/playing_device.hpp"
 #include "qilin/host/audio_health.hpp"
 
 struct SDL_AudioStream;
@@ -529,6 +530,7 @@ private:
     std::atomic<uint64_t> outage_us_{0};
 
     SDL_AudioStream* stream_ = nullptr;
+    PlayingDevice playing_on_;  // its device's format, as its callbacks last had it (feed)
     std::atomic<SDL_AudioStream*> callback_stream_{nullptr};
     uint64_t preferred_probe_ns_ = 0;
     // Times in a row a listed preferred device failed to open, or opened and then went quiet (push's

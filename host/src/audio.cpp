@@ -27,6 +27,14 @@ struct StreamLock {
     ~StreamLock() { if (stream) SDL_UnlockAudioStream(stream); }
     explicit operator bool() const { return stream != nullptr; }
 };
+// The device `stream` plays on, as it is now. While playing only from its own callback, which has the device
+// (playing_device.hpp).
+PlayingDevice::Format device_of(SDL_AudioStream* stream) {
+    SDL_AudioSpec spec{};
+    int frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &spec, &frames)) return {};
+    return {spec.freq, frames, spec.channels};
+}
 size_t frames_of(double ms, unsigned rate) { return static_cast<size_t>(ms * double(rate) / 1000.0); }
 // SDL counts its subsystems' users without a lock: the settings menu lists the devices (main thread)
 // while a device may be opened elsewhere, each starting and stopping SDL's audio.
@@ -167,12 +175,10 @@ void AudioOut::adopt_shared_stream(SDL_AudioStream* stream) {
     if (stream_) SDL_DestroyAudioStream(stream_);
     stream_ = stream;
     queue_.clear();
-    SDL_AudioSpec device{};
-    int piece = 0;
-    device_period_ms_ = 0;
-    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &device, &piece) && device.freq > 0 && piece > 0)
-        device_period_ms_ = double(piece) * 1000.0 / double(device.freq);
-    device_rate_ = device.freq > 0 ? static_cast<unsigned>(device.freq) : 0;
+    const PlayingDevice::Format device = device_of(stream_);  // (just opened)
+    playing_on_.set(device);
+    device_period_ms_ = device.known() ? double(device.frames) * 1000.0 / double(device.rate) : 0;
+    device_rate_ = device.rate > 0 ? static_cast<unsigned>(device.rate) : 0;
     band_limit_.set(rate_, device_rate_);
     set_limits_for(device_period_ms_);
     smoothed_ms_ = target_ms_;
@@ -351,6 +357,7 @@ void AudioOut::fade_out() {
 void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     if (callback_stream_.load(std::memory_order_acquire) != stream) return;
     feeds_.fetch_add(1, std::memory_order_relaxed);  // (alive: push's look)
+    playing_on_.set(device_of(stream));
     if (bytes <= 0) return;
     const size_t frames = (static_cast<size_t>(bytes) + 3) / 4;
     feeding_.resize(frames * 2);
@@ -391,7 +398,8 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
                feeds != feeds_seen_ || now - pushed_at_ >= std::chrono::milliseconds(250)) {
         if (feeds != feeds_seen_ && using_named_device_ && now - opened_at_ >= kPreferredHealthy) preferred_backoff_ = 0;
         feeds_seen_ = feeds, fed_at_ = now;
-    } else if (now - fed_at_ > std::chrono::seconds(1)) {
+        // (On the default, later: SDL moves its streams to a new default itself, and asks for nothing while that one opens.)
+    } else if (now - fed_at_ > std::chrono::milliseconds(using_named_device_ ? 1000 : 2500)) {
         std::fprintf(stderr, "%s: sound: the device stopped asking for sound (unplugged?): reopening playback\n", "punchout");
         failed_.store(true, std::memory_order_release);
         fed_at_ = now;
@@ -425,15 +433,13 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     // changes, and that device takes its sound in pieces of its own size: the period asked for at
     // open (a short one for a low latency) isn't asked of it. The queue's target follows the period,
     // read again twice a second, so a longer one doesn't run it dry until a restart; what is queued
-    // stays. (Read before the stream's lock: SDL takes the device's first. It was read only at open.)
+    // stays. (As its own callbacks last had it: asked here, SDL waited for the device, playing_device.hpp.)
     double period = 0;
     unsigned device_rate = 0;
     if (now - period_read_at_ >= std::chrono::milliseconds(500)) {
         period_read_at_ = now;
-        SDL_AudioSpec device{};
-        int piece = 0;
-        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &device, &piece) && device.freq > 0 && piece > 0)
-            period = double(piece) * 1000.0 / double(device.freq), device_rate = static_cast<unsigned>(device.freq);
+        if (const PlayingDevice::Format device = playing_on_.get(); device.known())
+            period = double(device.frames) * 1000.0 / double(device.rate), device_rate = static_cast<unsigned>(device.rate);
     }
     const StreamLock stream_lock(stream_);
     if (!stream_lock) {
@@ -533,13 +539,11 @@ void AudioOut::set_paused(bool paused) {
     feeds_seen_ = feeds_.load(std::memory_order_relaxed);
     if (!stream_ || (!paused && failed_.load(std::memory_order_acquire))) return;
     if (!paused) {
-        SDL_AudioSpec device{};
-        int frames = 0;
-        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &device, &frames) && device.freq > 0 && frames > 0) {
+        if (const PlayingDevice::Format device = playing_on_.get(); device.known()) {
             const StreamLock stream_lock(stream_);
             if (!stream_lock) { mark_failed("cannot lock the audio stream"); return; }
-            set_device_period(double(frames) * 1000.0 / double(device.freq));
-            device_rate_ = static_cast<unsigned>(device.freq), band_limit_.set(rate_, device_rate_);
+            set_device_period(double(device.frames) * 1000.0 / double(device.rate));
+            device_rate_ = static_cast<unsigned>(device.rate), band_limit_.set(rate_, device_rate_);
         }
         if (failed_.load(std::memory_order_acquire)) return;
     }

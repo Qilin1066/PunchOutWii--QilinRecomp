@@ -662,7 +662,7 @@ set_tests_properties(punchout_threads_test_cancel_main PROPERTIES TIMEOUT 300 EN
                      PASS_REGULAR_EXPRESSION "the game chose to power off: closing")
 add_test(NAME punchout_threads_test_restart COMMAND punchout_threads_test)
 set_tests_properties(punchout_threads_test_restart PROPERTIES TIMEOUT 300 ENVIRONMENT THREADS_TEST_LEAVE=restart
-                     PASS_REGULAR_EXPRESSION "OSRestart started the program again(.|\n)*all passed")
+                     PASS_REGULAR_EXPRESSION "all passed after OSRestart started the program again" FAIL_REGULAR_EXPRESSION "FAIL")
 
 # The guest's clock: pauses and host stops (sleep, a debugger) left out of the time base.
 add_executable(punchout_guest_clock_test punchout/tests/guest_clock_test.cpp)
@@ -1251,6 +1251,9 @@ target_include_directories(qilin_dvd_fst_test PRIVATE punchout/src runtime/inclu
 target_link_libraries(qilin_dvd_fst_test PRIVATE qilin_warnings qilin_dol)  # dvd.cpp names its natives by the build's places
 qilin_tool(qilin_dvd_fst_test)
 add_test(NAME qilin_dvd_fst_test COMMAND qilin_dvd_fst_test "${CMAKE_CURRENT_BINARY_DIR}/dvd-fst-check-$<CONFIG>")
+# The same reads on the drive's threads, as players have them (the run above reads on the caller's, as a replay).
+add_test(NAME qilin_dvd_drive_test COMMAND qilin_dvd_fst_test "${CMAKE_CURRENT_BINARY_DIR}/dvd-fst-drive-$<CONFIG>")
+set_tests_properties(qilin_dvd_drive_test PROPERTIES TIMEOUT 60 ENVIRONMENT DVD_TEST_DRIVE=1)
 
 # The threads a picture waits for, ahead of the rest (thread_priority.hpp).
 find_package(Threads REQUIRED)
