@@ -47,6 +47,17 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Android: the phone's status and navigation bars no longer lie over the game.
 - Phones and tablets short of memory get back what the game only keeps for later, so the system is less quick to end it.
 - When the graphics driver stops, the log says what the driver reports of it, where it can.
+- Setting the game up in Recomp Launcher, or with `--setup`, says before the disc is unpacked, not minutes later, that Vulkan 1.3 or room on the drive is missing. A folder with too long a path is named as the reason when a build fails.
+- Recomp Launcher no longer asks for another disc when the drive is too full to unpack the one you chose, or when Dolphin's disc tool couldn't be downloaded: it says so.
+- Linux: started by a program that is an AppImage, the launcher no longer takes that program's libraries for a missing graphics driver.
+- Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
+- Linux on ARM64: the game is compiled for every ARM64 processor, not for the one yours is known as. Where the system doesn't offer all that processor's instructions (some Snapdragons), such a game ends with "illegal instruction".
+- The launcher says where the unpacked disc and the compiled files go as you choose your disc, and lets you pick another folder there.
+- Reports leave out your account name in Windows' short form (`ALICES~1`), where the home folder is reached by a link, and where the name has accents, too.
+- When the game froze and Windows closed it, the launcher says so.
+- "This download is incomplete" is said only when a file is gone. A file that an antivirus holds for a moment is waited for.
+- The launcher starts faster from FAT and exFAT drives (many USB sticks and cards): the game's files are no longer read whole each time.
+- Files that Finder or Explorer leave in the download's folder no longer have the game built again.
 
 ## [0.28.0] - 2026-12-27
 
