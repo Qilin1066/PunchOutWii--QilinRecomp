@@ -127,7 +127,7 @@ It checks that CMake and a C++ compiler are installed (preferring g++-14 or clan
 
 ```sh
 sudo apt install git cmake g++-14 libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libegl-dev \
-                 libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
+                 libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libusb-1.0-0-dev
 git clone https://github.com/Qilin1066/PunchOutWii--QilinRecomp && cd PunchOutWii--QilinRecomp
 ./punchout.sh --disc "<extracted disc>"
 ```
