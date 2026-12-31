@@ -954,6 +954,9 @@ size_t g_outgoing_size = 0;
 
 unsigned send_run(Cpu& c, const uint8_t* bursts, unsigned n);
 void hand_over();
+void catch_up_gpu_now();
+// memory_given_to_gpu: catch_up_gpu_now once the next burst has gone.
+bool g_catch_up_after_burst = false;
 
 // ---- display lists copied as they're called (the guest's side)
 // The GPU thread reads a display list when it reaches the call to it, which can be a frame's
@@ -1184,6 +1187,7 @@ unsigned send_run(Cpu& c, const uint8_t* bursts, unsigned n) {
         at += m;
         if ((g_outgoing_size += m) == sizeof g_outgoing) hand_over();
     }
+    if (g_catch_up_after_burst) [[unlikely]] g_catch_up_after_burst = false, catch_up_gpu_now();
     return n;
 }
 
@@ -1406,6 +1410,52 @@ void init_gpu() {
 }
 uint64_t fifo_wait_ns() { return g_fifo_wait_ns.load(std::memory_order_relaxed) + g_catch_up_ns.load(std::memory_order_relaxed); }
 void catch_up_gpu() { catch_up_gpu_now(); }
+namespace {
+bool code(uint32_t a) { return (a & 3) == 0 && a >= 0x80000000u && a < 0x81800000u - 32; }
+// Where the instruction at `at` calls (bl); 0 for any other.
+uint32_t called_at(uint32_t at) {
+    const uint32_t op = rt::peek32(at);
+    return (op & 0xFC000003u) == 0x48000001u ? at + ((op & 0x03FFFFFCu) ^ 0x02000000u) - 0x02000000u : 0;
+}
+// Whether the game's code at `at` calls GXCopyTex next: the first call within a few instructions (its two
+// arguments are set there), to a function that begins as GXCopyTex does in every game's SDK (r4, "clear",
+// asked for first, then the pipe's address and the first BP command; GXCopyDisp begins so too).
+bool copy_to_texture_next(uint32_t at) {
+    for (unsigned i = 0; i < 4; ++i, at += 4) {
+        if (!code(at)) return false;
+        const uint32_t to = called_at(at);
+        if (to == 0) continue;
+        return code(to) && rt::peek32(to) == 0x2C040000u && rt::peek32(to + 4) == 0x41820030u &&
+               rt::peek32(to + 12) == 0x3CA0CC01u && rt::peek32(to + 16) == 0x38000061u;
+    }
+    return false;
+}
+}  // namespace
+bool face_copies_found(uint32_t return_address) {
+    const uint32_t gives_up = called_at(return_address - 4);
+    for (uint32_t at = 0x80003100u; at < 0x80800000u; at += 4)  // (the program's own code, modules apart)
+        if (called_at(at) == gives_up && copy_to_texture_next(at + 4)) return true;
+    return false;
+}
+// A Mii's face is drawn from its parts (eyes, mouth, eyebrows, unpacked into the heap) and copied to its
+// texture; RFL then frees the parts (802845A4) and unpacks the next Mii's into the same memory, with no wait
+// for the GPU: the console's is done with them long before. The GPU thread can be a frame's commands behind
+// (it waits for the renderer, the more so on a slow graphics card), and read the parts when other data was in
+// their place: scribbles for eyes, on another Mii each time. As display lists are (catch_up_gpu_now's
+// comment), the memory is read before it can change. RFL gives the copy's memory up in the cache just before
+// each copy: every draw is sent by then, but for up to 31 bytes in the pipe, and the copy's own commands (45
+// bytes) push those out.
+// Only such a call has the game wait, whatever its size: one GXCopyTex follows at once where it returns to
+// (in Punch-Out!! those are the two copies of a Mii's face alone). The sound library gives its voices' memory
+// up every 3 ms: with a wait at those, the game and its sound kept step with the graphics card.
+void memory_given_to_gpu(uint32_t return_address) {
+    if (!g_gpu_threaded) return;  // (decoded as it is sent: nothing can be behind)
+    // (Once, a few milliseconds, at the first call the program's own code makes.)
+    static bool looked = false;
+    if (!looked && code(return_address - 4) && called_at(return_address - 4) != 0 && (looked = true) && !face_copies_found(return_address))
+        rt::log("no copy of a Mii's face was found in this program's code: the Miis' eyes and mouths may be wrong now and then");
+    if (copy_to_texture_next(return_address)) g_catch_up_after_burst = true;
+}
 
 void load_position_matrix(Cpu& c, uint32_t matrix, uint32_t xf_address, uint32_t tag, const float view[12], uint32_t id) {
     // Where the command will start in the decoder's stream: the bursts sent on so far and the

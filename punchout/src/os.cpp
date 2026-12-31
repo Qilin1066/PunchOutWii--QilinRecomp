@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "gpu.hpp"
 #include "guest_clock.hpp"
 #include "build.hpp"
 #include "priority.hpp"
@@ -334,6 +335,8 @@ void PPCMtwpar(Cpu& c) {
 
 // ---- caches: the host's are coherent, so only dcbz's zeroing is left to do.
 void nothing(Cpu&) {}
+// (Memory has no cache here. What the game gives up in it the GPU may be about to write.)
+void DCInvalidateRange(Cpu& c) { memory_given_to_gpu(c.lr); }
 void DCZeroRange(Cpu& c) {
     const uint32_t start = c.r[3] & ~31u;
     const uint64_t end = (uint64_t{c.r[3]} + c.r[4] + 31) & ~uint64_t{31};
@@ -459,7 +462,7 @@ const build::Native kNatives[] = {
     {"OSEnableInterrupts", OSEnableInterrupts},
     {"OSRestoreInterrupts", OSRestoreInterrupts},
     {"DCEnable", nothing},
-    {"DCInvalidateRange", nothing},
+    {"DCInvalidateRange", DCInvalidateRange},
     {"DCFlushRange", nothing},
     {"DCStoreRange", nothing},
     {"DCFlushRangeNoSync", nothing},
