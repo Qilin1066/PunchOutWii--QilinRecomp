@@ -1973,6 +1973,12 @@ int main(int argc, char** argv) {
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
         if (!punchout::replay()) map_input(player_mode);  // (without a display, --headless: the scripted presses and pointer alone)
         if (!renderer) {  // headless: nothing shows the frames, so they're only waited for, not converted
+            if (replay_ended.load(std::memory_order_acquire)) {  // PUNCHOUT_REPLAY_RETRACES: nothing left to show, so out (it went on for ever)
+                punchout::before_exit();
+                rt::flush_log();
+                std::fflush(nullptr);
+                std::_Exit(0);
+            }
             if (audio) report_timing(nullptr, nullptr, audio.get());  // (PUNCHOUT_AUDIO: the sound queue's numbers)
             uint32_t xfb, w, h;
             punchout::take_xfb(&sequence, 10, xfb, w, h);
