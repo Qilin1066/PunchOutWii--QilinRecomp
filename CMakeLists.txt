@@ -1075,11 +1075,13 @@ if(QILIN_HOST AND NOT QILIN_IOS AND NOT ANDROID)
     add_test(NAME punchout_gpu_test COMMAND punchout_gpu_test)
     add_test(NAME punchout_gpu_test_call_past_memory COMMAND punchout_gpu_test --call-past-memory)
     # 0.1 s idle; it waits up to 30 s for the renderer thread (a bound on a hang, for a computer busy with builds).
-    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 120)
+    # Its renderer keeps compiled pipelines in the data folder: one of the test's own, not the player's.
+    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 120 ENVIRONMENT "PUNCHOUT_SAVE_DIR=${CMAKE_CURRENT_BINARY_DIR}/gpu-test-data")
     # The texture cache's page watch, and each writer of guest memory against it (77: protection can't be used here).
     add_test(NAME punchout_watch_test COMMAND punchout_gpu_test --watch-test)
     set_tests_properties(punchout_watch_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     set_tests_properties(punchout_gpu_test_call_past_memory PROPERTIES TIMEOUT 60
+        ENVIRONMENT "PUNCHOUT_SAVE_DIR=${CMAKE_CURRENT_BINARY_DIR}/gpu-test-memory-data"
         PASS_REGULAR_EXPRESSION "GX display list at 10000000 \\(1879048192 bytes\\) is outside MEM1 and MEM2")
 endif()
 
