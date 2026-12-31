@@ -36,6 +36,7 @@ public:
         int x = kCentered, y = kCentered;
         bool maximized = false;
         bool headless = false;
+        bool never_shown = false;             // tests: a window that stays hidden
         bool fullscreen = false;              // borderless, at the desktop's mode
         std::string monitor;                  // the display's name; empty or missing: the main one
         Picture picture;
