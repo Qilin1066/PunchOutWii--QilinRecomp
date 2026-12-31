@@ -101,6 +101,7 @@ public:
     // (SDL's events don't say it for sure: a pause and its end between two polls cancel each other out.)
     static void surface_renewed();
     unsigned surfaces_made() const;  // how often another was made in the first one's place (tests)
+    void lose_surfaces_for_test(int n);  // the next `n` made are lost again at once
     void set_input_thresholds(unsigned stick, unsigned trigger, unsigned pointer);
     void set_rumble_strength(unsigned percent);
     // Whether the left stick presses the cross pad's directions (pad:Up ...) as well as the D-pad.

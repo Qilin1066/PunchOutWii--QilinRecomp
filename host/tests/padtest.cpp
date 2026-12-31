@@ -186,6 +186,11 @@ void app_events() {
     qilin::host::Display::surface_renewed();
     check(show() && d.surfaces_made() == 1, "the next picture goes to the new surface");
     check(show() && d.surfaces_made() == 1, "and the one after it needs no other");
+    // Gone again before it was asked anything (an app left as it comes back), twice: the third is drawn on.
+    d.lose_surfaces_for_test(2);
+    qilin::host::Display::surface_renewed();
+    const bool first = show(), second = show();
+    check(!first && !second && show() && d.surfaces_made() == 4, "a new surface lost at once is asked for again");
 }
 }  // namespace
 

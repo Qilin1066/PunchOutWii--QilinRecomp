@@ -228,6 +228,7 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
     std::string all = texts_of(folder);
     for (const std::filesystem::path& other : others) all += texts_of(other);
     std::size_t shown = 0;
+    bool paused_said = false;
     for (const char* name : {"menu.cpp", "mii_editor.cpp"}) {
         if (!std::filesystem::exists(folder / name)) continue;
         for (const Literal& each : literals(source(folder / name))) {
@@ -247,8 +248,18 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
     check(shown > 130, "the menu's texts are found");
     // The notices the main loop says through the menu.
     if (std::filesystem::exists(folder / "main.cpp"))
-        for (const Literal& each : literals(source(folder / "main.cpp")))
-            if (each.before.ends_with("notify(") && !covered(each.text)) fail("no phrase for main.cpp line " + std::to_string(each.line) + ": " + each.text);
+        for (bool said = false; const Literal& each : literals(source(folder / "main.cpp"))) {
+            // (The call's own text, or either of two: notify(muted ? "..." : "...").)
+            const std::size_t note = each.before.rfind("notify("), pause = each.before.rfind("pause_note(");
+            const bool paused = pause != std::string::npos && (note == std::string::npos || pause > note);
+            const std::size_t call = paused ? pause + 11 : note != std::string::npos ? note + 7 : std::string::npos;
+            const std::string_view between = call == std::string::npos ? std::string_view("(") : std::string_view(each.before).substr(call);
+            said = (said && each.before.find_first_not_of(" :") == std::string::npos) || between.empty() || (between.ends_with(" ? ") && between.find_first_of("(;") == std::string_view::npos);
+            paused_said |= said && paused;
+            if (said && !covered(each.text)) fail("no phrase for main.cpp line " + std::to_string(each.line) + ": " + each.text);
+            if (each.text.starts_with("Paused: another ") && !said) fail("why the game is paused isn't checked: main.cpp line " + std::to_string(each.line));
+        }
+    check(!std::filesystem::exists(folder / "main.cpp") || paused_said, "the main loop's reason for a pause is found");
     // A phrase of this project's own that the code no longer says: the longest piece between its places.
     // (A message made from pieces has them apart in the source: 14 letters in a row are enough.)
     for (const text::Phrase& phrase : kOwn) {

@@ -1922,9 +1922,9 @@ int main(int argc, char** argv) {
                 punchout::request_focus_pause(away);
                 if (audio) audio->set_paused(away);
 #if defined(QILIN_ANDROID)
-                if (menu) menu->notify(away ? "Paused: another app is in front. Touch the picture to go on." : "", away ? uint64_t{1} << 40 : 0);
+                if (menu) menu->pause_note(away ? "Paused: another app is in front. Touch the picture to go on." : "");
 #else
-                if (menu) menu->notify(away ? "Paused: another window is in front." : "", away ? uint64_t{1} << 40 : 0);
+                if (menu) menu->pause_note(away ? "Paused: another window is in front." : "");
 #endif
                 rt::log(away ? "the window lost the focus: the game is paused (pause_unfocused)" : "the window has the focus: the game goes on");
             }

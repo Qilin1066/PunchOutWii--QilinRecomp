@@ -264,6 +264,7 @@ struct Display::Impl {
     // The system's word on the app itself (app_event_watch), and what is done as it goes (set_background_step).
     std::atomic<bool> low_memory{false};  // (take_low_memory)
     unsigned surfaces_made = 0;  // (the tests')
+    int lose_surfaces = 0;       // (the tests')
     std::thread::id loop_thread;  // the one that made the window: SDL's events come on it, inside poll
     bool app_watched = false;
     std::function<void()> on_background;
@@ -708,8 +709,14 @@ struct Display::Impl {
         }
 #endif
         VkBool32 can = VK_FALSE;
-        check(vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical, gpu.family, surface, &can),
-              "vkGetPhysicalDeviceSurfaceSupportKHR");
+        const VkResult asked = lose_surfaces > 0 ? (--lose_surfaces, VK_ERROR_SURFACE_LOST_KHR)
+                                                 : vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical, gpu.family, surface, &can);
+        if (asked == VK_ERROR_SURFACE_LOST_KHR) {  // (gone again already, an app left as it comes back: the next picture asks anew)
+            vkDestroySurfaceKHR(gpu.instance, surface, nullptr);
+            surface = VK_NULL_HANDLE;
+            return;
+        }
+        check(asked, "vkGetPhysicalDeviceSurfaceSupportKHR");
         if (!can) die("%s can't show the window any more (it is on a display another graphics adapter drives?)", gpu.name.c_str());
         need_rebuild = true;
         suboptimal_rebuilds = 0;
@@ -2281,6 +2288,7 @@ void Display::Impl::finish_submitted() {
     vkDestroyFence(gpu.device, all, nullptr);
 }
 void Display::surface_renewed() { g_new_surface.store(true); }
+void Display::lose_surfaces_for_test(int n) { impl_->lose_surfaces = n; }
 unsigned Display::surfaces_made() const { return impl_->surfaces_made; }
 bool Display::take_low_memory() { return impl_->low_memory.exchange(false, std::memory_order_relaxed); }
 void Display::set_background_step(std::function<void()> step) { impl_->on_background = std::move(step); }

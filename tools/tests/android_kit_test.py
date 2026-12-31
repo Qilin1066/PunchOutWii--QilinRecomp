@@ -41,7 +41,7 @@ with zipfile.ZipFile(a.kit) as z:
 prefix = 'Java_' + JAVA.replace('/', '_') + '_GameActivity_'
 symbols = subprocess.check_output([a.readelf, '--dyn-syms', '--wide', a.library], text=True)
 for name in ['JNI_OnLoad', 'SDL_main'] + [prefix + n for n in ('nativeTouch', 'nativeConfigure', 'nativeResumed',
-                                                                'nativeUiState', 'nativeSettings')]:
+                                                                'nativeUiState', 'nativeSettings', 'nativeSurface')]:
     assert re.search(r'\bGLOBAL\s+DEFAULT\s+(?!UND)\S+\s+' + name + r'\b', symbols), name
 headers = subprocess.check_output([a.readelf, '--program-headers', '--wide', a.library], text=True)
 for line in headers.splitlines():
