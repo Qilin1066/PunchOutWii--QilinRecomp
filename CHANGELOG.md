@@ -40,6 +40,12 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - The settings menu asks little of the computer while you leave it open and touch nothing.
 - PNG textures of a pack load faster, and screenshots are saved without holding up the game.
 - docs/troubleshooting.md: what the messages mean and what helps.
+- Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb).
+- Some rarer kinds of broken data from the game (reading or writing single pixels of the picture, unknown texture or vertex formats) no longer end it.
+- Android: with another window in front (a handheld's floating panel, a game sidebar, a chat bubble, split screen), touching the picture or pressing a button goes on with the game; it stood still until that window was closed. While the game waits, the picture says why, on a computer too.
+- Android: the phone's status and navigation bars no longer lie over the game.
+- Phones and tablets short of memory get back what the game only keeps for later, so the system is less quick to end it.
+- When the graphics driver stops, the log says what the driver reports of it, where it can.
 
 ## [0.28.0] - 2026-12-27
 
