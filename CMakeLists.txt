@@ -464,6 +464,13 @@ if(QILIN_HOST)
     # What reads the depth and the constant alpha, as on a GPU without dual-source blending (many phones).
     add_test(NAME punchout_no_dual_source_test COMMAND punchout_render_test --no-dual-source-test)
     set_tests_properties(punchout_no_dual_source_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "PUNCHOUT_MSAA=4")
+    # Their renderer keeps compiled pipelines in the data folder: a folder of each test's own, not the player's.
+    foreach(t punchout_render_test punchout_render_test_scaled_copy punchout_render_test_short_of_memory
+              punchout_render_test_short_of_memory_copies punchout_render_test_lost_device
+              punchout_render_test_fsr3 punchout_render_test_ubershader punchout_render_test_specialized
+              punchout_render_test_full_vertices punchout_render_test_msaa punchout_no_dual_source_test)
+        set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "PUNCHOUT_SAVE_DIR=${CMAKE_CURRENT_BINARY_DIR}/test-data/${t}")
+    endforeach()
     add_test(NAME punchout_pack_test COMMAND punchout_render_test --pack-test)  # (texture packs: names, PNG files, dumps, replacements; no GPU)
     set_tests_properties(punchout_pack_test PROPERTIES TIMEOUT 300)  # (its 24 MB dump step took over 60 s next to the launcher build test under ctest -j4)
 
@@ -1075,13 +1082,11 @@ if(QILIN_HOST AND NOT QILIN_IOS AND NOT ANDROID)
     add_test(NAME punchout_gpu_test COMMAND punchout_gpu_test)
     add_test(NAME punchout_gpu_test_call_past_memory COMMAND punchout_gpu_test --call-past-memory)
     # 0.1 s idle; it waits up to 30 s for the renderer thread (a bound on a hang, for a computer busy with builds).
-    # Its renderer keeps compiled pipelines in the data folder: one of the test's own, not the player's.
-    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 120 ENVIRONMENT "PUNCHOUT_SAVE_DIR=${CMAKE_CURRENT_BINARY_DIR}/gpu-test-data")
+    set_tests_properties(punchout_gpu_test PROPERTIES TIMEOUT 120)
     # The texture cache's page watch, and each writer of guest memory against it (77: protection can't be used here).
     add_test(NAME punchout_watch_test COMMAND punchout_gpu_test --watch-test)
     set_tests_properties(punchout_watch_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     set_tests_properties(punchout_gpu_test_call_past_memory PROPERTIES TIMEOUT 60
-        ENVIRONMENT "PUNCHOUT_SAVE_DIR=${CMAKE_CURRENT_BINARY_DIR}/gpu-test-memory-data"
         PASS_REGULAR_EXPRESSION "GX display list at 10000000 \\(1879048192 bytes\\) is outside MEM1 and MEM2")
 endif()
 
