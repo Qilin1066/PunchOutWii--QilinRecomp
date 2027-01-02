@@ -11,6 +11,10 @@ namespace punchout {
 // `xfb` is a guest address, `width` and `height` the frame buffer's size; 0
 // shows black.
 void show_frame(uint32_t xfb, uint32_t width, uint32_t height);
+// The remote read as late in the frame as the work allows (prompt.hpp): whether it may be, and each frame drawn (the
+// main thread's).
+void set_late_reads(bool on);
+void frame_drawn(uint64_t serial);
 
 // From the main thread: if VI has shown a frame newer than `*sequence` (wait
 // up to `timeout_ms`), the frame buffer's guest address and size.

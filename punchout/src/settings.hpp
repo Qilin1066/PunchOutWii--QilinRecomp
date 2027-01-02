@@ -26,9 +26,9 @@ namespace punchout {
 // the player's up (the remote's cross pad turned a quarter, wpad.cpp).
 enum Control : unsigned {
     kCtlUp, kCtlDown, kCtlLeft, kCtlRight, kCtlOne, kCtlTwo, kCtlA, kCtlPlus, kCtlMinus, kCtlHome, kControlCount,
-    // Not the Wii Remote's: the sound off and on (Settings::muted). Beside the others in the file and the menu; the
-    // game never sees it.
-    kCtlMute = kControlCount, kBindingCount
+    // Not the Wii Remote's: the sound off and on (Settings::muted), louder, quieter, a screenshot, the frame times, the
+    // game stopped and on again, the settings menu. Beside the others in the file and the menu; the game never sees them.
+    kCtlMute = kControlCount, kCtlLouder, kCtlQuieter, kCtlPicture, kCtlTimes, kCtlRest, kCtlMenu, kBindingCount
 };
 const char* control_name(Control c);   // as the file names it: "one"
 const char* control_label(Control c);  // as the menu shows it: "1 (left punch)"
@@ -48,6 +48,8 @@ std::string binding_label(const Binding& b);
 const char* pad_button_name(uint32_t bit);  // null if it isn't one
 // Keys kept for the program: Escape and F1 (the menu), F3 (frame times), F9 (a capture for a report), F11 (full screen).
 bool key_reserved(const std::string& name);
+// The second player's keys on the number pad: the `n`th key's name and its control, null past the last.
+const char* number_pad_key(unsigned n, Control& c);
 
 // The HUD where the picture is wider than the console's own shape: at the
 // screen's edges, in the middle (where the console's picture would be), or
@@ -123,6 +125,7 @@ struct Settings {
     int lod_bias = 0;                 // texture_lod_bias in quarters (-8 to 8: -2 to +2), added to each mipmapped texture's own
     bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (Original comparison)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
+    bool late_read = true;           // the game reads the controls as late in its frame as its work allows (prompt.hpp)
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
     FrameRate frame_rate = FrameRate::original;  // above 60: pictures between the game's frames (off by default)
     unsigned frame_rate_hz = 120;     // custom: pictures a second (the file's frame_rate = 144)
@@ -157,6 +160,7 @@ struct Settings {
     bool night_mode = false;          // loud moments quieter, quiet ones louder
     bool mute_unfocused = false;
     bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
+    unsigned count_down = 0;          // seconds counted on the picture before the game goes on after the menu or the Pause key, 0-5
     bool pause_asleep = true;         // ... and when the computer has slept (sleep_watch.hpp)
     bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
     // A Nunchuk in the Wii Remote: the game's "Wii Remote and Nunchuk" controls (the cross pad its
@@ -172,7 +176,8 @@ struct Settings {
     bool phone_rumble = false;  // Android: ... on the phone itself while playing by touch
     // A second player's Wii Remote (Head-to-Head): 0 none, every controller plays the first remote;
     // 1 the second controller to have a button pressed, the first playing the first remote with the
-    // keyboard and mouse; 2 the first controller, player one on the keyboard and mouse alone.
+    // keyboard and mouse; 2 the first controller, player one on the keyboard and mouse alone; 3 the
+    // keyboard's number pad (number_pad_key), the controllers all player one's.
     unsigned second_player = 0;
     bool speaker = true;  // the Wii Remote speaker's sounds, from the PC's speakers
     std::vector<Binding> controls[kBindingCount];
@@ -194,6 +199,8 @@ Settings default_settings();
 // one, B, right; A or Y the Star Punch). A pad button the layout uses leaves any other control.
 enum class PadLayout : uint8_t { standard, shoulders, sides };
 bool apply_pad_layout(Settings& s, PadLayout layout);
+// One control's inputs as they come, taken from whichever other control has them now.
+void default_control(Settings& s, Control c);
 // The enhancements' presets (the menu's buttons, and the file's old preset key): original (the
 // console's picture, 1x), low-end (the same with 24-bit colour) or desktop (auto resolution, 16x
 // anisotropic filtering, 4x MSAA). Only those settings change. False for another name.

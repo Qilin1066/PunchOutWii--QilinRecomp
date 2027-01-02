@@ -11,6 +11,19 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
+- A punch is on the screen sooner: each picture is shown as the game finishes it, and the game reads the controls as late in each frame as its work allows ("Read the controls as late as the frame allows" on the Display page turns the second off).
+- The quickest taps count: a button pressed and let go within a moment, or pressed twice in quick succession, was lost or counted once.
+- Second player on the keyboard's number pad, for Head-to-Head without a controller (Controls, Second player).
+- The mouse's right, middle and side buttons can be bound to controls.
+- Keys or buttons of your choice for louder, quieter, a screenshot, the frame times, a pause without the menu, and the menu itself.
+- The sound keeps step with your sound device's own clock. Another sound device or latency chosen in the menu plays at once.
+- The settings menu by controller: LB and RB turn its pages, B closes it or answers a question with no. Its tabs and Close stay in sight while a page scrolls, and a finger can scroll it.
+- One control can be put back to its default.
+- A count of up to five seconds before the game goes on after the menu or a pause, if you like ("Count down before the game goes on").
+- When a controller went away and comes back, the game goes on by itself. Who a joining controller plays for is said on the screen.
+- "21:9" is exactly 21:9.
+- A command the graphics side doesn't know no longer ends the game.
+- Touch controls: a thumb just beside a button counts for it, one trembling at its edge holds it, and the shortest taps count.
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - Windows: saving works in a data folder with a long path; every save after the first was refused there.
 - "Copy the save to a folder" works in a data folder with a long path.

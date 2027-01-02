@@ -230,9 +230,36 @@ inline bool begin_question(const char* name, ImVec2 at, ImVec2 size, ImGuiWindow
     ::ImGui::PushTextWrapPos(edge > 1.0f ? edge : 1.0f);
     return true;
 }
+// Escape and a controller's B answer a question as its first answer does, changing nothing: ImGui closes its
+// other pop-ups at those, a modal one not, and they did nothing at all there.
 inline void end_question() {
+    if (!::ImGui::IsWindowAppearing() &&
+        (::ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ::ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
+        ::ImGui::CloseCurrentPopup();
     ::ImGui::PopTextWrapPos();
     ::ImGui::EndPopup();
+}
+// A finger drawn up or down over the window being made scrolls it, as on any phone: the scroll bar, a few
+// pixels wide, was the only way. Not one that began on a slider, which it has moved by then. What it
+// began on isn't pressed when it is lifted.
+inline void finger_scroll() {
+    static ImGuiID scrolled = 0;
+    ImGuiContext& g = *::ImGui::GetCurrentContext();
+    ImGuiWindow* const window = ::ImGui::GetCurrentWindow();
+    if (g.IO.MouseSource != ImGuiMouseSource_TouchScreen || !::ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (scrolled == window->ID) scrolled = 0;
+        return;
+    }
+    if (scrolled == 0 && window->ScrollMax.y > 0 && ::ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+        const ImVec2 drawn = ::ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, g.FontSize * 0.6f);
+        const float down = drawn.y < 0 ? -drawn.y : drawn.y, across = drawn.x < 0 ? -drawn.x : drawn.x;
+        if (down <= 1.5f * across || (g.ActiveId != 0 && g.ActiveIdHasBeenEditedBefore) ||
+            (window->ScrollbarY && g.ActiveId == ::ImGui::GetWindowScrollbarID(window, ImGuiAxis_Y)))
+            return;
+        scrolled = window->ID;
+        ::ImGui::ClearActiveID();
+    }
+    if (scrolled == window->ID) ::ImGui::SetScrollY(window, window->Scroll.y - g.IO.MouseDelta.y);
 }
 inline void OpenPopup(const char* name) { ::ImGui::OpenPopup(named(name).c_str()); }
 inline bool BeginPopup(const char* name, ImGuiWindowFlags flags = 0) { return ::ImGui::BeginPopup(named(name).c_str(), flags); }

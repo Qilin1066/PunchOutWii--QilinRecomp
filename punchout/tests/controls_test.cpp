@@ -1,0 +1,192 @@
+// What the player presses on its way to the game (input.hpp, host_keys.hpp, pad_news.hpp, settings.hpp's number pad),
+// without a window, a controller or game data.
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "host_keys.hpp"
+#include "input.hpp"
+#include "pad_news.hpp"
+#include "prompt.hpp"
+#include "settings.hpp"
+
+using namespace punchout;
+
+namespace {
+int failures = 0;
+void check(bool ok, const char* what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    failures += !ok;
+}
+constexpr uint32_t kPunch = 1u << kCtlOne, kDuck = 1u << kCtlDown;
+
+// The remote looked at 200 times a second, the game taking the newest look once a picture: how many presses of `bit` it
+// counts, and how many of its pictures show it held. `player` moves the buttons, in microseconds.
+struct Game {
+    Held held;
+    uint32_t newest = 0, before = 0;
+    unsigned presses = 0, pictures = 0;
+    void run(uint64_t from, uint64_t to, uint64_t picture_at, uint32_t bit, const std::vector<std::pair<uint64_t, std::pair<uint32_t, uint32_t>>>& player) {
+        size_t next = 0;
+        for (uint64_t t = from; t < to; t += 100) {
+            for (; next < player.size() && player[next].first <= t; ++next) held.store(player[next].second.first, std::memory_order_relaxed, player[next].second.second);
+            if (t % 5000 == 0) newest = held.sample(t);
+            if (t >= picture_at && (t - picture_at) % 16700 < 100) {
+                presses += (newest & bit) && !(before & bit);
+                pictures += (newest & bit) != 0;
+                before = newest;
+            }
+        }
+    }
+};
+}  // namespace
+
+int main() {
+    // A tap shorter than one look of the remote, whenever it comes within the game's picture.
+    {
+        unsigned seen = 0, tries = 0;
+        for (uint64_t at = 100'000; at < 117'000; at += 700, ++tries) {
+            Game g;
+            g.run(5000, 200'000, 20'000, kPunch, {{at, {kPunch, 0}}, {at + 1000, {0, 0}}});
+            seen += g.presses == 1;
+        }
+        check(seen == tries, "a tap of a thousandth of a second is one punch, whenever it comes");
+    }
+    // Let go and pressed again between two looks of the window's thread; and two taps 4 ms apart.
+    {
+        Game g;
+        g.run(5000, 400'000, 20'000, kPunch, {{100'000, {kPunch, 0}}, {150'000, {kPunch, kPunch}}, {200'000, {0, 0}}});
+        check(g.presses == 2, "let go and pressed again within one look: two punches");
+        Game twice;
+        twice.run(5000, 400'000, 20'000, kPunch, {{100'000, {kPunch, 0}}, {101'000, {0, 0}}, {105'000, {kPunch, 0}}, {106'000, {0, 0}}});
+        check(twice.presses == 2, "two taps within a picture: two punches");
+    }
+    // A press that lasts is not held back or drawn out.
+    {
+        Held h;
+        (void)h.sample(5000);
+        h.store(kDuck);
+        check(h.sample(10'000) == kDuck, "a press is there at the next look");
+        check(h.sample(95'000) == kDuck, "and stays");
+        h.store(0);
+        check(h.sample(100'000) == 0, "let go, it is gone at the next look");
+        h.store(kPunch);
+        check(h.sample(105'000) == kPunch, "another button at once");
+        h.store(0), h.drop();
+        check(h.sample(110'000) == 0, "the menu opening drops what waits");
+        h.store(kPunch), h.store(0), h.drop(), h.store(kDuck);
+        check(h.sample(150'000) == kDuck && h.sample(155'000) == kDuck, "and nothing from before it comes after");
+        h.store(0);
+        (void)h.sample(200'000);
+        check(h.sample(250'000) == 0, "nothing stays pressed");
+    }
+    // The player's own keys.
+    {
+        struct Menu {
+            std::string did;
+            void toggle_mute() { did += "mute "; }
+            void step_volume(int by) { did += by > 0 ? "louder " : "quieter "; }
+            void screenshot() { did += "picture "; }
+            void toggle_frame_times() { did += "times "; }
+            void toggle_rest() { did += "rest "; }
+            void request_toggle() { did += "menu "; }
+        } menu;
+        Settings s = default_settings();
+        const char* const keys[] = {"M", "F7", "F6", "F12", "T", "P", "O"};
+        for (unsigned c = kControlCount; c < kBindingCount; ++c) s.controls[c] = {{Binding::kKey, 0, keys[c - kControlCount]}};
+        s.controls[kCtlPicture].push_back({Binding::kMouse, qilin::host::kPadMouseBack, {}});
+        HostKeys host;
+        std::string down;
+        uint32_t buttons = 0;
+        bool play = true;
+        const auto look = [&] { do_host_keys([&](Control c) { return host.pressed(s, c, buttons, [&](const std::string& k) { return k == down; }, play); }, menu); };
+        for (const char* k : keys) down = k, look(), look(), down.clear(), look();
+        check(menu.did == "mute louder quieter picture times rest menu ", "each of the player's own keys does its thing, once a press");
+        menu.did.clear(), buttons = qilin::host::kPadMouseBack, look(), look();
+        check(menu.did == "picture ", "a mouse's side button too");
+        buttons = 0, look(), menu.did.clear(), play = false, down = "M", look(), play = true, look();
+        check(menu.did.empty(), "a key held since the menu was open does nothing");
+    }
+    // A controller gone and back.
+    {
+        using Act = LostPads::Act;
+        LostPads pads;
+        MenuUse use;
+        (void)pads.step(1, true, false, false, true);
+        check(pads.step(0, true, false, false, true) == Act::open, "the menu opens as the controller goes");
+        use.opened();
+        check(pads.step(0, true, true, true, use.untouched()) == Act::none, "and waits");
+        use.pressed(true);
+        check(pads.step(1, true, true, true, use.untouched()) == Act::close, "back with its first press, the game goes on");
+        (void)pads.step(0, true, false, false, true);
+        use.opened(), use.pressed(false);
+        (void)pads.step(0, true, true, true, use.untouched());
+        check(pads.step(1, true, true, true, use.untouched()) == Act::none, "not once the menu was used");
+        PadNews news;
+        check(news.look(1, 7, "Some Pad", -1, false, 2) == "Player 2 plays with Some Pad." && news.look(1, 7, "Some Pad", -1, false, 2).empty(),
+              "who a joining controller plays for, once");
+        check(news.another(2, true) && !news.another(2, true), "two controllers with one player: once");
+    }
+    // Pictures shown as the game hands them over: each once, in order, none left out.
+    {
+        constexpr uint32_t kA = 0x80001000, kB = 0x80100000;
+        ShowAtOnce v;
+        unsigned at_once = 0, at_retrace = 0;
+        for (int i = 0; i < 60; ++i) at_retrace += v.retrace(i ? (i % 2 ? kB : kA) : 0), at_once += v.flushed(i % 2 ? kA : kB);
+        check(at_once == 60 && at_retrace == 1, "sixty pictures a second: each shown once, as it is handed over");
+        ShowAtOnce still;
+        (void)still.flushed(kA);
+        unsigned again = 0;
+        for (int i = 0; i < 40; ++i) again += still.retrace(kA);
+        check(again == 10, "a still picture is shown again now and then");
+        check(!still.flushed(0) && still.retrace(0) && still.flushed(kA), "a black screen at the retrace, and the picture after it at once");
+    }
+    // The remote read late: never so late that the picture misses its retrace.
+    {
+        constexpr uint64_t kPeriod = 16'666'667, kMs = 1'000'000;
+        LateRead r;
+        for (int i = 0; i < 59; ++i) r.frame(true, 3 * kMs, kPeriod);
+        check(r.wait() == 0, "nothing waits until a second of frames is known");
+        uint64_t before = 0;
+        bool even = true;
+        for (int i = 0; i < 600; ++i) r.frame(true, 3 * kMs, kPeriod), even &= r.wait() - before <= 50'000, before = r.wait();
+        check(even && r.wait() > 9 * kMs && r.wait() + 3 * kMs + 4 * kMs <= kPeriod, "3 ms of work: read 9 ms later, bit by bit, with 4 ms to spare");
+        r.frame(true, 9 * kMs, kPeriod);
+        check(r.wait() + 13 * kMs <= kPeriod, "a longer frame: less at once");
+        for (int i = 0; i < 400; ++i) r.frame(true, 15 * kMs, kPeriod);
+        check(r.wait() == 0, "a game that needs its whole frame is left alone");
+        for (int i = 0; i < 400; ++i) r.frame(true, 2 * kMs, kPeriod);
+        check(r.wait() > 0, "and not for good");
+        r.frame(false, 0, kPeriod);
+        int frames = 0;
+        while (r.wait() == 0 && frames < 100000) r.frame(true, 2 * kMs, kPeriod), ++frames;
+        r.frame(false, 0, kPeriod);
+        int longer = 0;
+        while (r.wait() == 0 && longer < 100000) r.frame(true, 2 * kMs, kPeriod), ++longer;
+        check(frames >= 600 && longer >= 2 * frames - 120, "a picture too late: given up for ten seconds, then for longer");
+    }
+    // The second player at the number pad has every button a fight needs.
+    {
+        uint32_t has = 0;
+        bool twice = false;
+        std::vector<std::string> names;
+        Control c{};
+        for (unsigned n = 0; const char* key = number_pad_key(n, c); ++n) {
+            for (const std::string& other : names) twice |= other == key;
+            names.push_back(key), has |= 1u << c;
+        }
+        const uint32_t needed = 1u << kCtlUp | 1u << kCtlDown | 1u << kCtlLeft | 1u << kCtlRight | 1u << kCtlOne | 1u << kCtlTwo | 1u << kCtlA | 1u << kCtlPlus;
+        check((has & needed) == needed && !twice, "the number pad has every button of a fight");
+        Settings s = default_settings(), back;
+        s.second_player = 3, s.count_down = 3, s.controls[kCtlTwo].push_back({Binding::kMouse, qilin::host::kPadMouseRight, {}});
+        std::string error;
+        check(parse_settings(settings_text(s), back, error) && back.second_player == 3 && back.count_down == 3 && back.controls[kCtlTwo] == s.controls[kCtlTwo],
+              "the number pad, the count and the mouse's right button are kept");
+        check(parse_settings("[display]\naspect = 64:27\n", back, error) && back.aspect_w == 21 && back.aspect_h == 9, "an older file's 21:9 is 21:9");
+        s.controls[kCtlOne].clear(), s.controls[kCtlTwo].push_back({Binding::kPad, qilin::host::kPadB, {}});
+        default_control(s, kCtlOne);
+        check(s.controls[kCtlOne] == default_settings().controls[kCtlOne] && s.controls[kCtlTwo].size() == 3, "one control back to its default, its inputs taken from the others");
+    }
+    std::puts(failures ? "FAILED" : "all passed");
+    return failures ? 1 : 0;
+}

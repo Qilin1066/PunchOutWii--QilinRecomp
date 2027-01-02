@@ -33,6 +33,7 @@
 
 #include "qilin/host/display.hpp"
 #include "settings.hpp"
+#include "pad_news.hpp"
 #include "restart_wait.hpp"
 #include "save_history.hpp"
 
@@ -99,6 +100,17 @@ public:
     bool frame_times_shown() const;
     // The player's key or button for it: the sound off, or back at the volume it had. Kept in the settings.
     void toggle_mute();
+    // ... louder or quieter, the frame times, the game stopped where it is and on again.
+    void step_volume(int percent);
+    void toggle_frame_times();
+    void toggle_rest();
+    void screenshot();  // F12
+    // Nothing done in the menu since it opened (pad_news.hpp, MenuUse).
+    bool untouched() const { return use_.untouched(); }
+    // The seconds before the game goes on are being counted ([controls] count_down); stop_count: the menu, or the pause,
+    // is there again.
+    bool counting() const { return count_until_ != 0; }
+    void stop_count() { count_until_ = 0; }
     // F9's capture for a report (captures/capture-<date>-<time>.tar in the
     // data folder: the next frames as PNG, the log so far, the settings and
     // what the program knows of the machine). The source gives the game's
@@ -118,7 +130,9 @@ private:
     qilin::MenuPreviewInput preview_input_;
     bool handle(const void* sdl_event);
     void toggle();
-    void close();
+    void close(bool at_once = false);
+    int count_left();  // the seconds still to count; 0: done, or none
+    void draw_count(int left);
     void save();  // the settings, with the window's full screen as it is now
     void draw_menu();
     void controls_page();
@@ -135,7 +149,6 @@ private:
     void bind(const Binding& b);
     bool take_capture_frame();
     void finish_capture(bool exiting = false);
-    void screenshot();                       // F12
     std::string export_save();               // the Game page's copy of the save (what to say)
     bool key_bound(const char* name) const;  // a key the player has as a control (then not the program's)
 
@@ -202,6 +215,10 @@ private:
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
     bool player_paused_ = false;  // the Pause key
+    uint64_t count_until_ = 0;    // (SDL ticks; 0: nothing is counted)
+    MenuUse use_;
+    int page_ = 0;
+    bool at_rest_ = true;  // nothing in use, no question or list open, at the end of the last drawing
     std::string export_note_;     // said under the save's copy
 };
 

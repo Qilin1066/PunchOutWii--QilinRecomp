@@ -41,6 +41,7 @@
 #include "os.hpp"
 #include "settings.hpp"
 #include "speaker.hpp"
+#include "threads.hpp"
 
 namespace punchout {
 namespace rt = qilin::rt;
@@ -118,13 +119,15 @@ bool present(uint32_t ch) {
            (ch == kBoard && g_balance_board.load(std::memory_order_relaxed));
 }
 
-uint16_t wii_buttons(uint32_t ch) {
+// The player's buttons for this report (input.hpp, Held).
+uint32_t held_now(uint32_t ch) { return ch < 2 ? (ch == 0 ? g_controls : g_controls2).sample(time_base() * 1'000'000 / kTimerHz) : 0; }
+
+uint16_t wii_buttons(uint32_t ch, uint32_t held) {
     if (ch >= 2) return 0;  // (the Balance Board's one button is its power)
     static constexpr uint16_t kBits[kControlCount] = {
         kRight, kLeft, kUp, kDown,  // the player's up, down, left, right: the cross pad turned a quarter
         kOne, kTwo, kA, kPlus, kMinus, kHome,
     };
-    uint32_t held = (ch == 0 ? g_controls : g_controls2).load(std::memory_order_relaxed);
     // With the Nunchuk the cross pad is its stick and the punches are thrusts (nunchuk_stick, thrust_g):
     // the remote's own cross pad and 1 and 2 aren't pressed by them.
     if (attached(ch))
@@ -493,6 +496,11 @@ void board_trace(Cpu& c, uint32_t s) {
 // With a Nunchuk and a Nunchuk format, WPADFSStatus goes on: its acceleration x, y, z (+0x2A) and
 // its stick x, y (+0x30).
 void WPADRead(Cpu& c) {
+    if (c.r[3] == 0) {  // (it may wait here within the frame: prompt.hpp)
+        const uint32_t to = c.r[4];
+        before_pad_read(c);
+        c.r[3] = 0, c.r[4] = to;
+    }
     const uint32_t ch = c.r[3], s = c.r[4];
     const bool fs = attached(ch) && nunchuk_format(g_format[ch & 3]);
     const bool bl = board(ch) && g_format[ch & 3] == kFormatBalance;
@@ -503,8 +511,8 @@ void WPADRead(Cpu& c) {
         return;
     }
     if (here(ch)) {
-        rt::poke16(s, wii_buttons(ch));
-        const uint32_t held = ch == 0 ? g_controls.load(std::memory_order_relaxed) : ch == 1 ? g_controls2.load(std::memory_order_relaxed) : 0;
+        const uint32_t held = held_now(ch);
+        rt::poke16(s, wii_buttons(ch, held));
         if (ch == 0) latency::pad_read(held);  // PUNCHOUT_LATENCY (latency.hpp)
         double jolt = 0, jolt_fs = 0;
         if (attached(ch)) {
@@ -646,7 +654,7 @@ void step_off_board() {
     g_on_board = false;
 }
 void balance_board_report(uint32_t s) {
-    const uint32_t held = g_controls.load(std::memory_order_relaxed);
+    const uint32_t held = held_now(0);
     constexpr uint32_t kCross = (1u << kCtlUp) | (1u << kCtlDown) | (1u << kCtlLeft) | (1u << kCtlRight);
     // A push of the cross pad as it starts steps on: one already held when the player was stepped off
     // (for a zero) doesn't put them straight back on.

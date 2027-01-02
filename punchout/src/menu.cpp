@@ -319,6 +319,8 @@ bool Menu::handle(const void* event) {
         e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_WHEEL ||
         e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
         e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION || e.type == SDL_EVENT_TEXT_INPUT)) return false;
+    if (open_ && ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)) use_.pressed(false);
+    if (open_ && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) use_.pressed(true);
     const auto preview_event = preview_input_.update(e, peek_);
     if (preview_event.reveal) {
         peek_ = false;
@@ -355,15 +357,12 @@ bool Menu::handle(const void* event) {
                 return true;
             }
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame-time readout, kept in the settings
-                s_.performance_overlay = !s_.performance_overlay;
-                save();  // (with the window's full screen as it is now, not as last saved)
+                toggle_frame_times();
                 return true;
             }
             // Pause: the game stops where it is (no menu) until Pause again, unless it's a control.
             if (!e.key.repeat && e.key.scancode == SDL_SCANCODE_PAUSE && !key_bound("Pause") && !open_ && !opening_) {
-                player_paused_ = !player_paused_;
-                request_player_pause(player_paused_);
-                qilin::rt::log(player_paused_ ? "paused (the Pause key)" : "going on (the Pause key)");
+                toggle_rest();
                 return true;
             }
             // F2: the Original comparison switched (the console's picture, or the player's settings
@@ -427,10 +426,15 @@ bool Menu::handle(const void* event) {
 
 void Menu::toggle() {
     if (restart_wait_.on()) return;  // (the game is about to start again)
+    if (count_until_) {  // (the count stopped: the menu is there again)
+        count_until_ = 0;
+        if (open_) return;
+    }
     if (open_ || opening_) {
         close();
         return;
     }
+    use_.opened();
     history_loaded_ = false;
     opening_ = true;
     request_pause(true);  // the game parks at its next retrace; tick() opens then
@@ -440,17 +444,41 @@ void Menu::toggle() {
     }
 }
 
+void Menu::toggle_rest() {
+    if (open_ || opening_) return;
+    if (player_paused_ && s_.count_down && !count_until_) {  // (going on: after the count, tick)
+        count_until_ = SDL_GetTicks() + 1000 * uint64_t(s_.count_down);
+        return;
+    }
+    if (player_paused_ && count_until_) return stop_count();  // (stays paused)
+    player_paused_ = !player_paused_;
+    request_player_pause(player_paused_);
+    qilin::rt::log(player_paused_ ? "paused (the Pause key)" : "going on (the Pause key)");
+}
+
+int Menu::count_left() {
+    if (!count_until_) return 0;
+    const uint64_t now = SDL_GetTicks();
+    return now >= count_until_ ? 0 : int((count_until_ - now + 999) / 1000);
+}
+
 void Menu::close_now() {
+    count_until_ = 0;
     restart_wait_.cancel();
     if (player_paused_) {  // (the Pause key's pause goes too)
         player_paused_ = false;
         request_player_pause(false);
     }
-    close();
+    close(true);
 }
 
-void Menu::close() {
+void Menu::close(bool at_once) {
     if (open_) save();
+    if (open_ && s_.count_down && !at_once && !restarting()) {
+        count_until_ = SDL_GetTicks() + 1000 * uint64_t(s_.count_down);
+        return;
+    }
+    count_until_ = 0;
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = opening_ = peek_ = testing_pads_ = false;
     preview_input_.clear();
@@ -532,7 +560,7 @@ void Menu::tick() {
         capture_held_ &= held;  // let go, a button counts again
         if (fresh) {
             const uint32_t bit = lowest_bit(fresh);
-            bind(bit == host::kPadClick ? Binding{Binding::kMouse, 0, {}} : Binding{Binding::kPad, bit, {}});
+            bind(bit & host::kPadMouseAny ? Binding{Binding::kMouse, bit == host::kPadClick ? 0 : bit, {}} : Binding{Binding::kPad, bit, {}});
         }
     }
     // The mouse and the pad's navigation come back once the press that set a control is let go.
@@ -560,7 +588,7 @@ void Menu::tick() {
         // in, a note's end); its last drawing stays. Drawn at the display's rate all the time it was open,
         // it kept a phone or handheld as busy as the game does.
         const uint64_t now = SDL_GetTicks();
-        const bool busy = capture_ >= 0 || wait_release_ || quit_ || close_asked_ || frames_wanted_ || focus_next_ || !drawn_ || testing_pads_ ||
+        const bool busy = count_until_ || capture_ >= 0 || wait_release_ || quit_ || close_asked_ || frames_wanted_ || focus_next_ || !drawn_ || testing_pads_ ||
                           display_.buttons_for_menu() != 0 || SDL_GetMouseState(nullptr, nullptr) != 0;
         if (busy) active_ms_ = now;
         if (now - active_ms_ > kRestAfterMs && now - built_ms_ < kRestingMs) return;
@@ -572,7 +600,9 @@ void Menu::tick() {
         if (!display_.focused() || peek_ || preview_input_.waiting() || testing_pads_)
             ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
         ImGui::NewFrame();
-        if (!peek_) draw_menu();
+        const int left = count_left();
+        if (left) draw_count(left);
+        else if (!peek_ && !count_until_) draw_menu();
         ImGui::Render();
         drawn_ = true;
         display_.set_picture(picture_of(s_));  // shown at once, under the menu
@@ -581,9 +611,15 @@ void Menu::tick() {
             if (quit_) save();
             else close();
         }
+        if (count_until_ && !count_left()) close(true);
         return;
     }
     if (hint_ && SDL_GetTicks() >= hint_until_) hint_ = false;
+    if (player_paused_ && count_until_ && !count_left()) {
+        count_until_ = 0, player_paused_ = false;
+        request_player_pause(false);
+        qilin::rt::log("going on (the Pause key)");
+    }
     const bool banner = SDL_GetTicks() < banner_until_ || !pause_note_.empty() || player_paused_;
 #if defined(QILIN_IOS)
     no_controls_ = display_.controllers().empty() && !SDL_HasKeyboard();
@@ -596,7 +632,8 @@ void Menu::tick() {
         if (!display_.focused() || peek_ || preview_input_.waiting())
             ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
         ImGui::NewFrame();
-        if (hint_ || banner || no_controls_) draw_hint();
+        if (const int left = count_left()) draw_count(left);
+        else if (hint_ || banner || no_controls_) draw_hint();
         if (s_.performance_overlay) draw_frame_times();
         ImGui::Render();
         drawn_ = true;
@@ -808,6 +845,20 @@ void Menu::draw_frame_times() {
     ImGui::End();
 }
 
+// The seconds left before the game goes on, large in the picture's middle.
+void Menu::draw_count(int left) {
+    ImVec2 at, size;
+    usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
+    ImGui::SetNextWindowPos(ImVec2(at.x + size.x / 2, at.y + size.y / 2), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.5f);
+    ImGui::Begin("##count", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
+    ::ImGui::PushFont(nullptr, std::min(size.x, size.y) / 5);
+    ::ImGui::Text("%d", left);
+    ::ImGui::PopFont();
+    ImGui::End();
+}
+
 void Menu::draw_hint() {
     ImVec2 at, size;
     usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
@@ -876,23 +927,53 @@ void Menu::draw_menu() {
         ImGui::end_question();
     }
     ImGui::Separator();
+    // From one page to the next with a controller's LB and RB, or Ctrl and Page Up or Down: only the way up to the tabs,
+    // past every line of a page, led there. A controller's B leaves the menu, as Escape does.
+    constexpr int kPages = 3;
+    int turn_to = -1;
+    if (at_rest_ && capture_ < 0 && !wait_release_ && !tested_pads_ && !::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        const bool control = ::ImGui::GetIO().KeyCtrl;
+        const int step = (::ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (control && ::ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) ? 1 : 0) -
+                         (::ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (control && ::ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) ? 1 : 0);
+        if (step) turn_to = (page_ + step + kPages) % kPages;
+        if (::ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) close_asked_ = true;
+    }
+    // The page scrolls by itself: the way out, the tabs and what there is to say stay in sight.
+    const bool notice = !banner_.empty() && SDL_GetTicks() < banner_until_;
+    const float foot = notice ? ::ImGui::CalcTextSize(qilin::text::say(banner_).c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y + 2 * st.ItemSpacing.y : 0.0f;
+    const auto page = [&](int index, const char* name, auto&& draw) {
+        if (!ImGui::BeginTabItem(name, nullptr, index == turn_to ? ImGuiTabItemFlags_SetSelected : 0)) return;
+        page_ = index;
+        if (::ImGui::BeginChild("##page", ImVec2(0, foot > 0 ? -foot : 0), ImGuiChildFlags_NavFlattened)) {
+            ImGui::finger_scroll();
+            draw();
+        }
+        ::ImGui::EndChild();
+        ImGui::EndTabItem();
+    };
     if (ImGui::BeginTabBar("pages")) {
-        if (ImGui::BeginTabItem("Controls")) {
-            controls_page();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Display")) {
-            display_page();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Game")) {
-            game_page();
-            ImGui::EndTabItem();
-        }
+        page(0, "Controls", [&] { controls_page(); });
+        page(1, "Display", [&] { display_page(); });
+        page(2, "Game", [&] { game_page(); });
         ImGui::EndTabBar();
     }
-    if (!banner_.empty() && SDL_GetTicks() < banner_until_) ImGui::TextWrapped("%s", banner_.c_str());
+    if (notice) ImGui::TextWrapped("%s", banner_.c_str());
     ImGui::End();
+    at_rest_ = ::ImGui::GetCurrentContext()->ActiveId == 0 && !::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+}
+
+void Menu::toggle_frame_times() {
+    s_.performance_overlay = !s_.performance_overlay;
+    save();  // (with the window's full screen as it is now, not as last saved)
+}
+
+void Menu::step_volume(int percent) {
+    s_.volume = unsigned(std::clamp(int(s_.volume) + percent, 0, 100));
+    if (percent > 0) s_.muted = false;
+    save();
+    char text[32];
+    std::snprintf(text, sizeof text, "Volume: %u%%", s_.volume);
+    notify(text, 2000);
 }
 
 void Menu::toggle_mute() {
@@ -1078,7 +1159,7 @@ void Menu::controls_page() {
     // player one's did the same to player two's.
     const bool both = s_.second_player == 1;
     if (s_.second_player != 2) select_pad("Player one controller", s_.controller1, both ? s_.controller2 : std::string());
-    if (s_.second_player != 0) select_pad("Player two controller", s_.controller2, both ? s_.controller1 : std::string());
+    if (both || s_.second_player == 2) select_pad("Player two controller", s_.controller2, both ? s_.controller1 : std::string());
     // The hidden player's old choice can't be the shown one's too: punchout.ini with one controller
     // for both players doesn't read, so the next start set the whole file aside as damaged.
     if (!both && !s_.controller1.empty() && s_.controller1 == s_.controller2)
@@ -1117,10 +1198,12 @@ void Menu::controls_page() {
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
 #endif
     ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
+    int count = int(s_.count_down);
+    if (ImGui::SliderInt("Count down before the game goes on", &count, 0, 5, "%d s", ImGuiSliderFlags_AlwaysClamp)) s_.count_down = unsigned(count);
 #if !defined(QILIN_MENU_HANDHELD)  // (there the app's own pause does it)
     ImGui::Checkbox("Pause when the computer has slept", &s_.pause_asleep);
 #endif
-    if (ImGui::BeginCombo("Sound device (from the next start)", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
+    if (ImGui::BeginCombo("Sound device", s_.sound_device.empty() ? "The system's default" : s_.sound_device.c_str())) {
         // Read each time the list opens: a headset plugged in after the first look is there too.
         if (ImGui::IsWindowAppearing() || !sound_devices_loaded_)
             sound_devices_ = host::AudioOut::playback_devices(), sound_devices_loaded_ = true;
@@ -1130,7 +1213,7 @@ void Menu::controls_page() {
         ImGui::EndCombo();
     }
     int latency = int(s_.sound_latency_ms);
-    if (ImGui::SliderInt("Sound latency (from the next start)", &latency, int(host::AudioOut::kLeastLatencyMs), int(host::AudioOut::kMostLatencyMs),
+    if (ImGui::SliderInt("Sound latency", &latency, int(host::AudioOut::kLeastLatencyMs), int(host::AudioOut::kMostLatencyMs),
                          "%d ms", ImGuiSliderFlags_AlwaysClamp))
         s_.sound_latency_ms = unsigned(latency);
     if (ImGui::IsItemHovered())
@@ -1145,13 +1228,15 @@ void Menu::controls_page() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sounds the game plays on the remote's own speaker, from the PC's speakers.");
     // A second player (Head-to-Head): a controller as a second Wii Remote, with the same pad buttons.
     static const char* const kSecond[] = {"None: every controller is player one's", "The second controller to press a button",
-                                          "The first controller (player one on the keyboard)"};
-    int second = static_cast<int>(std::min(s_.second_player, 2u));
+                                          "The first controller (player one on the keyboard)", "The keyboard's number pad"};
+    int second = static_cast<int>(std::min(s_.second_player, 3u));
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 30);
-    if (ImGui::Combo("Second player", &second, kSecond, 3)) s_.second_player = static_cast<unsigned>(second);
+    if (ImGui::Combo("Second player", &second, kSecond, 4)) s_.second_player = static_cast<unsigned>(second);
     if (s_.second_player == 1)
         ImGui::TextDisabled("Player one: the first controller to have a button pressed, and the keyboard and mouse. "
                             "Player two: the next controller. Now: %d of 2 have pressed one.", std::min(display_.joined_pads(), 2));
+    else if (s_.second_player == 3)
+        ImGui::TextWrapped("%s", "Player two on the number pad: 8, 4, 6 and 5 or 2 are the cross pad, 7 and 9 the punches, 0 the Star Punch, Enter is +.");
     else if (s_.second_player == 2)
         ImGui::TextDisabled("Player one: the keyboard and mouse. Player two: the first controller to have a button pressed%s.",
                             display_.joined_pads() > 0 ? " (it has)" : "");
@@ -1193,6 +1278,14 @@ void Menu::controls_page() {
             ImGui::BeginDisabled(capture_ >= 0);
             if (ImGui::SmallButton("Add")) {
                 begin_capture(int(c));
+            }
+            if (const auto own = default_settings().controls[c]; own != s_.controls[c]) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Default")) {
+                    default_control(s_, Control(c));
+                    controls_changed_ = true;
+                    note_.clear();
+                }
             }
             ImGui::EndDisabled();
             ImGui::PopID();
@@ -1298,7 +1391,7 @@ void Menu::display_page() {
         };
         static constexpr Shape kShapes[] = {
             {0, 0, false, "The console's (16:9, or 4:3: Game page)"}, {0, 0, true, "Auto (the window's shape)"},
-            {16, 10, false, "16:10"}, {16, 9, false, "16:9"}, {64, 27, false, "21:9 ultrawide"}, {32, 9, false, "32:9 super ultrawide"},
+            {16, 10, false, "16:10"}, {16, 9, false, "16:9"}, {21, 9, false, "21:9 ultrawide"}, {32, 9, false, "32:9 super ultrawide"},
         };
         const auto is = [&](const Shape& k) { return k.automatic ? s_.aspect_auto : !s_.aspect_auto && k.w == s_.aspect_w && k.h == s_.aspect_h; };
         std::string current = std::to_string(s_.aspect_w) + ":" + std::to_string(s_.aspect_h);
@@ -1392,6 +1485,9 @@ void Menu::display_page() {
                                       ? "(pictures between the game's 60 frames, this many a second, with vsync no more than the display's; one frame, 17 ms, later)"
                                       : "(each of the game's frames as it comes, as on the console)");
     }
+    ImGui::BeginDisabled(s_.frame_rate != FrameRate::original);
+    ImGui::Checkbox("Read the controls as late as the frame allows (a punch is seen sooner)", &s_.late_read);
+    ImGui::EndDisabled();
     // (Billy Hatcher's: with vsync the display keeps at most one frame queued behind the one shown.)
     ImGui::BeginDisabled(!display_.gpu().present_wait);
     ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
@@ -1563,7 +1659,7 @@ void Menu::display_page() {
         plain_colours(s_);
         s_.look = d.look, s_.scanlines = d.scanlines, s_.mask = d.mask, s_.scale = d.scale, s_.anisotropy = d.anisotropy;
         s_.msaa = d.msaa, s_.fsr3 = d.fsr3, s_.fsr3_frame_generation = d.fsr3_frame_generation, s_.lod_bias = d.lod_bias;
-        s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.frame_rate = d.frame_rate;
+        s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.late_read = d.late_read, s_.frame_rate = d.frame_rate;
         s_.frame_rate_hz = d.frame_rate_hz, s_.menu_size = d.menu_size;
         s_.performance_overlay = d.performance_overlay, s_.match_refresh = d.match_refresh, s_.variable_refresh = d.variable_refresh;
         s_.hide_cursor = d.hide_cursor, s_.pause_unfocused = d.pause_unfocused;

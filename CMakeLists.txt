@@ -685,6 +685,13 @@ target_include_directories(punchout_settings_test PRIVATE punchout/src host/incl
 target_link_libraries(punchout_settings_test PRIVATE qilin_rt qilin_warnings)
 qilin_tool(punchout_settings_test)
 add_test(NAME punchout_settings_test COMMAND punchout_settings_test)
+
+# The player's presses on their way to the game, and the keys that aren't the game's.
+add_executable(punchout_controls_test punchout/tests/controls_test.cpp punchout/src/settings.cpp)
+target_include_directories(punchout_controls_test PRIVATE punchout/src host/include)
+target_link_libraries(punchout_controls_test PRIVATE qilin_rt qilin_warnings)
+qilin_tool(punchout_controls_test)
+add_test(NAME punchout_controls_test COMMAND punchout_controls_test)
 # The settings menu in its languages: every text has its phrase (menu_text.hpp), and every page fits a
 # computer's window and, drawn as a phone or tablet has it, theirs. No window and no graphics card.
 if(TARGET qilin_host AND NOT QILIN_IOS AND NOT ANDROID)

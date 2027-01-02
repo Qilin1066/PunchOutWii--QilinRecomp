@@ -26,10 +26,12 @@ namespace host = qilin::host;
 namespace {
 
 constexpr const char* kControlNames[kBindingCount] = {"up", "down", "left", "right", "one",
-                                                      "two", "a", "plus", "minus", "home", "mute"};
+                                                      "two", "a", "plus", "minus", "home", "mute",
+                                                      "louder", "quieter", "screenshot", "frame_times", "rest", "menu"};
 constexpr const char* kControlLabels[kBindingCount] = {
     "Up (block)", "Down (duck)", "Left (dodge)", "Right (dodge)", "1 (left punch)",
-    "2 (right punch)", "A (Star Punch, OK)", "+ (pause)", "- (back)", "Home", "Sound off and on"};
+    "2 (right punch)", "A (Star Punch, OK)", "+ (pause)", "- (back)", "Home", "Sound off and on",
+    "Louder", "Quieter", "A screenshot", "Frame times", "Pause without the menu", "This menu"};
 constexpr const char* kColourAids[] = {"none", "red-weak", "green-weak", "blue-weak"};  // (picture.hpp's ColourAid)
 struct PadName {
     const char* name;   // in the file
@@ -77,6 +79,18 @@ std::vector<std::string> input_items(const std::string& value) {
     }
 }
 
+// The mouse's buttons by the file's names and the menu's. The left one alone is "mouse", as ever.
+struct MouseName {
+    const char* name;
+    const char* label;
+    uint32_t bit;
+};
+constexpr MouseName kMouseNames[] = {{"left", "Mouse", 0},
+                                     {"right", "Mouse right", host::kPadMouseRight},
+                                     {"middle", "Mouse wheel pressed", host::kPadMouseMiddle},
+                                     {"back", "Mouse back", host::kPadMouseBack},
+                                     {"forward", "Mouse forward", host::kPadMouseForward}};
+
 bool parse_binding(const std::string& text, Binding& b, std::string& why) {
     const std::string t = trim(text);
     const std::string l = lower(t);
@@ -97,6 +111,15 @@ bool parse_binding(const std::string& text, Binding& b, std::string& why) {
                 return true;
             }
         why = "'" + name + "' isn't a pad button (Up Down Left Right A B X Y Start Back Guide LB RB LT RT L3 R3 Misc P1 P2 P3 P4 Touchpad)";
+        return false;
+    }
+    if (kind == "mouse") {
+        for (const MouseName& m : kMouseNames)
+            if (lower(name) == m.name) {
+                b = {Binding::kMouse, m.bit, {}};
+                return true;
+            }
+        why = "'" + name + "' isn't a mouse button (left right middle back forward)";
         return false;
     }
     if (kind == "key") {
@@ -149,6 +172,15 @@ const char* pad_button_name(uint32_t bit) {
     return nullptr;
 }
 
+const char* number_pad_key(unsigned n, Control& c) {
+    static constexpr std::pair<const char*, Control> kKeys[] = {
+        {"Keypad 8", kCtlUp}, {"Keypad 5", kCtlDown}, {"Keypad 2", kCtlDown}, {"Keypad 4", kCtlLeft}, {"Keypad 6", kCtlRight},
+        {"Keypad 7", kCtlOne}, {"Keypad 9", kCtlTwo}, {"Keypad 0", kCtlA}, {"Keypad Enter", kCtlPlus}, {"Keypad -", kCtlMinus}};
+    if (n >= std::size(kKeys)) return nullptr;
+    c = kKeys[n].second;
+    return kKeys[n].first;
+}
+
 bool key_reserved(const std::string& name) {
     const std::string l = lower(trim(name));
     return l == "escape" || l == "f1" || l == "f3" || l == "f9" || l == "f11";
@@ -156,7 +188,10 @@ bool key_reserved(const std::string& name) {
 
 std::string binding_text(const Binding& b) {
     switch (b.kind) {
-        case Binding::kMouse: return "mouse";
+        case Binding::kMouse:
+            for (const MouseName& m : kMouseNames)
+                if (b.pad && m.bit == b.pad) return std::string("mouse:") + m.name;
+            return "mouse";
         case Binding::kKey: return "key:" + b.key;
         case Binding::kPad:
             if (const char* n = pad_button_name(b.pad)) return std::string("pad:") + n;
@@ -166,7 +201,10 @@ std::string binding_text(const Binding& b) {
 
 std::string binding_label(const Binding& b) {
     switch (b.kind) {
-        case Binding::kMouse: return "Mouse";
+        case Binding::kMouse:
+            for (const MouseName& m : kMouseNames)
+                if (m.bit == b.pad) return m.label;
+            return "Mouse";
         case Binding::kKey: return b.key;
         case Binding::kPad:
             for (const PadName& p : kPadNames)
@@ -188,6 +226,13 @@ Settings default_settings() {
     s.controls[kCtlMinus] = {pad(host::kPadBack), key("Backspace")};
     s.controls[kCtlHome] = {pad(host::kPadGuide), key("H")};
     return s;
+}
+
+void default_control(Settings& s, Control c) {
+    s.controls[c] = default_settings().controls[c];
+    for (unsigned other = 0; other < kBindingCount; ++other)
+        if (other != c)
+            std::erase_if(s.controls[other], [&](const Binding& b) { return std::find(s.controls[c].begin(), s.controls[c].end(), b) != s.controls[c].end(); });
 }
 
 bool apply_pad_layout(Settings& s, PadLayout layout) {
@@ -224,6 +269,7 @@ bool apply_pad_layout(Settings& s, PadLayout layout) {
 void least_delay(Settings& s) {
     s.vsync = false;
     s.low_latency = true;  // (for when vsync is put back)
+    s.late_read = true;
     s.frame_rate = FrameRate::original;
     s.fsr3_frame_generation = false;
 }
@@ -494,6 +540,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                     }
                     if (!good || w == 0 || h == 0 || w * 3 < h * 4 || w > h * 4)
                         return fail("aspect is console, auto or width:height, from 4:3 to 4:1 (16:9, 21:9, 32:9)");
+                    if (w * 27 == h * 64 || w * 18 == h * 43) w = 21, h = 9;  // (what 21:9 was written as before)
                     s.aspect_w = w, s.aspect_h = h, s.aspect_auto = false;
                 }
             } else if (name == "hud_placement") {
@@ -585,6 +632,8 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 if (!boolean(s.true_color)) return false;
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
+            } else if (name == "late_read") {
+                if (!boolean(s.late_read)) return false;
             } else if (name == "low_latency") {
                 if (!boolean(s.low_latency)) return false;
             } else if (name == "frame_rate") {
@@ -654,7 +703,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 else return fail("hide_cursor is idle, always or never");
             } else {
                 return fail("[display] has no '" + name +
-                            "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask brightness contrast gamma saturation colour_aid colour_aid_strength internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency frame_rate menu_size menu_language gpu "
+                            "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask brightness contrast gamma saturation colour_aid colour_aid_strength internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency late_read frame_rate menu_size menu_language gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load texture_dump_mips texture_preload window_width "
                             "window_height window_x window_y window_maximized pause_unfocused hide_cursor)");
             }
@@ -701,6 +750,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         }
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
         if (name == "pause_on_disconnect") { if (!boolean(s.pause_on_disconnect)) return false; return true; }
+        if (name == "count_down") { if (!number(s.count_down, 0, 5)) return false; return true; }
         if (name == "pause_asleep") { if (!boolean(s.pause_asleep)) return false; return true; }
         if (name == "stick_as_cross") { if (!boolean(s.stick_as_cross)) return false; return true; }
         if (name == "nunchuk") { if (!boolean(s.nunchuk)) return false; return true; }
@@ -723,7 +773,8 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
             if (v == "off") s.second_player = 0;
             else if (v == "second controller") s.second_player = 1;
             else if (v == "first controller") s.second_player = 2;
-            else return fail("second_player is off, second controller or first controller");
+            else if (v == "number pad") s.second_player = 3;
+            else return fail("second_player is off, second controller, first controller or number pad");
             return true;
         }
         unsigned c = 0;
@@ -731,7 +782,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (c == kBindingCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home), mute or a [controls] setting "
                         "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume muted mono balance night_mode "
-                        "mute_unfocused pause_on_disconnect pause_asleep stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble phone_rumble speaker second_player)");
+                        "mute_unfocused pause_on_disconnect count_down pause_asleep stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble phone_rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -873,6 +924,9 @@ std::string settings_text(const Settings& s) {
         "# waiting for the display.\n"
         "vsync = " + b(s.vsync) + "\n"
         "low_latency = " + b(s.low_latency) + "\n"
+        "# late_read: with frame_rate original, the game reads the controls as late in each frame as its work\n"
+        "# allows, so a punch is on the screen sooner. false: at the frame's start, as on the console.\n"
+        "late_read = " + b(s.late_read) + "\n"
         "# Pictures a second: original (the game's own 60, each shown as it comes), display (pictures drawn\n"
         "# between the game's frames, one for each refresh of a faster display), unlimited (as fast as they\n"
         "# draw, without vsync) or a number of your own, 61-1000 (with vsync no more than the display's). All\n"
@@ -942,6 +996,8 @@ std::string settings_text(const Settings& s) {
         "pause_on_disconnect = " + b(s.pause_on_disconnect) + "\n"
         "# The settings menu opens, pausing the game, when the computer has slept (a laptop's lid opened again).\n"
         "pause_asleep = " + b(s.pause_asleep) + "\n"
+        "# Seconds counted on the picture before the game goes on after this menu or the Pause key, 0 to 5.\n"
+        "count_down = " + std::to_string(s.count_down) + "\n"
         "# The left stick as the cross pad (pad:Up ... past stick_threshold); false: only the D-pad.\n"
         "stick_as_cross = " + b(s.stick_as_cross) + "\n"
         "# A Nunchuk in the Wii Remote (the game's \"Wii Remote and Nunchuk\" controls): the cross pad is its\n"
@@ -970,7 +1026,9 @@ std::string settings_text(const Settings& s) {
         "#   second controller  the first controller to have a button pressed plays the first Wii Remote (with\n"
         "#                      the keyboard and mouse), the next one the second\n"
         "#   first controller   player one has the keyboard and mouse, the controller is the second Wii Remote\n"
-        "second_player = " + std::string(s.second_player == 1 ? "second controller" : s.second_player == 2 ? "first controller" : "off") + "\n"
+        "#   number pad         the keyboard's number pad: 8 4 6 and 5 or 2 the cross pad, 7 and 9 the punches, 0 the\n"
+        "#                      Star Punch, Enter +, - itself; every controller is player one's\n"
+        "second_player = " + std::string(s.second_player == 1 ? "second controller" : s.second_player == 2 ? "first controller" : s.second_player == 3 ? "number pad" : "off") + "\n"
         "# The Wii Remote held sideways, buttons only. Each of its buttons takes a list of inputs, separated by\n"
         "# commas; an empty list leaves it unused. The settings menu's Controls page sets them by pressing them.\n"
         "#   pad:<button>  a gamepad's button by an Xbox pad's names: Up Down Left Right A B X Y Start Back Guide\n"
@@ -979,10 +1037,11 @@ std::string settings_text(const Settings& s) {
         "#                 without them (PlayStation) has them where an Xbox pad does: A bottom, B right\n"
         "#   key:<name>    a key, as SDL names it: A-Z, 0-9, Up, Down, Left, Right, Space, Return, Backspace,\n"
         "#                 Tab, Left Shift, Right Ctrl, F2 ... (not Escape, F1, F3, F9 or F11: they're the program's)\n"
-        "#   mouse         the mouse's left button\n"
+        "#   mouse         the mouse's left button; mouse:right, mouse:middle, mouse:back, mouse:forward its others\n"
         "# up/down/left/right are the player's directions (dodge, duck, block). one and two punch left and right;\n"
         "# a is the Star Punch, and the menus' OK. The pointer follows the mouse and the right stick.\n"
-        "# mute turns the sound off and on, and is nothing of the game's.\n";
+        "# Nothing of the game's: mute turns the sound off and on, louder and quieter change it; screenshot, frame_times,\n"
+        "# rest (the game stops where it is, and goes on) and menu (the settings menu).\n";
     for (unsigned c = 0; c < kBindingCount; ++c) {
         std::string list;
         for (size_t i = 0; i < s.controls[c].size(); ++i) list += (i ? ", " : "") + binding_text(s.controls[c][i]);

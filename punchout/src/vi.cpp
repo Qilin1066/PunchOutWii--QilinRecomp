@@ -26,6 +26,8 @@
 #include "video.hpp"
 #include "os.hpp"
 #include "threads.hpp"
+#include "prompt.hpp"
+#include "qilin/rt/options.hpp"
 #include "qilin/host/thread_priority.hpp"
 #include "qilin/rt/report.hpp"
 
@@ -56,6 +58,43 @@ struct Picture {
 Picture g_set, g_flushed, g_shown;
 bool g_flush_pending = false;
 uint32_t g_frames = 0;  // frame buffers handed over
+
+// From the button to the picture sooner (prompt.hpp).
+ShowAtOnce g_at_once;
+LateRead g_late_read;
+constexpr uint32_t kReadQueue = 0x00000140u;  // the thread waiting to read the remote (a key of our own)
+uint64_t g_retrace_ticks = 0;                 // time base at which the last retrace was taken
+uint64_t g_read_due = 0;                      // ... and at which the reading goes on (0: nobody waits)
+uint32_t g_read_retrace = 0;                  // the retrace whose reading was the last
+uint64_t g_read_ns = 0, g_read_frame = 0;     // when that was, and the frame it goes into
+std::atomic<bool> g_late_reads{false};        // the player's setting, with the game's own rate (the main thread)
+std::atomic<uint64_t> g_drawn_frame{0}, g_drawn_ns{0};  // the frame drawn last, and when (the main thread)
+uint64_t g_waited_ns = 0;                     // for the report
+uint32_t g_waited = 0, g_too_late = 0;
+uint64_t host_ns() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+// The GPU's time for a frame, as last measured (the renderer's timestamps), a quarter more; 4 ms where it isn't known.
+uint64_t gpu_share() {
+    static uint64_t ns = 0, timed = 0, each = 4'000'000;
+    const gx::RecorderStats& g = gx::recorder_stats();
+    const uint64_t n = g.gpu_timed.load(std::memory_order_relaxed), t = g.gpu_ns.load(std::memory_order_relaxed);
+    if (n >= timed + 30) each = (t - ns) / (n - timed) * 5 / 4, ns = t, timed = n;
+    return each;
+}
+bool at_once() {
+    static const bool on = (prompt_ways() & 1) && !replay();
+    return on;
+}
+// At a retrace: how long the last reading's picture took.
+void judge_late_read(uint64_t period_ticks) {
+    if (!g_late_reads.load(std::memory_order_relaxed)) return g_late_read.forget();
+    if (!g_read_ns || g_read_retrace != g_retraces) return;
+    const bool drawn = g_drawn_frame.load(std::memory_order_acquire) >= g_read_frame;
+    const uint64_t at = g_drawn_ns.load(std::memory_order_relaxed), had = g_late_read.wait();
+    g_late_read.frame(drawn, drawn && at > g_read_ns ? at - g_read_ns + gpu_share() : 0, period_ticks * 4000 / (kTimerHz / 250'000));
+    if (had && !g_late_read.wait()) ++g_too_late;
+}
 std::atomic<uint32_t> g_frames_seen{0};  // the same, for other threads
 
 // How on time the retraces are (the host's timers and the guest's load decide):
@@ -116,6 +155,10 @@ void report() {
                 static_cast<unsigned long long>(g_late.resyncs));
         g_late = {};
     }
+    if (g_waited || g_too_late)
+        rt::log("  the remote read late in %u frames, by %.2f ms on average; given up %u time%s (a picture not done for its retrace)", g_waited,
+                g_waited ? double(g_waited_ns) / 1e6 / g_waited : 0.0, g_too_late, g_too_late == 1 ? "" : "s");
+    g_waited_ns = 0, g_waited = 0, g_too_late = 0;
     // The game's own work a retrace: all the time its threads weren't idle. Near a
     // retrace's 16.7 ms, the game can't keep up and retraces come late.
     {
@@ -187,9 +230,7 @@ void report() {
 // addresses on its back chain, every 50 ms while the stall lasts (4 times at most), and the stall's
 // length when it ends. The addresses name the guest functions (a lift's map) the time went to.
 std::atomic<uint64_t> g_retrace_taken_ns{0};  // the host's steady clock at the last retrace taken
-uint64_t steady_ns() {
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
+uint64_t steady_ns() { return host_ns(); }
 void start_stall_log() {
     const char* e = std::getenv("PUNCHOUT_STALL_LOG");
     if (!e || *e == '0' || replay()) return;
@@ -245,14 +286,16 @@ void poll_retrace() {
             // A retrace due while the callbacks run is then delivered after them, as on the console,
             // and the retrace never depends on this handler reaching its end.
             g_retrace_pending = false;
+            judge_late_read(g_period.load(std::memory_order_relaxed));
             park_if_requested();  // the settings menu's pause: here, between frames
             ++g_retraces;
+            g_retrace_ticks = time_base();
             gx::g_retraces_seen.store(g_retraces, std::memory_order_relaxed);
             if (g_on_retrace) g_on_retrace(g_retraces);
             if (g_retraces % 300 == 0) report();
             if (g_pre_cb) guest_callback(c, g_pre_cb, g_retraces, 0);
             if (g_flush_pending) g_shown = g_flushed, g_flush_pending = false;  // VIFlush'd settings take effect at the retrace
-            show_frame(g_shown.black ? 0 : g_shown.fb, g_shown.width, g_shown.height);
+            if (const uint32_t fb = g_shown.black ? 0 : g_shown.fb; !at_once() || g_at_once.retrace(fb)) show_frame(fb, g_shown.width, g_shown.height);
             if (g_post_cb) guest_callback(c, g_post_cb, g_retraces, 0);
             wake_all(c, kRetraceQueue);
         });
@@ -263,6 +306,13 @@ void VIInit(Cpu&) {
     if (g_next_retrace) return;
     g_next_retrace = time_base() + g_period.load(std::memory_order_relaxed);
     add_timer_source(poll_retrace, [] { return g_next_retrace; }, true);  // it paces the frames
+    add_timer_source(
+        [] {
+            if (!g_read_due || time_base() < g_read_due) return;
+            g_read_due = 0;
+            post_interrupt([](Cpu& c) { wake_all(c, kReadQueue); });
+        },
+        [] { return g_read_due ? g_read_due : UINT64_MAX; }, true);
     start_stall_log();
 }
 
@@ -276,6 +326,37 @@ void VISetPostRetraceCallback(Cpu& c) {
     g_post_cb = c.r[3];
     c.r[3] = was;
 }
+
+}  // namespace
+
+unsigned prompt_ways() {
+    static const unsigned ways = rt::env_integer<unsigned>("PUNCHOUT_PROMPT").value_or(7);
+    return ways;
+}
+void set_late_reads(bool on) { g_late_reads.store(on && (prompt_ways() & 2) && !replay(), std::memory_order_relaxed); }
+void frame_drawn(uint64_t serial) {
+    g_drawn_ns.store(host_ns(), std::memory_order_relaxed);
+    g_drawn_frame.store(serial, std::memory_order_release);
+}
+// The game is about to read the first remote, once a frame: that waits until just enough of the frame is left.
+void before_pad_read(Cpu& c) {
+    if (!g_late_reads.load(std::memory_order_relaxed) || in_interrupt() || g_read_retrace == g_retraces || !g_retrace_ticks) return;
+    g_read_retrace = g_retraces;
+    if (const uint64_t wait = g_late_read.wait()) {
+        const uint64_t until = g_retrace_ticks + wait * (kTimerHz / 250'000) / 4000, now = time_base();
+        if (now < until) {
+            g_waited_ns += (until - now) * 4000 / (kTimerHz / 250'000), ++g_waited;
+            const uint32_t at = g_retraces;
+            g_read_due = until;
+            while (g_read_due && g_retraces == at) wait_on(c, kReadQueue);
+            g_read_due = 0;
+        }
+    }
+    g_read_ns = host_ns();
+    g_read_frame = gx::recorder_stats().frames.load(std::memory_order_relaxed) + 1;
+}
+
+namespace {
 
 // Until the retrace count changes: the thread sleeps, others run, and the
 // retrace interrupt wakes it.
@@ -304,6 +385,7 @@ void VIConfigure(Cpu& c) {
 void VIFlush(Cpu&) {
     g_flushed = g_set;
     g_flush_pending = true;
+    if (at_once() && g_at_once.flushed(g_set.black ? 0 : g_set.fb)) show_frame(g_set.fb, g_set.width, g_set.height);
 }
 void VISetNextFrameBuffer(Cpu& c) {
     g_set.fb = c.r[3];
