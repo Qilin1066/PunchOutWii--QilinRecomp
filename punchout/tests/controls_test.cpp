@@ -208,12 +208,12 @@ int main() {
             FramePace pace;
             uint64_t now = 1000, mark = 1000, pictures = 0, worst = 0;  // microseconds
             uint64_t aim = 16'667;
-            bool paced = true;
+            bool paced = true, counted = true;
             uint32_t retrace() const { return uint32_t(now / kFrame); }
             void frame(uint64_t work) {
-                now += work, ++pictures;
-                if (paced && pace.read(&pace, retrace(), pictures)) now = (now / kFrame + 1) * kFrame + 20, pace.waited(retrace());
-                if (paced && pace.read(&pace, retrace(), pictures)) now += kFrame;  // (a second reading of one picture: no wait)
+                now += work, pictures += counted;
+                if (paced && pace.read(&pace, retrace(), pictures, now)) now = (now / kFrame + 1) * kFrame + 20, pace.waited(retrace(), now);
+                if (paced && pace.read(&pace, retrace(), pictures, now + 50)) now += kFrame;  // (a second reading of one picture: no wait)
                 const uint64_t read = now;
                 now += 200;
                 if (now - mark < aim) {
@@ -237,6 +237,9 @@ int main() {
         check(l.pace.on(), "the loop is known within a second");
         const unsigned n = l.frames(6000, 2000);
         check(n >= 5999 && n <= 6001 && l.worst <= 400, "paced: a picture every retrace, and nothing between a reading and its picture's work");
+        l.counted = false;
+        const unsigned busy = l.frames(6000, 2000);
+        check(busy >= 5999 && busy <= 6001 && l.worst <= 400, "so too with the picture still on its way at the reading");
         const unsigned slow = l.frames(6000, 20'000);
         check(slow > 4900 && slow < 5000, "a loop slower than the display is never made to wait");
         (void)l.frames(300, 2000);

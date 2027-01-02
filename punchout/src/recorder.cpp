@@ -43,7 +43,6 @@ namespace rt = qilin::rt;
 namespace {
 
 RecorderStats g_stats;
-std::atomic<uint32_t> g_last_frame_buffer{0};
 std::unique_ptr<Frame> g_frame = std::make_unique<Frame>();
 // How the picture being recorded holds its bits across the EFB's format changes (record_pixel_format):
 // 0 RGB8's, 1 RGBA6's; 0xFF until the frame's first change says.
@@ -2142,9 +2141,9 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
         hud::place(f);  // a wider picture: the frame's shape, its cameras and its flat parts (hud.hpp)
         g_stats.frames.fetch_add(1, std::memory_order_relaxed);
         const uint64_t serial = f.serial;
-        g_last_frame_buffer.store((c.dest & 0x1FFFFFFFu) | 0x80000000u, std::memory_order_relaxed);
         submit(std::move(g_frame));
         latency::frame_handed(serial);  // PUNCHOUT_LATENCY (latency.hpp)
+        if (const auto drawn = g_on_picture.load(std::memory_order_acquire)) drawn((c.dest & 0x1FFFFFFFu) | 0x80000000u);
         g_frame = spare_frame();
         textures_begin_frame(*g_frame);
         g_held_format = 0xFFu;
@@ -2157,7 +2156,6 @@ static void record_copy_timed(const Registers& r, uint32_t command) {
 }
 
 RecorderStats& recorder_stats() { return g_stats; }
-uint32_t last_frame_buffer() { return g_last_frame_buffer.load(std::memory_order_relaxed); }
 uint64_t now_ns() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <chrono>
+#include <mutex>
 #include <atomic>
 #include <cstdlib>
 #include <string>
@@ -62,6 +63,8 @@ uint32_t g_frames = 0;  // frame buffers handed over
 
 // From the button to the picture sooner (prompt.hpp).
 ShowAtOnce g_at_once;
+std::mutex g_at_once_lock;                    // (the recording thread's pictures too)
+std::atomic<uint64_t> g_ahead_size{0};        // while pictures are shown as soon as they are drawn: width and height, else 0
 FramePace g_pace;
 uint64_t g_retrace_ticks = 0;                 // time base at which the last retrace was taken
 std::atomic<bool> g_show_at_once{true};       // the player's setting: low latency
@@ -84,6 +87,15 @@ void trace(const char* what, uint32_t value) {
 bool at_once() {
     static const bool on = (prompt_ways() & 1) && !replay();
     return on && g_show_at_once.load(std::memory_order_relaxed);
+}
+bool at_once_locked(auto&& ask) {
+    std::lock_guard l(g_at_once_lock);
+    return ask(g_at_once);
+}
+// A picture is complete (the recording thread): on to the screen, where the loop is paced.
+void picture_drawn(uint32_t fb) {
+    const uint64_t size = g_ahead_size.load(std::memory_order_relaxed);
+    if (size && at_once_locked([&](ShowAtOnce& s) { return s.drawn(fb); })) show_frame(fb, uint32_t(size >> 32), uint32_t(size));
 }
 std::atomic<uint32_t> g_frames_seen{0};  // the same, for other threads
 
@@ -284,7 +296,7 @@ void poll_retrace() {
             if (g_retraces % 300 == 0) report();
             if (g_pre_cb) guest_callback(c, g_pre_cb, g_retraces, 0);
             if (g_flush_pending) g_shown = g_flushed, g_flush_pending = false;  // VIFlush'd settings take effect at the retrace
-            if (const uint32_t fb = g_shown.black ? 0 : g_shown.fb; !at_once() || g_at_once.retrace(fb)) show_frame(fb, g_shown.width, g_shown.height);
+            if (const uint32_t fb = g_shown.black ? 0 : g_shown.fb; !at_once() || at_once_locked([&](ShowAtOnce& s) { return s.retrace(fb); })) show_frame(fb, g_shown.width, g_shown.height);
             if (g_post_cb) guest_callback(c, g_post_cb, g_retraces, 0);
             wake_all(c, kRetraceQueue);
         });
@@ -295,6 +307,7 @@ void VIInit(Cpu&) {
     if (g_next_retrace) return;
     g_next_retrace = time_base() + g_period.load(std::memory_order_relaxed);
     add_timer_source(poll_retrace, [] { return g_next_retrace; }, true);  // it paces the frames
+    gx::g_on_picture.store(picture_drawn, std::memory_order_release);
     start_stall_log();
 }
 
@@ -340,13 +353,13 @@ void frame_drawn(uint64_t serial) {
 void before_pad_read(Cpu& c, const void* thread) {
     trace(in_interrupt() ? "the remote read in an interrupt, from" : "the remote read, from", c.lr);
     if (in_interrupt()) return;
-    if (!g_late_reads.load(std::memory_order_relaxed)) return g_pace.forget();
-    const bool early = g_pace.read(thread, g_retraces, gx::recorder_stats().frames.load(std::memory_order_relaxed));
-    if (const uint32_t fb = gx::last_frame_buffer(); g_pace.paced() && at_once() && !g_set.black && g_at_once.drawn(fb)) show_frame(fb, g_set.width, g_set.height);
+    if (!g_late_reads.load(std::memory_order_relaxed)) return g_ahead_size.store(0, std::memory_order_relaxed), g_pace.forget();
+    const bool early = g_pace.read(thread, g_retraces, gx::recorder_stats().frames.load(std::memory_order_relaxed), host_ns() / 1000);
+    g_ahead_size.store(g_pace.on() && at_once() && !g_set.black ? uint64_t(g_set.width) << 32 | g_set.height : 0, std::memory_order_relaxed);
     if (!early) return;
     const uint64_t from = host_ns();
     next_retrace(c);
-    g_pace.waited(g_retraces);
+    g_pace.waited(g_retraces, host_ns() / 1000);
     g_waited_ns += host_ns() - from, ++g_waited;
     trace("the remote read, after the wait", 0);
 }
@@ -379,7 +392,7 @@ void VIFlush(Cpu&) {
     g_flushed = g_set;
     g_flushed_by = running_thread();
     g_flush_pending = true;
-    if (at_once() && g_at_once.flushed(g_set.black ? 0 : g_set.fb)) show_frame(g_set.fb, g_set.width, g_set.height);
+    if (at_once() && at_once_locked([](ShowAtOnce& s) { return s.flushed(g_set.black ? 0 : g_set.fb); })) show_frame(g_set.fb, g_set.width, g_set.height);
 }
 void VISetNextFrameBuffer(Cpu& c) {
     g_set.fb = c.r[3];

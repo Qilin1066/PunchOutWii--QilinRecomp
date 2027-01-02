@@ -44,21 +44,22 @@ private:
 
 class FramePace {
 public:
-    // The game's thread is about to read the first remote, `retrace` retraces and `pictures` drawn so far: whether it is
-    // to wait for the next retrace first. Only in the loop known by its sleep: a picture, a reading, the rest of a
-    // sixtieth slept.
-    bool read(const void* thread, uint32_t retrace, uint64_t pictures) {
+    // The game's thread is about to read the first remote, `retrace` retraces and `pictures` drawn so far, at `now`
+    // (microseconds): whether it is to wait for the next retrace first. Only in the loop known by its sleep: a picture, a
+    // reading, the rest of a sixtieth slept.
+    bool read(const void* thread, uint32_t retrace, uint64_t pictures, uint64_t now) {
         if (thread != thread_) forget(), thread_ = thread;
-        const bool first = pictures != pictures_;  // (of this picture)
-        pictures_ = pictures, read_ |= first;
+        // The loop's first reading, not another after it. (A picture of a full scene may still be on its way through the
+        // GPU's stream and not counted yet: the drawing's own time tells it then.)
+        const bool first = pictures != pictures_ || now - read_at_ > 1'500;
+        pictures_ = pictures, read_at_ = now, read_ = true;
         if (!on() || !first) return false;
         paced_ = true;
         if (retrace == retrace_) return true;
         retrace_ = retrace;  // (the work took longer than a frame: on at once)
         return false;
     }
-    bool paced() const { return paced_; }  // the picture before this reading is the loop's: to be shown already
-    void waited(uint32_t retrace) { retrace_ = retrace; }
+    void waited(uint32_t retrace, uint64_t now) { retrace_ = retrace, read_at_ = now; }
     // A thread is about to sleep for `us`, at `now` (both microseconds): whether the sleep is left out, the frame's rest
     // having been waited out before the reading.
     bool sleep(const void* thread, uint64_t us, uint64_t now) {
@@ -87,7 +88,7 @@ private:
     static constexpr unsigned kSure = 30;
     const void* thread_ = nullptr;
     uint32_t retrace_ = 0;
-    uint64_t pictures_ = 0, woke_ = 0;
+    uint64_t pictures_ = 0, woke_ = 0, read_at_ = 0;
     unsigned seen_ = 0, long_ = 0;
     bool read_ = false, paced_ = false;
 };

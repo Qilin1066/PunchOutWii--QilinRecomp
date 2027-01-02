@@ -60,7 +60,8 @@ void record_tlut_load(const Registers& r, uint32_t command);
 // Counters for the five-second stats line, since boot. The main thread
 // writes rendered, render_ns, gpu_wait_ns, gpu_textures, gpu_spares and
 // images_made; the guest's thread the rest.
-uint32_t last_frame_buffer();  // where the last picture was copied to, as the game names it (0: none yet)
+// Called as each picture is complete, on the recording thread, with where it was copied to as the game names it.
+inline std::atomic<void (*)(uint32_t)> g_on_picture{nullptr};
 struct RecorderStats {
     std::atomic<uint64_t> frames{0};
     std::atomic<uint64_t> record_ns{0};    // the guest's thread recording (wait_ns not included)
