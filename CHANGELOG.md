@@ -97,6 +97,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - The first press of Enter, or of a controller's A, does what the menu's highlighted button says, in its questions too, and a key held since the game answers nothing. It did nothing where a mouse or the program itself had opened the question. The same goes for the launcher.
 - The Miis' eyes, mouths and eyebrows are always their own: now and then a Mii could have grey scribbles for eyes, another Mii each time, and more often on a slow graphics card.
 - Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
+- The screen changing its mode just as the game starts (full screen, a monitor waking up) no longer ends the start with an error about the graphics card.
 
 ## [0.28.0] - 2026-12-27
 

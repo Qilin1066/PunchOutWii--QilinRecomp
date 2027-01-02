@@ -386,6 +386,12 @@ if(QILIN_HOST)
     add_test(NAME qilin_vktest COMMAND qilin_vktest)
     set_tests_properties(qilin_vktest PROPERTIES SKIP_RETURN_CODE 77)
 
+    # The hidden window's surface lost three times before a graphics card is chosen: made again. (It ended the start.)
+    add_executable(qilin_first_surfaces_test host/tests/first_surfaces_test.cpp)
+    target_link_libraries(qilin_first_surfaces_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
+    add_test(NAME qilin_first_surfaces_test COMMAND qilin_first_surfaces_test)
+    set_tests_properties(qilin_first_surfaces_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT QILIN_LOSE_FIRST_SURFACES=3)
+
     # The texture packs' and screenshots' PNG files, written and read back, against SDL's reader too.
     add_executable(qilin_image_test host/tests/image_test.cpp)
     target_link_libraries(qilin_image_test PRIVATE qilin_host SDL3::SDL3-static qilin_warnings)
@@ -479,7 +485,7 @@ if(QILIN_HOST)
     # the leak check, which then can't name (or suppress) what the driver keeps.
     set(QILIN_GRAPHICS_TEST_ENV "" CACHE STRING "Extra environment for the tests that draw (VAR=value;...)")
     if(QILIN_GRAPHICS_TEST_ENV)
-        set_property(TEST qilin_vktest qilin_padtest punchout_render_test punchout_render_test_ubershader
+        set_property(TEST qilin_vktest qilin_first_surfaces_test qilin_padtest punchout_render_test punchout_render_test_ubershader
                      punchout_render_test_specialized punchout_render_test_full_vertices punchout_render_test_msaa punchout_no_dual_source_test punchout_render_test_scaled_copy punchout_render_test_lost_device punchout_render_test_fsr3
                      punchout_render_test_short_of_memory punchout_render_test_short_of_memory_copies APPEND PROPERTY ENVIRONMENT ${QILIN_GRAPHICS_TEST_ENV})
     endif()
