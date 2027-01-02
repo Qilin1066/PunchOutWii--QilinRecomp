@@ -23,16 +23,22 @@ final class TouchLayout {
         Button(String label, int code, float x, float y, float radius) {
             this.label = label; this.code = code; this.x = x; this.y = y; this.radius = radius;
         }
-        boolean contains(float px, float py) { return (px-x)*(px-x)+(py-y)*(py-y) <= radius*radius; }
+        boolean contains(float px, float py) { return away(px,py) <= 0; }
+        // How far outside the button a point is (under 0: on it).
+        float away(float px, float py) { return (float)Math.hypot(px-x,py-y)-radius; }
     }
     private static final class Pointer {
         final Button button;
         float x, y;
+        boolean on = true;
         Pointer(Button button, float x, float y) { this.button = button; this.x = x; this.y = y; }
     }
     // A window narrower than the controls' usual size asks for (split screen, a window upright): the same scale made
     // them half a thumb wide. Android advises 48 dp for one, so there they keep that and stand closer together.
     private static final float NARROW = .7f;
+    // dp: a thumb that lands this far beside a control still means it, and one that rolls this far off a button still
+    // holds it. At the very edge a thumb's own tremble let go and pressed again, each a punch of its own.
+    private static final float NEAR = 10, ROLL = 16;
     final float scale;
     private final float areaLeft, areaTop, areaWidth, areaHeight, density;
     final Button stick, tap;
@@ -151,10 +157,12 @@ final class TouchLayout {
         Button found = null;
         boolean onHeldStick = false;
         if (enabled && !menu) {
-            if (stick.contains(x,y) && free(stick)) found = stick;
+            // The nearest: on it, or a thumb's slip beside it (Tap only on it).
+            float nearest = NEAR*density;
+            if (stick.away(x,y) <= nearest && free(stick)) { found = stick; nearest = Math.max(0,stick.away(x,y)); }
             else onHeldStick = stick.contains(x,y);
+            for (Button b : buttons) if (b.away(x,y) <= nearest) { found = b; nearest = b.away(x,y); }
             if (tap.contains(x,y)) found = tap;
-            for (Button b : buttons) if (b.contains(x,y)) found = b;
         }
         // A second finger on the stick another finger holds: taken and ignored (passed on, it pointed and,
         // with Tap: A, threw a star punch).
@@ -179,7 +187,10 @@ final class TouchLayout {
                 float x=(p.x-b.x)/b.radius, y=(b.y-p.y)/b.radius;
                 float length=(float)Math.sqrt(x*x+y*y), divisor=Math.max(1,length);
                 stickX=Math.round(x/divisor*100); stickY=Math.round(y/divisor*100);
-            } else if (b.code > 0 && b.contains(p.x,p.y)) held |= b.code;
+            } else if (b.code > 0) {
+                p.on = b.away(p.x,p.y) <= (p.on ? ROLL*density : 0);
+                if (p.on) held |= b.code;
+            }
         }
     }
 }

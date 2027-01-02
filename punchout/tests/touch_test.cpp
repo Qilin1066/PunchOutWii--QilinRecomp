@@ -41,6 +41,23 @@ int main() {
     touch::set_input(0, -500, 0);
     check(touch::held() == bit(kCtlLeft), "the stick is clamped");
 
+    // Touched and let go between two looks of the main loop, and let go and touched again.
+    touch::set_input(0, 0, 0);
+    (void)touch::held();
+    touch::set_input(kTouchOne, 0, 0);
+    touch::set_input(0, 0, 0);
+    check(touch::held() == bit(kCtlOne) && touch::held() == 0, "a tap shorter than the main loop's pass is a punch");
+    touch::set_input(0, 0, -100);
+    touch::set_input(0, 0, 0);
+    check(touch::held() == bit(kCtlDown), "and a flick of the stick a duck");
+    uint32_t again = 0;
+    touch::set_input(kTouchTwo, 0, 0);
+    (void)touch::held(again);
+    touch::set_input(0, 0, 0);
+    touch::set_input(kTouchTwo, 0, 0);
+    const uint32_t first = again;
+    check(touch::held(again) == bit(kCtlTwo) && first == 0 && again == bit(kCtlTwo), "let go and touched again: two punches");
+
     // Tap: a touch on the picture moves the pointer, and clicks (A, the mouse's binding) only if the overlay says so.
     check(!touch::tap_clicks(), "a tap only points by default (A is the star punch)");
     touch::configure(true, true);

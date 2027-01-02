@@ -13,7 +13,12 @@ namespace punchout::android_touch {
 // Main thread, as it reads the controls for player one: what the overlay
 // holds (bit(Control) each), nothing while it's off, the app is in the
 // background or the menu has it.
-uint32_t held();
+// Those let go and touched again since the last call are added to `again`.
+uint32_t held(uint32_t& again);
+inline uint32_t held() {
+    uint32_t again = 0;
+    return held(again);
+}
 // Whether a touch on the picture clicks (the remote's A, the mouse's
 // binding) as well as moving the pointer: the overlay's Tap toggle ("Tap:
 // A" or "Tap: aim").

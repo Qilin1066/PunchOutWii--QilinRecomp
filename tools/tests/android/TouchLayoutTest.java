@@ -66,6 +66,15 @@ public final class TouchLayoutTest {
         l.up(8); l.down(9,l.tap.x,l.tap.y); l.up(9);
         check(!l.tapA,"Tap switches back");
         // The pointer: anywhere else goes through to SDL.
+        // (3 pixels a dp here.)
+        float foot=two.y+two.radius;
+        check(l.down(30,two.x,foot+20) && l.held == TouchLayout.TWO,"a thumb just beside 2 means 2");
+        l.move(30,two.x,foot+40); check(l.held == TouchLayout.TWO,"and holds it while it only rolls off a little");
+        l.move(30,two.x,foot+60); check(l.held == 0,"further off it lets go");
+        l.move(30,two.x,foot+20); check(l.held == 0,"and its edge alone is no second punch");
+        l.up(30);
+        check(l.down(33,l.stick.x,l.stick.y-l.stick.radius-20) && l.stickY == 100,"a thumb just beside the stick takes it");
+        l.up(33);
         check(!l.down(11,960,500),"the picture's middle is the pointer's");
         l.mode(true,true); check(l.held == 0 && l.stickX == 0,"opening settings releases every finger");
         check(!l.down(1,a.x,a.y),"the overlay does not intercept settings taps at the A position");

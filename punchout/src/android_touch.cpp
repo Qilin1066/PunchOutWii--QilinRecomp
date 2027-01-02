@@ -13,18 +13,29 @@ namespace punchout::android_touch {
 namespace {
 // The overlay's buttons, and its stick packed as two signed bytes (x, then y above it).
 std::atomic<uint32_t> g_buttons{0}, g_stick{0};
+// The controls of a touch that came, and of one that went, since the main loop last looked: a tap shorter than its pass
+// was lost, and two quick ones were one.
+std::atomic<uint32_t> g_came{0}, g_went{0};
+
+uint32_t now_held() {
+    const uint32_t stick = g_stick.load(std::memory_order_acquire);
+    return touch_held(TouchState{g_buttons.load(std::memory_order_acquire), int(int8_t(stick & 0xff)), int(int8_t(stick >> 8))});
+}
 std::atomic<bool> g_enabled{false}, g_tap_a{false}, g_resumed{false}, g_blocked{true}, g_settings{false}, g_request{false};
 
 void release() {
     g_buttons.store(0, std::memory_order_release);
     g_stick.store(0, std::memory_order_release);
+    g_came.store(0, std::memory_order_release), g_went.store(0, std::memory_order_release);
 }
 }  // namespace
 
-uint32_t held() {
+uint32_t held(uint32_t& again) {
+    const uint32_t went = g_went.exchange(0), came = g_came.exchange(0);
     if (!g_enabled.load(std::memory_order_acquire) || !g_resumed.load() || g_blocked.load()) return 0;
-    const uint32_t stick = g_stick.load(std::memory_order_acquire);
-    return touch_held(TouchState{g_buttons.load(std::memory_order_acquire), int(int8_t(stick & 0xff)), int(int8_t(stick >> 8))});
+    const uint32_t now = now_held() | came;
+    again |= went & came & now;
+    return now;
 }
 bool tap_clicks() { return !g_enabled.load() || g_tap_a.load(); }
 void update_ui(bool settings, bool blocked) {
@@ -34,9 +45,13 @@ void update_ui(bool settings, bool blocked) {
 }
 bool take_menu_request() { return g_request.exchange(false); }
 void set_input(int buttons, int x, int y) {
+    const uint32_t before = now_held();
     g_buttons.store(uint32_t(buttons), std::memory_order_release);
     g_stick.store(uint32_t(uint8_t(int8_t(std::clamp(x, -100, 100)))) | uint32_t(uint8_t(int8_t(std::clamp(y, -100, 100)))) << 8,
                   std::memory_order_release);
+    const uint32_t now = now_held();
+    if (const uint32_t went = before & ~now) g_went.fetch_or(went);
+    if (const uint32_t came = now & ~before) g_came.fetch_or(came);
 }
 void configure(bool touch, bool tap_a) {
     release();
