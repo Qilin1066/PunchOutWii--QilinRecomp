@@ -58,7 +58,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Sound: mono, a left and right balance, and a night mode that makes loud moments quieter and quiet ones louder.
 - The picture's brightness, contrast, gamma and saturation can be set, and colours that red-weak, green-weak or blue-weak eyes confuse moved apart ("Colours" on the Display page). As it comes, the picture is the game's own.
 - "Test the controllers" on the Controls page shows each controller's sticks, triggers, buttons and battery as they arrive. Every button can be tried there; hold B for a second to end it.
-- "Least delay" on the Display page sets the shortest way from a press to the picture.
+- "Least delay" on the Display page sets the shortest way from a press to the picture, and to the sound.
 - F3's frame times say when the graphics card or the processor is the limit, and what helps.
 - Android: choose where each touch control sits before playing.
 - Android: the phone itself can rumble while you play by touch, and "Feel each press" in the app gives a short vibration as a finger reaches a touch button. Both are off unless you choose them.

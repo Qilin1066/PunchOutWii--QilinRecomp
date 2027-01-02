@@ -273,6 +273,7 @@ void least_delay(Settings& s) {
     s.vsync = false;
     s.low_latency = true;  // (for when vsync is put back)
     s.late_read = true;
+    s.sound_latency_ms = std::min(s.sound_latency_ms, 20u);  // (a device that can't be fed so closely is given more: audio.hpp)
     s.frame_rate = FrameRate::original;
     s.fsr3_frame_generation = false;
 }

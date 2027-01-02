@@ -220,7 +220,7 @@ void default_control(Settings& s, Control c);
 bool apply_preset(Settings& s, const std::string& name);
 void set_original_display(Settings& s, bool original);
 // The least time from a press to the picture: no vsync (it may tear), the display's queue one frame at most, no
-// picture held back for ones made between frames.
+// picture held back for ones made between frames, the sound 20 ms ahead of its device.
 void least_delay(Settings& s);
 // The colours as the game draws them.
 void plain_colours(Settings& s);

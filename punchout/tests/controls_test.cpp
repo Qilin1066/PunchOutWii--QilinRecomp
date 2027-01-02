@@ -83,6 +83,14 @@ static void watches() {
 
 int main() {
     watches();
+    {
+        Settings s;
+        s.late_read = false;
+        least_delay(s);
+        check(!s.vsync && s.late_read && s.sound_latency_ms == 20, "the least delay, to the picture and to the sound");
+        s.sound_latency_ms = 10, least_delay(s);
+        check(s.sound_latency_ms == 10, "a shorter one stays");
+    }
     {  // A high punch with one button, and no input taken from a player who had given it to something else.
         constexpr uint32_t up = 1u << kCtlUp, one = 1u << kCtlOne, two = 1u << kCtlTwo;
         check(moves_of(1u << kCtlHighLeft) == (up | one) && moves_of(1u << kCtlHighRight | 1u << kCtlMute) == (up | two) && moves_of(one) == one, "one button is up and a punch");
