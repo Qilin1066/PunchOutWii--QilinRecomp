@@ -130,6 +130,50 @@ struct MenuLayoutTest {
         }
     }
 
+    // The seconds counted before the game goes on, and the practice speed.
+    void counting() {
+        const auto check = [&](bool ok, const char* what) {
+            if (!ok) std::printf("FAIL %s\n", what), ++failures;
+        };
+        namespace fs = std::filesystem;
+        const fs::path folder = fs::temp_directory_path() / ("punchout-count-" + std::to_string(std::random_device{}()));
+        fs::create_directories(folder);
+        {
+            qilin::host::Display display({});
+            Settings s = default_settings();
+            Menu menu(display, s, folder);
+            s.count_down = 2;
+            menu.open_ = true;
+            menu.close();
+            check(menu.counting() && menu.open_ && menu.count_left() == 2, "the menu closed: two seconds are counted, the game still at rest");
+            menu.request_toggle();
+            check(!menu.counting() && menu.open_, "asked for again meanwhile, the menu is there");
+            menu.close();
+            menu.count_until_ = SDL_GetTicks();
+            check(menu.counting() && menu.count_left() == 0, "then the count is over");
+            menu.close(true);
+            check(!menu.counting() && !menu.open_, "and the game goes on");
+            menu.toggle_rest();
+            check(menu.player_paused() && !menu.counting(), "a pause is at once");
+            menu.toggle_rest();
+            check(menu.player_paused() && menu.counting(), "its end is counted");
+            menu.toggle_rest();
+            check(menu.player_paused() && !menu.counting(), "and stopped by the key again");
+            s.count_down = 0;
+            menu.toggle_rest();
+            check(!menu.player_paused(), "without a count, on at once");
+            menu.step_volume(-5);
+            check(s.volume == default_settings().volume - 5, "quieter");
+            s.muted = true, menu.step_volume(5);
+            check(!s.muted, "louder brings the sound back");
+            check(!menu.practising(), "no practice speed at the start");
+            menu.toggle_practice();
+            check(menu.practising(), "and on by its key");
+        }
+        std::error_code ec;
+        fs::remove_all(folder, ec);
+    }
+
     void run(const Screen& screen, unsigned language) {
         Settings s = default_settings();
         s.menu_language = language;
@@ -188,10 +232,14 @@ struct MenuLayoutTest {
         };
         const auto press_on = [](int index, const char* label) {
             return [index, label] {
+                // (Each page is a window of its own within the menu's, named by its tab.)
                 auto& bars = ::ImGui::GetCurrentContext()->TabBars;
                 for (int b = 0; b < bars.GetMapSize(); ++b)
-                    if (auto* bar = bars.TryGetMapData(b); bar && index < bar->Tabs.Size)
-                        ::ImGui::ActivateItemByID(ImHashStr(qilin::widgets::named(label).c_str(), 0, bar->Tabs[index].ID));
+                    if (auto* bar = bars.TryGetMapData(b); bar && index < bar->Tabs.Size) {
+                        char name[64];
+                        std::snprintf(name, sizeof name, "Settings/##page_%08X", ImHashStr("##page", 0, bar->Tabs[index].ID));
+                        if (ImGuiWindow* w = ::ImGui::FindWindowByName(name)) ::ImGui::ActivateItemByID(w->GetID(qilin::widgets::named(label).c_str()));
+                    }
             };
         };
         const auto asked = [&](const char* what) {
@@ -302,6 +350,21 @@ struct MenuLayoutTest {
             io.AddKeyEvent(press, false), frames(2);
             if (!g.NavCursorVisible || !g.NavId) fail("the menu opened", "nothing is highlighted");
         }
+        // By a controller alone: LB and RB turn the pages, B answers a question with no, and closes the menu.
+        const auto fail = [&](const char* what) { std::printf("FAIL by controller: %s\n", what), ++failures; };
+        visit(), frames(4);
+        const int first = menu.page_;
+        tap(ImGuiKey_GamepadR1), frames(2);
+        if (menu.page_ != (first + 1) % 3) fail("RB doesn't turn to the next page");
+        tap(ImGuiKey_GamepadL1), frames(2), tap(ImGuiKey_GamepadL1), frames(2);
+        if (menu.page_ != (first + 2) % 3) fail("LB doesn't turn back, past the first to the last");
+        ::ImGui::ActivateItemByID(::ImGui::FindWindowByName("Settings")->GetID(qilin::widgets::named("Quit the game").c_str()));
+        frames(4);
+        if (g.OpenPopupStack.Size != 1) fail("the question isn't there");
+        tap(ImGuiKey_GamepadFaceRight), frames(2);
+        if (g.OpenPopupStack.Size || menu.quit_ || menu.close_asked_) fail("B doesn't just answer the question with no");
+        tap(ImGuiKey_GamepadFaceRight), frames(2);
+        if (!menu.close_asked_) fail("B doesn't close the menu");
         ++drawn;
     }
 };
@@ -319,6 +382,7 @@ int main() {
 #endif
     punchout::MenuLayoutTest test;
     test.rules();
+    test.counting();
     for (const Screen& screen : kScreens)
         for (unsigned language = 1; language <= qilin::text::kLanguages.size(); ++language) test.run(screen, language);
     test.first_press();
