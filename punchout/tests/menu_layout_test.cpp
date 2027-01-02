@@ -3,6 +3,7 @@
 // edge or under a phone's cutout. A failure names the size, the language and the page. Built twice:
 // punchout_menu_layout_phone_test has QILIN_MENU_HANDHELD, a phone's or tablet's pages.
 #include "../src/menu.cpp"
+#include "qilin/host/player_light.hpp"
 
 #include <cstring>
 #include <filesystem>
