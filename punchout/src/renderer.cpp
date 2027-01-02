@@ -735,7 +735,12 @@ struct Renderer::Impl {
         if (Image found = spare(w, h, levels, usage, shown); found.image) return found;
         gx::recorder_stats().images_made.fetch_add(1, std::memory_order_relaxed);
         const uint64_t t0 = gx::now_ns();
-        const auto make = [&] { return pooled(usage) ? create_pooled(w, h, levels, usage) : Image::try_create(gpu, w, h, kColor, usage, levels); };
+        const auto make = [&] {
+            if (pooled(usage)) return create_pooled(w, h, levels, usage);
+            if (usage == kCopied && levels == 1)
+                if (const Image im = create_together(w, h); im.image) return im;
+            return Image::try_create(gpu, w, h, kColor, usage, levels);
+        };
         Image made = make();
         if (!made.image) {  // no memory: what is only kept for later goes first
             give_back_spares();
@@ -779,6 +784,75 @@ struct Renderer::Impl {
     // in use, just after buffers were allocated, lost all that was drawn into it for as long as it
     // lived. An allocation costs about 0.75 ms more, once an image: they are kept and used again.
     static_assert(kCopied == kXfb, "EFB copies and frame buffer copies share their spares");
+    // Copies' images wanted one after another with no spare of their size: a fight's crowd begins with 73 in each of its
+    // first four frames, which held the picture up for a quarter of a second. So from the third of a size on, several
+    // are made at once in one allocation, all bound before any is drawn into, and the others kept as spares. The
+    // memory goes with the last of them. Nothing where there is none: then one with memory of its own.
+    struct {
+        uint32_t w = 0, h = 0, made = 0;
+        uint64_t frame = 0;
+    } wanted_copies;
+    std::unordered_map<VkImage, VkDeviceMemory> together;
+    std::unordered_map<VkDeviceMemory, uint32_t> together_left;
+    Image create_together(uint32_t w, uint32_t h) {
+        if (uint64_t(w) * h * 4 > kPooledMost) return {};  // (the whole picture's: one or two in a while, and large)
+        if (wanted_copies.w != w || wanted_copies.h != h || frames - wanted_copies.frame > 8) wanted_copies = {w, h, 0, frames};
+        wanted_copies.frame = frames;
+        if (wanted_copies.made++ < 2) return {};
+        const uint32_t most = uint32_t(std::min<uint64_t>(32, (uint64_t(32) << 20) / (uint64_t(w) * h * 4)));
+        const uint32_t count = std::min(std::max(8u, wanted_copies.made), most);
+        if (count < 2) return {};
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = kColor;
+        ici.extent = {w, h, 1};
+        ici.mipLevels = ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = kCopied;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        std::vector<Image> made;
+        VkMemoryRequirements req{};
+        for (uint32_t i = 0; i < count; ++i) {
+            Image im;
+            im.format = kColor, im.width = w, im.height = h, im.levels = 1;
+            if (vkCreateImage(gpu.device, &ici, nullptr, &im.image) != VK_SUCCESS) break;
+            if (!i) vkGetImageMemoryRequirements(gpu.device, im.image, &req);
+            made.push_back(im);
+        }
+        const auto away = [&](VkDeviceMemory memory) {
+            for (const Image& im : made) {
+                if (im.view) vkDestroyImageView(gpu.device, im.view, nullptr);
+                vkDestroyImage(gpu.device, im.image, nullptr);
+            }
+            if (memory) vkFreeMemory(gpu.device, memory, nullptr);
+            return Image{};
+        };
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        // (Images made alike need memory alike: Vulkan 1.3, 12.6.)
+        const VkDeviceSize each = (req.size + std::max<VkDeviceSize>(req.alignment, 1) - 1) / std::max<VkDeviceSize>(req.alignment, 1) * std::max<VkDeviceSize>(req.alignment, 1);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = each * made.size();
+        if (made.empty() || host::image_refused()) return away(memory);
+        mai.memoryTypeIndex = gpu.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(gpu.device, &mai, nullptr, &memory) != VK_SUCCESS) return away(VK_NULL_HANDLE);
+        for (size_t i = 0; i < made.size(); ++i) {
+            VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vci.image = made[i].image;
+            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vci.format = kColor;
+            vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            if (vkBindImageMemory(gpu.device, made[i].image, memory, each * i) != VK_SUCCESS || vkCreateImageView(gpu.device, &vci, nullptr, &made[i].view) != VK_SUCCESS) return away(memory);
+        }
+        std::lock_guard lock(image_lock);
+        for (size_t i = 0; i < made.size(); ++i) {
+            together[made[i].image] = memory;
+            if (i) spares.push_back({made[i], kCopied, frames});
+        }
+        together_left[memory] = uint32_t(made.size());
+        gx::recorder_stats().images_together.fetch_add(made.size(), std::memory_order_relaxed);
+        return made[0];
+    }
     static bool pooled(VkImageUsageFlags usage) { return usage == kUploaded; }
     // spares, blocks, placed and made_ahead: the drawing thread and the recorder's (make_ahead).
     // Held only to look up or change them, never while an image is made.
@@ -973,6 +1047,15 @@ struct Renderer::Impl {
     // Any image of the renderer's: in a block, or with memory of its own.
     void destroy_image(Image& im) {
         std::lock_guard lock(image_lock);
+        if (const auto t = im.image ? together.find(im.image) : together.end(); t != together.end()) {
+            const VkDeviceMemory memory = t->second;
+            vkDestroyImageView(gpu.device, im.view, nullptr);
+            vkDestroyImage(gpu.device, im.image, nullptr);
+            together.erase(t);
+            if (--together_left[memory] == 0) vkFreeMemory(gpu.device, memory, nullptr), together_left.erase(memory);
+            im = {};
+            return;
+        }
         const auto it = im.image ? placed.find(im.image) : placed.end();
         if (it == placed.end()) return im.destroy(gpu);
         vkDestroyImageView(gpu.device, im.view, nullptr);
@@ -2921,7 +3004,7 @@ struct Renderer::Impl {
         render_frame(f);
         const double ms = double(gx::now_ns() - t0) / 1e6;
         static const bool every = rt::env_integer<unsigned>("PUNCHOUT_STALL_LOG").value_or(0) != 0;  // (and the shorter ones, to measure)
-        if (ms >= (every ? 10.0 : 50.0) && slow_frames_said < (every ? 400 : 32)) {
+        if (ms >= (every ? 10.0 : 50.0) && slow_frames_said < (every ? 400u : 32u)) {
             ++slow_frames_said;
             const FrameCost& c = frame_cost;
             rt::log("render: a frame took %.0f ms to draw: %llu images made (%.1f ms), %llu KB of textures copied in (%.1f ms, with those "
@@ -3983,7 +4066,11 @@ struct Renderer::Impl {
         // (Nothing moved since the frame before: the frame is shown again, not drawn again. Not said:
         // a scene can stand still every other frame.)
         if (!can_blend && blender.counts().still) return;
-        because(can_blend ? 0 : 21, can_blend ? "drawn" : "none, nothing pairs with the frame before (a change of scene)");
+        const interp::Blender::Counts& n = blender.counts();
+        char text[200];
+        std::snprintf(text, sizeof text, "none, nothing pairs with the frame before (a change of scene: %zu cameras, %zu before, %u of them cut; %u matrices, %u paired)",
+                      held->views.size(), held_prev->views.size(), n.cuts, n.loads, n.paired);
+        because(can_blend ? 0 : 21, can_blend ? "drawn" : text);
     }
 
     // The held frame's picture at `phase` between the frame before (0) and itself

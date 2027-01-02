@@ -103,7 +103,7 @@ uint32_t push_like(gx::Frame& f, const gx::State& s, uint32_t from) {
 }
 
 struct Flat {
-    uint32_t draw;
+    uint32_t draw, packet;  // its indices into the frame's draws and packets
     float left, right;     // the view, EFB pixels
     float top, bottom;     // ... and down
     float x0, x1, y0, y1;  // the draw's extent (inside its clip), EFB pixels
@@ -342,7 +342,7 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
             const Box box = cut(viewport_of(d), d);
             if (!(box.x1 > box.x0) || !(box.y1 > box.y0)) continue;
             Flat fl{};
-            fl.draw = f.packets[pi].index;
+            fl.draw = f.packets[pi].index, fl.packet = pi;
             fl.sign = s.pixel_center[0] < 0 ? -1.0f : 1.0f;
             fl.x0 = box.x0, fl.x1 = box.x1, fl.y0 = box.y0, fl.y1 = box.y1;
             fl.by_viewport = true;
@@ -374,7 +374,7 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
         extent(f, d, s, lo, hi);
         if (!std::isfinite(lo[0]) || !std::isfinite(hi[0])) continue;
         Flat fl{};
-        fl.draw = f.packets[pi].index;
+        fl.draw = f.packets[pi].index, fl.packet = pi;
         fl.sign = s.pixel_center[0] < 0 ? -1.0f : 1.0f;
         const float vx = d.viewport[0], vw = d.viewport[2];
         const float a = vx + (fl.sign * lo[0] + 1) * 0.5f * vw, b = vx + (fl.sign * hi[0] + 1) * 0.5f * vw;
@@ -488,6 +488,40 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
     };
     thread_local std::vector<Made> made;  // states already copied for an anchor and a move, this frame
     made.clear();
+    // A bar that runs off the view's side (the menus' under Back, Fight and Options), squeezed about the middle with the
+    // buttons on it: its end, never meant to be seen, stood cut off inside the wide picture. Its mirrored copy goes on from
+    // there to the picture's side, as long as the bar or longer, so its other end stays out of sight. (Moved to the side
+    // instead, the buttons would stand beside where the game takes the pointer's press.)
+    struct More {
+        uint32_t packet;
+        gx::Draw draw;
+    };
+    thread_local std::vector<More> more;
+    more.clear();
+    const auto go_on = [&](const Flat& fl, float at, float k) {
+        const gx::Draw& d = f.draws[fl.draw];
+        const float width = fl.x1 - fl.x0, height = fl.y1 - fl.y0;
+        if (fl.clip || fl.by_viewport || d.index_count > 24 || width < 2 * height || height > 0.2f * (fl.bottom - fl.top)) return;
+        // (What lies on a bar, a button's frame, isn't one.)
+        if (std::any_of(flats.begin(), flats.end(), [&](const Flat& o) {
+                return !o.clip && !o.by_viewport && o.x0 < fl.x0 && o.x1 > fl.x1 && o.y0 < fl.y0 && o.y1 > fl.y1 && (o.x0 < fl.left - 1) == (fl.x0 < fl.left - 1) &&
+                       o.y1 - o.y0 <= 0.2f * (o.bottom - o.top);
+            })) return;
+        const bool leftward = fl.x0 < fl.left - 1, rightward = fl.x1 > fl.right + 1;
+        if (leftward == rightward) return;
+        const float end = at + ((leftward ? fl.x0 : fl.x1) - at) * k, gap = leftward ? end - fl.left : fl.right - end;
+        if (gap <= 0.5f) return;
+        const float longer = std::max(1.0f, 1.3f * gap / (width * k));  // (1.3: its last quarter is the rounded end)
+        const float anchor = fl.sign * ((at - d.viewport[0]) / d.viewport[2] * 2 - 1), turn = fl.sign * ((end - d.viewport[0]) / d.viewport[2] * 2 - 1);
+        gx::State st = f.states[d.state];
+        float* row = st.projection[0];
+        const float* wrow = st.projection[3];
+        for (unsigned c = 0; c < 4; ++c) row[c] = -longer * (row[c] * k + wrow[c] * anchor * (1 - k)) + wrow[c] * (1 + longer) * turn;
+        gx::Draw m = d;
+        m.state = push_like(f, st, d.state);
+        m.cull = d.cull == 1 ? 2 : d.cull == 2 ? 1 : d.cull;  // (mirrored: its front is its back)
+        more.push_back({fl.packet, m});
+    };
     for (uint32_t i = 0; i < flats.size(); ++i) {
         const Flat& fl = flats[i];
         const uint32_t r = root(i);
@@ -500,6 +534,7 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
         // the view: moved in by a share of that box's width, not of the whole wide picture's (on 32:9
         // a part went twice as far as asked, past the box's middle with a large inset).
         if (squeezed && p == Place::middle) dx *= k;
+        if (squeezed && !moved) go_on(fl, at, k);
         gx::Draw& d = f.draws[fl.draw];
         if (fl.clip) {  // the pane's clip goes with it (to whole EFB pixels, the scissor's unit)
             const int sl = int(std::lround(at + (float(d.scissor[0]) - at) * k + dx));
@@ -537,6 +572,11 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
         const uint32_t to = push_like(f, placed, d.state);
         made.push_back({d.state, to, anchor, tx, ty});
         d.state = to;
+    }
+    std::sort(more.begin(), more.end(), [](const More& a, const More& b) { return a.packet > b.packet; });
+    for (const More& m : more) {  // (from the last, so the packets before keep their places)
+        f.packets.insert(f.packets.begin() + std::ptrdiff_t(m.packet) + 1, gx::Packet{gx::Packet::kDraw, uint32_t(f.draws.size())});
+        f.draws.push_back(m.draw);
     }
 }
 

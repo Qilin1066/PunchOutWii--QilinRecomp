@@ -295,6 +295,40 @@ void independent_views() {
     }
 }
 
+// Views drawn for textures come before the screen's, and not as many in every frame (Head-to-Head's crowd): the screen's
+// cameras still pair, from the last. A camera that cuts with the count is a change of scene.
+void views_come_and_go() {
+    for (const unsigned more : {3u, 1u}) {
+        gx::Frame f[3];
+        const unsigned crowd[3] = {more, 4 - more, 0};
+        for (unsigned i = 0; i < 3; ++i) {
+            for (unsigned v = 0; v < crowd[i]; ++v) {
+                add_view(f[i]);
+                f[i].views.back().m[3] = 100.0f * float(v + 1) * float(i + 1);
+                add_model(f[i], uint16_t(v), 50.0f * float(i));
+            }
+            for (unsigned v = 0; v < 2; ++v) {
+                add_view(f[i]);
+                f[i].views.back().m[3] = -0.1f * float(i);
+                add_model(f[i], uint16_t(crowd[i] + v), float(v) + 0.2f * float(i));
+            }
+            f[i].serial = i + 1;
+        }
+        interp::Blender b;
+        for (unsigned i = 1; i < 3; ++i) {
+            check(b.pair(f[i - 1], f[i]) && b.counts().paired == 2, "the screen's cameras pair though there are more or fewer views before them");
+            std::vector<gx::State> out(f[i].states.size());
+            b.states(f[i], 0.0f, out.data());
+            for (unsigned v = 0; v < 2; ++v) {
+                const float was = f[i - 1].loads[crowd[i - 1] + v].mv[3];
+                check(std::fabs(out[crowd[i] + v].posmtx[0][3] - was) < 1e-5f, "and each one's own model starts from where it was");
+            }
+        }
+        for (gx::View& v : f[2].views) v.m[3] = 200.0f;  // elsewhere
+        check(!b.pair(f[1], f[2]), "another number of views, and all of them elsewhere: a change of scene");
+    }
+}
+
 void materials(gx::Frame& f, float a, float b) {
     auto s = f.states[0];
     f.states.clear();
@@ -808,6 +842,7 @@ int main() {
     giving_up();
     widened_interpolation();
     independent_views();
+    views_come_and_go();
     texture_materials();
     recorded_shape();
     perspective_overlay();

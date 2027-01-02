@@ -416,8 +416,13 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
     }
     // Views pair by their order in the frame, which holds while there are as
     // many: a camera a player, drawn in the same order every frame. Another
-    // count is a change of scene.
-    if (prev.views.size() != views) {
+    // count is a change of scene, or the crowd: Head-to-Head's fight first draws its figures for
+    // textures, each under a view of its own, and 1 to 40 of them in turn, so no two frames had as
+    // many and the whole fight went without pictures between. The screen's cameras come after them:
+    // counted from the last, they are the same, and where one of them, seen in perspective, goes on
+    // without a cut, it is the same scene.
+    const ptrdiff_t shift = ptrdiff_t(prev.views.size()) - ptrdiff_t(views);  // the frame before's view for v: v + shift
+    if (prev.views.empty()) {
         last_step_.assign(views, -1.0f);
         counts_.cuts = uint32_t(views);
         return false;
@@ -425,14 +430,20 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
     // A step is known only from the pair just before, ending at this pair's older frame: after a
     // frame that wasn't paired (the renderer had no pictures between for it, or it returned above)
     // the step before is a frame or more older, and its rule would let a cut through.
-    if (last_step_.size() != views || prev.serial != stepped_serial_) last_step_.assign(views, -1.0f);
+    if (ptrdiff_t(last_step_.size()) != ptrdiff_t(views) + shift || prev.serial != stepped_serial_) last_step_.assign(views, -1.0f);
+    else if (shift > 0) last_step_.erase(last_step_.begin(), last_step_.begin() + shift);
+    else if (shift < 0) last_step_.insert(last_step_.begin(), size_t(-shift), -1.0f);
     const auto from_parts = [](const PoseParts& p, Pose& o) {
         std::memcpy(o.q, p.q, sizeof o.q), std::memcpy(o.t, p.t, sizeof o.t);
     };
-    bool any = false, stirred = false;
+    bool any = false, stirred = false, scene = false;
     for (size_t v = 0; v < views; ++v) {
         ViewPair& vp = views_[v];
-        const gx::View& a = prev.views[v], &b = cur.views[v];
+        if (ptrdiff_t(v) + shift < 0) {  // (one more than the frame before had)
+            ++counts_.cuts;
+            continue;
+        }
+        const gx::View& a = prev.views[size_t(ptrdiff_t(v) + shift)], &b = cur.views[v];
         invert_rigid(b.m, vp.inverse);
         vp.has_projection = a.has_projection && b.has_projection;
         std::memcpy(vp.projection[0], a.projection, 24), std::memcpy(vp.projection[1], b.projection, 24);
@@ -466,23 +477,23 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
         last_step_[v] = cut ? -1.0f : step;
         vp.blend = !cut;
         if (cut) ++counts_.cuts;
-        any |= !cut;
+        any |= !cut, scene |= !cut && far_z > 0;
     }
     stepped_serial_ = cur.serial;
-    if (!any) return false;
+    if (!any || (shift != 0 && !scene)) return false;
     if (g_probe) ++g_probe->blendable;
     // Pair within each view: one player's visibility must not change another
     // player's counts or shift its n-th load to a different object.
-    const auto keys_of = [](const gx::Frame& f, std::vector<Key>& keys) {
+    const auto keys_of = [](const gx::Frame& f, std::vector<Key>& keys, ptrdiff_t less) {  // (the views' numbers `less` lower: this frame's)
         keys.clear();
         for (size_t i = 0; i < f.loads.size(); ++i)
-            if (f.loads[i].tag != 0 && f.loads[i].view != gx::kNoView)
-                keys.push_back({(uint64_t(f.loads[i].tag) << 32) | f.loads[i].id, f.loads[i].slot, f.loads[i].view, uint32_t(i)});
+            if (f.loads[i].tag != 0 && f.loads[i].view != gx::kNoView && ptrdiff_t(f.loads[i].view) >= less)
+                keys.push_back({(uint64_t(f.loads[i].tag) << 32) | f.loads[i].id, f.loads[i].slot, uint32_t(ptrdiff_t(f.loads[i].view) - less), uint32_t(i)});
         std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
             return a.key != b.key ? a.key < b.key : a.slot != b.slot ? a.slot < b.slot : a.view != b.view ? a.view < b.view : a.index < b.index;
         });
     };
-    keys_of(prev, prev_keys_), keys_of(cur, cur_keys_);
+    keys_of(prev, prev_keys_, shift), keys_of(cur, cur_keys_, 0);
     size_t p = 0;
     for (size_t c = 0; c < cur_keys_.size();) {
         const uint64_t key = cur_keys_[c].key;
@@ -512,7 +523,7 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
             std::memcpy(pr.motion.m[1], m1, sizeof m1);
             pr.how = 2;
             const gx::Load* l0 = same ? &prev.loads[prev_keys_[p + (i - c)].index] : nullptr;
-            if (l0 && l0->view == l1.view) {
+            if (l0) {  // (its view is this one's: the key's)
                 float inverse0[12], m0[12];
                 invert_rigid(prev.views[l0->view].m, inverse0);
                 multiply(inverse0, l0->mv, m0);
@@ -534,7 +545,6 @@ bool Blender::pair(const gx::Frame& prev, const gx::Frame& cur) {
                 }
             }
             if (g_probe && pr.how == 1) ++g_probe->paired, ++g_probe->tags[l1.tag].paired;
-            else if (g_probe && l0 && l0->view != l1.view) ++g_probe->other_view;
             if (pr.how == 1) ++counts_.paired;
             else ++counts_.alone;
         }

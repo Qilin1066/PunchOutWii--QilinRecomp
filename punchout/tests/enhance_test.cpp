@@ -271,6 +271,47 @@ void scene(const char* name, hud::Place place, float w, Scene&& draw, std::initi
 
 constexpr float kLeave = std::numeric_limits<float>::quiet_NaN();
 
+// A bar that runs off the screen's side and is squeezed about the middle with a panel beside it: its mirrored copy, drawn
+// straight after it, goes on to the wide picture's side, and the bar's other end isn't seen again.
+void test_bars_go_on() {
+    hud::set_widening_source([] { return g_test_widening; });
+    hud::set_follows_world(nullptr);
+    hud::set_place(hud::Place::edges);
+    for (const float w : {(21.0f / 9.0f) / (16.0f / 9.0f), 2.0f}) {
+        g_test_widening = w;
+        Gx g;
+        g.setup();
+        g.quad(-24, 369, 213, 444);   // 0: the bar under Back
+        g.quad(150, 200, 331, 420);   // 1: a panel beside it, which keeps it at the middle
+        g.quad(420, 369, 664, 444);   // 2: the bar under Fight
+        g.quad(210, 20, 400, 50);     // 3: a bar that runs off nowhere
+        g.quad(310, 200, 490, 420);   // 4: the other bar's panel
+        g.quad(-10, 380, 180, 428);   // 5: a button's frame on the first bar, sliding out with it
+        g.scene_3d();
+        auto f = g.end();
+        const std::string at = "bars at " + std::to_string(w).substr(0, 4) + " times: ";
+        check(f && f->draws.size() == 9 && f->packets.size() >= 9, at + "two bars go on");
+        if (!f || f->draws.size() != 9) continue;
+        size_t left = 0, right = 0, n = 0;
+        for (size_t p = 0; p < f->packets.size(); ++p)
+            if (f->packets[p].kind == gx::Packet::kDraw) {
+                if (f->packets[p].index == 7 || f->packets[p].index == 8) {
+                    const uint32_t before = p ? f->packets[p - 1].index : ~0u;
+                    (before == 0 ? left : right) = f->packets[p].index;
+                    check(before == 0 || before == 2, at + "a bar's copy is drawn straight after it");
+                }
+                ++n;
+            }
+        check(n == 9 && left && right, at + "every draw has its packet");
+        if (!left || !right) continue;
+        const Span b = span_of(*f, 0), l = span_of(*f, left), e = span_of(*f, 2), r = span_of(*f, right);
+        check(std::fabs(l.x1 - b.x0) < 0.1f && std::fabs(r.x0 - e.x1) < 0.1f, at + "the copies start where the bars end");
+        check(b.x0 > 1 && e.x1 < 639 && l.x0 + 0.2f * (l.x1 - l.x0) < 0 && r.x1 - 0.2f * (r.x1 - r.x0) > 640, at + "and reach past the sides");
+        gx::recycle_frame(std::move(f));
+    }
+    g_test_widening = 1.0f;
+}
+
 void test_hud() {
     hud::set_widening_source([] { return g_test_widening; });
     hud::set_follows_world(nullptr);
@@ -737,6 +778,7 @@ int main() {
     gx::set_rendering(true);       // (frames are kept for whoever takes them: here, the test)
     test_settings_side();
     test_hud();
+    test_bars_go_on();
     test_vertex_array_changes();
     test_frame_buffer_lines();
     test_texture_expiry();

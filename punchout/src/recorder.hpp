@@ -74,6 +74,7 @@ struct RecorderStats {
     std::atomic<uint64_t> gpu_ns{0}, gpu_timed{0};    // the GPU's own time on frames (timestamps), and how many were timed
     std::atomic<uint64_t> gpu_textures{0}, gpu_spares{0};  // images the renderer holds now: in use, and kept to reuse
     std::atomic<uint64_t> images_made{0};             // images created since boot (the rest are reused)
+    std::atomic<uint64_t> images_together{0};         // ... of them made several in one allocation (renderer.cpp)
     std::atomic<uint64_t> left_out{0};                // frames not drawn (picture_skip.hpp)
     std::atomic<uint64_t> images_ahead{0};            // ... of which by the recording thread (gx::set_texture_images)
 };

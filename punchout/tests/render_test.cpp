@@ -3001,6 +3001,23 @@ void copy_formats(Target& t, Stream& st) {
     }
 }
 
+// Many copies of one size in a frame, as a fight's crowd begins with: most of their images are made several in one
+// allocation, and each still holds its own picture, in a second frame too, whose images are spares and new ones.
+void many_copies(Target& t, Stream& st) {
+    const uint64_t before = gx::recorder_stats().images_together.load();
+    for (uint32_t frame = 0; frame < 2; ++frame) {
+        CopyCases c(t, st, 0);
+        for (uint32_t i = 0; i < 90; ++i) {
+            const uint32_t r = 40 + 2 * i, g = 230 - i, b = 20 + 60 * frame;
+            c.patch(r << 24 | g << 16 | b << 8 | 255u);
+            c.copy(6), c.look("copy " + std::to_string(i) + " of many", int(r), int(g), int(b), 255);
+        }
+        c.finish("many copies in one frame");
+    }
+    const uint64_t together = gx::recorder_stats().images_together.load() - before;
+    check(together >= 60, "most of many copies' images are made several at once (" + std::to_string(together) + ")");
+}
+
 // A copy in sixteen bits reads as a texture of the game's own with the same bits does, in every value of every channel:
 // 32 x 32 pixels a format, each its own colour, the copy and the texture beside each other.
 void copies_as_textures(Target& t, Stream& st) {
@@ -3690,6 +3707,7 @@ int main(int argc, char** argv) {
         pixel_output(t, st);
         fog_then_dither(t, st);
         copy_formats(t, st);
+        many_copies(t, st);
         copies_as_textures(t, st);
         copy_intensity(t, st);
         copy_half_scale(t, st);

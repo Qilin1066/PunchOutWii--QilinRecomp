@@ -160,6 +160,7 @@ constexpr float kNoticeOkY = -0.55f;
 struct Press {
     double at;
     uint32_t button;
+    int stick = -1;  // the left stick pushed this way instead (degrees: 0 right, 90 up)
 };
 std::vector<Press> scripted_input(const char* text) {
     namespace h = qilin::host;
@@ -182,13 +183,15 @@ std::vector<Press> scripted_input(const char* text) {
         if (sep != std::string::npos) {
             const auto seconds = qilin::rt::parse_finite_real(std::string_view(item).substr(sep + 1));
             if (seconds && *seconds >= 0.0) {
+                if (const auto way = qilin::rt::parse_finite_real(std::string_view(item).substr(1, sep - 1)); item[0] == 'S' && way && *way >= 0.0 && *way < 360.0)
+                    out.push_back({*seconds, 0, int(*way)}), taken = true;
                 for (const auto& n : kNames)
                     if (std::string_view(item).substr(0, sep) == n.name) out.push_back({*seconds, n.bit}), taken = true;
             }
         }
         if (!taken && !item.empty())
             qilin::rt::log("scripted input: '%s' isn't <button>@<seconds> (buttons: Up Down Left Right A B X Y Start Back Guide "
-                           "Click LB RB LT RT L3 R3): left out", item.c_str());
+                           "Click LB RB LT RT L3 R3, or S<degrees> for the left stick): left out", item.c_str());
         at = end + 1;
     }
     return out;
@@ -1233,6 +1236,17 @@ int main(int argc, char** argv) {
             if (now >= p.at && now < p.at + 0.2) held |= p.button;
         for (const Press& p : presses2)
             if (now >= p.at && now < p.at + 0.2) held2 |= p.button;
+        // The stick as display.cpp takes it: pushed over and let go in a thirtieth of a second each.
+        static uint32_t stick = 0;
+        float x = 0, y = 0;
+        for (const Press& p : presses)
+            if (const double in = now - p.at; p.stick >= 0 && in >= 0.0 && in < 0.15) {
+                const double over = std::min({1.0, in * 30.0, (0.15 - in) * 30.0}) * 32767.0, way = p.stick * 3.14159265 / 180.0;
+                x = float(over * std::cos(way)), y = float(-over * std::sin(way));
+            }
+        constexpr qilin::host::StickBits kStick{qilin::host::kPadLeft, qilin::host::kPadRight, qilin::host::kPadUp, qilin::host::kPadDown};
+        stick = (settings.stick_one_way ? qilin::host::stick_direction : qilin::host::stick_directions)(int(x), int(y), settings.stick_threshold, stick, kStick);
+        held |= stick;
         for (unsigned c = 0; c < punchout::kBindingCount; ++c)
             for (const Input& in : bindings[c]) {
                 if (in.kind == punchout::Binding::kPad && (held & in.pad)) controls |= 1u << c;
