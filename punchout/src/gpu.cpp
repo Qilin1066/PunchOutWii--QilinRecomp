@@ -18,6 +18,7 @@
 // by YAGCD and Dolphin (VideoCommon: OpcodeDecoding.h, CPMemory.h,
 // VertexLoader_*.h, PixelEngine.h; GPL-2.0-or-later; facts only, our code).
 #include "command_scan.hpp"
+#include "command_seek.hpp"
 #include "gpu.hpp"
 #include "hw.hpp"
 #include "priority.hpp"
@@ -298,11 +299,6 @@ void pe_token(uint16_t token, bool interrupt) {
     wake_idle();
 }
 
-// The CPU a decoding error is reported with. On the GPU thread, none: the guest's thread runs on
-// beside it, so its registers can't be read from here (and would say nothing of where the
-// commands came from); the report names the GPU thread instead (rt::set_thread_role).
-thread_local bool tl_gpu_thread = false;
-Cpu* reported(Cpu& c) { return tl_gpu_thread ? nullptr : &c; }
 // A command the GPU can't follow, from the game's data (a bad pointer, a stale list): said once
 // for each kind and left out, as Dolphin's command processor does, where it stopped the game.
 void skipped(unsigned kind, const char* format, ...) QILIN_PRINTF(2, 3);
@@ -429,7 +425,14 @@ size_t walk_display_list(const uint8_t* d, size_t size, size_t stop) {
     return at;
 }
 
-[[noreturn]] void bad_command(Cpu& c, const uint8_t* base, size_t used, size_t left, bool in_display_list) {
+// An unknown command: what led to it, said in full the first time, and the next ones counted.
+bool g_decoder_lost = false;  // the decoder is between an unknown command and the next place that reads as commands
+unsigned g_bad_commands = 0;
+void bad_command(const uint8_t* base, size_t used, size_t left, bool in_display_list) {
+    if (++g_bad_commands > 1) {
+        if (std::has_single_bit(g_bad_commands)) rt::log("gpu: unknown commands in the game's stream: %u so far (frame %u)", g_bad_commands, frame_count());
+        return;
+    }
     char where[256] = {};
     if (in_display_list && g_dl_copied) {
         const bool same = std::memcmp(base, rt::guest_ptr(0x80000000u | g_dl_address), g_dl_size) == 0;
@@ -451,10 +454,10 @@ size_t walk_display_list(const uint8_t* d, size_t size, size_t stop) {
         const CpWrite& w = g_cp_writes[(g_cp_write_count - std::min(g_cp_write_count, 8u) + i) % 8];
         n += static_cast<unsigned>(std::snprintf(cp + n, sizeof cp - n, "%02X=%08X%s ", w.reg, w.value, w.in_display_list ? "(DL)" : ""));
     }
-    rt::fatal(reported(c),
-              "GX command stream: unknown command %02X %s(before: %s| from it: %s); the decoder has lost its place. "
+    rt::log("gpu: unknown command %02X %sin frame %u (before: %s| from it: %s): %s. "
               "The last primitive: %02X, %u vertices of %u bytes (VCD %08X %08X, VAT %08X %08X %08X); the last CP writes: %s",
-              at[0], where, before, bytes, l.op, l.count, l.size, l.vcd_lo, l.vcd_hi,
+              at[0], where, frame_count(), before, bytes,
+              in_display_list ? "the rest of the list is left out" : "the picture goes on with the next commands that can be read", l.op, l.count, l.size, l.vcd_lo, l.vcd_hi,
               l.vat[0], l.vat[1], l.vat[2], cp);
 }
 
@@ -768,6 +771,17 @@ template <bool kList>
 void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
     constexpr bool in_display_list = kList;
     unsigned run_of = 8;  // the format of the primitives being passed one by one, 8 after any other command
+    // After an unknown command: on to the next place that reads as commands, or false if it isn't here yet.
+    const auto found_place = [&] {
+        const Seek next = seek_commands(data + used, size - used, vertex_size, [](uint32_t at, uint32_t bytes) {
+            return at + uint64_t{bytes} <= 0x01800000u || (at >= 0x10000000u && at + uint64_t{bytes} <= 0x14000000u);
+        });
+        used += next.pass;
+        g_decoder_lost = !next.found;
+        return next.found;
+    };
+    if constexpr (!kList)
+        if (g_decoder_lost && !found_place()) [[unlikely]] return;
     while (used < size) {
         const uint8_t* p = data + used;
         const size_t left = size - used;
@@ -929,7 +943,14 @@ void decode_commands(Cpu& c, const uint8_t* data, size_t size, size_t& used) {
                     n += 5;
                 }
         } else {
-            bad_command(c, data, used, left, in_display_list);
+            bad_command(data, used, left, in_display_list);
+            if constexpr (kList) {  // (the list's length is the caller's: the commands after the call are as ever)
+                used = size;
+                return;
+            } else {
+                if (!found_place()) return;
+                continue;
+            }
         }
         used += n;
         if constexpr (kList)
@@ -953,6 +974,7 @@ uint8_t g_outgoing[256];
 size_t g_outgoing_size = 0;
 
 unsigned send_run(Cpu& c, const uint8_t* bursts, unsigned n);
+void rejoin_scan();
 void hand_over();
 void catch_up_gpu_now();
 // memory_given_to_gpu: catch_up_gpu_now once the next burst has gone.
@@ -1005,10 +1027,7 @@ void ListScan::walk_list(const uint8_t* d, size_t size) {
     for (size_t used = 0; used < size;) {
         const uint8_t op = d[used];
         const size_t left = size - used, h = head_size(op);
-        if (h == 0) {
-            lost = true;
-            return;
-        }
+        if (h == 0) return;  // (an unknown command: the decoder leaves the rest of the list out too)
         if (left < h) return;
         size_t n = h;
         if (op >= 0x80) {
@@ -1185,10 +1204,26 @@ unsigned send_run(Cpu& c, const uint8_t* bursts, unsigned n) {
         if (g_copy_lists) g_scan.feed(bursts + at, m);
         copy_bursts(g_outgoing + g_outgoing_size, bursts + at, m);
         at += m;
-        if ((g_outgoing_size += m) == sizeof g_outgoing) hand_over();
+        if ((g_outgoing_size += m) == sizeof g_outgoing) {
+            hand_over();
+            if (g_scan.lost && g_copy_lists) [[unlikely]] rejoin_scan();
+        }
     }
     if (g_catch_up_after_burst) [[unlikely]] g_catch_up_after_burst = false, catch_up_gpu_now();
     return n;
+}
+
+// After an unknown command in the stream the decoder finds its place again (command_seek.hpp) from
+// bytes the scan saw in other pieces: the scan takes the place, and the vertex formats, from the
+// decoder once that has decoded all it was handed. Until then lists are read from memory.
+void rejoin_scan() {
+    std::unique_lock l(g_gpu_lock);
+    g_gpu_cv.wait(l, [] { return g_decoded.load(std::memory_order_relaxed) >= g_handed_over.load(std::memory_order_relaxed); });
+    if (g_decoder_lost) return;
+    g_scan.cp = g_cpmem;
+    g_scan.known = 0;
+    g_scan.have = 0, g_scan.skip = 0, g_scan.lost = false, g_scan.at = g_stream_base + g_fifo_at;
+    g_scan.feed(g_fifo.data() + g_fifo_at, g_fifo.size() - g_fifo_at);
 }
 
 // The guest's bursts not yet in the GPU thread's queue go there now: when
@@ -1239,7 +1274,6 @@ void consume(Cpu& c, const uint8_t* bytes, size_t n) {
 void gpu_thread() {
     set_this_thread_priority(Priority::high);  // a frame's draws wait on it
     rt::set_thread_role("the GPU thread (decoding the game's commands)");
-    tl_gpu_thread = true;
     std::vector<uint8_t> batch;
     for (;;) {
         Cpu* c;
