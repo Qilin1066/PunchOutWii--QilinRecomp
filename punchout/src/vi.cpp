@@ -7,6 +7,7 @@
 // supports, so it runs at the NTSC rate. VIGetTvFormat says which (the disc's
 // region: builds.hpp).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <chrono>
 #include <mutex>
@@ -66,6 +67,7 @@ ShowAtOnce g_at_once;
 std::mutex g_at_once_lock;                    // (the recording thread's pictures too)
 std::atomic<uint64_t> g_ahead_size{0};        // while pictures are shown as soon as they are drawn: width and height, else 0
 FramePace g_pace;
+std::atomic<bool> g_pace_on{false};           // (for the main thread)
 uint64_t g_retrace_ticks = 0;                 // time base at which the last retrace was taken
 std::atomic<bool> g_show_at_once{true};       // the player's setting: low latency
 std::atomic<bool> g_late_reads{false};        // the player's setting, with the game's own rate (the main thread)
@@ -231,6 +233,7 @@ void report() {
 // addresses on its back chain, every 50 ms while the stall lasts (4 times at most), and the stall's
 // length when it ends. The addresses name the guest functions (a lift's map) the time went to.
 std::atomic<uint64_t> g_retrace_taken_ns{0};  // the host's steady clock at the last retrace taken
+std::atomic<uint64_t> g_retrace_due_ns{0};    // and when it was due
 uint64_t steady_ns() { return host_ns(); }
 void start_stall_log() {
     const char* e = std::getenv("PUNCHOUT_STALL_LOG");
@@ -258,13 +261,32 @@ void start_stall_log() {
     }).detach();
 }
 
+// PUNCHOUT_PACE_LOG=1: each 60 retraces, the pictures the game handed over in them, the most in any 60 so far, and how
+// far they ever got ahead of the retraces.
+void count_second() {
+    static const bool on = rt::env_integer<unsigned>("PUNCHOUT_PACE_LOG").value_or(0) != 0;
+    if (!on) return;
+    static std::array<uint32_t, 60> was{};
+    static unsigned most = 0;
+    static int64_t lead = 0, worst = 0;
+    static uint32_t last = 0;
+    const uint32_t n = g_frames - was[g_retraces % 60];
+    was[g_retraces % 60] = g_frames;
+    if (g_retraces > 60) most = std::max(most, n);
+    lead = std::max<int64_t>(0, lead + int64_t(g_frames - last) - 1), last = g_frames, worst = std::max(worst, lead);
+    if (g_retraces % 60 == 0)
+        rt::log("pace: retrace %u: %u pictures in 60 retraces (most in any 60: %u; most ahead: %lld)%s", g_retraces, n, std::exchange(most, 0u),
+                static_cast<long long>(std::exchange(worst, int64_t{0})), g_pace.on() ? ", paced" : "");
+}
+
 void poll_retrace() {
     if (g_next_retrace == 0) return;  // before VIInit
     const uint64_t now = time_base();
     const uint64_t period = g_period.load(std::memory_order_relaxed);
     if (now >= g_next_retrace) {
-        g_retrace_taken_ns.store(steady_ns(), std::memory_order_relaxed);
-        const uint64_t late = now - g_next_retrace;
+        const uint64_t late = now - g_next_retrace, taken = steady_ns();
+        g_retrace_taken_ns.store(taken, std::memory_order_relaxed);
+        g_retrace_due_ns.store(taken - (late < period ? late * 1000 / (kTimerHz / 1'000'000) : 0), std::memory_order_relaxed);
         const uint64_t late_us = late * 1000000 / kTimerHz;
         ++g_late.retraces, g_late.total_us += late_us;
         g_late.worst_us = std::max(g_late.worst_us, late_us);
@@ -292,6 +314,7 @@ void poll_retrace() {
             g_retrace_ticks = time_base();
             trace("retrace", 0);
             gx::g_retraces_seen.store(g_retraces, std::memory_order_relaxed);
+            count_second();
             if (g_on_retrace) g_on_retrace(g_retraces);
             if (g_retraces % 300 == 0) report();
             if (g_pre_cb) guest_callback(c, g_pre_cb, g_retraces, 0);
@@ -339,7 +362,7 @@ void VIWaitForRetrace(Cpu& c) {
 }  // namespace
 
 unsigned prompt_ways() {
-    static const unsigned ways = rt::env_integer<unsigned>("PUNCHOUT_PROMPT").value_or(7);
+    static const unsigned ways = rt::env_integer<unsigned>("PUNCHOUT_PROMPT").value_or(15);
     return ways;
 }
 void set_show_at_once(bool on) { g_show_at_once.store(on, std::memory_order_relaxed); }
@@ -348,28 +371,48 @@ void frame_drawn(uint64_t serial) {
     g_drawn_ns.store(host_ns(), std::memory_order_relaxed);
     g_drawn_frame.store(serial, std::memory_order_release);
 }
+static uint64_t game_us(uint64_t ticks) { return ticks * 4 / (kTimerHz / 250'000); }
+static void pace_known() {
+    const bool on = g_pace.on();
+    g_pace_on.store(on, std::memory_order_relaxed);
+    g_ahead_size.store(on && at_once() && !g_set.black ? uint64_t(g_set.width) << 32 | g_set.height : 0, std::memory_order_relaxed);
+}
+static void frame_rest(Cpu& c) {
+    const uint64_t from = host_ns();
+    next_retrace(c);
+    g_waited_ns += host_ns() - from, ++g_waited;
+}
 // The game is about to read the first remote: the picture drawn just before is shown, and the rest of the frame waited
 // out here (FramePace).
 void before_pad_read(Cpu& c, const void* thread) {
     trace(in_interrupt() ? "the remote read in an interrupt, from" : "the remote read, from", c.lr);
     if (in_interrupt()) return;
-    if (!g_late_reads.load(std::memory_order_relaxed)) return g_ahead_size.store(0, std::memory_order_relaxed), g_pace.forget();
-    const bool early = g_pace.read(thread, g_retraces, gx::recorder_stats().frames.load(std::memory_order_relaxed), host_ns() / 1000);
-    g_ahead_size.store(g_pace.on() && at_once() && !g_set.black ? uint64_t(g_set.width) << 32 | g_set.height : 0, std::memory_order_relaxed);
+    if (!g_late_reads.load(std::memory_order_relaxed)) g_pace.let_go();
+    const bool early = g_pace.read(thread, g_retraces);
+    pace_known();
     if (!early) return;
-    const uint64_t from = host_ns();
-    next_retrace(c);
-    g_pace.waited(g_retraces, host_ns() / 1000);
-    g_waited_ns += host_ns() - from, ++g_waited;
+    frame_rest(c);
+    g_pace.waited(g_retraces);
     trace("the remote read, after the wait", 0);
 }
 bool frame_sleep_over(const void* thread, uint64_t ticks) {
-    const auto us = [](uint64_t t) { return t * 4 / (kTimerHz / 250'000); };
     if (in_interrupt() || !g_late_reads.load(std::memory_order_relaxed)) return false;
-    const bool over = g_pace.sleep(thread, us(ticks), us(time_base()));
-    if (!g_pace.on()) g_ahead_size.store(0, std::memory_order_relaxed);
+    const bool over = g_pace.sleep(thread, game_us(ticks), game_us(time_base()));
+    if (!g_pace.on()) pace_known();
     return over;
 }
+// The game looks at its clock (os.cpp): where its loop's step ends.
+void clock_looked_at(Cpu& c) {
+    if (in_interrupt()) return;
+    if (!g_late_reads.load(std::memory_order_relaxed)) {
+        if (g_pace.idle()) return;
+        g_pace.let_go(), pace_known();
+    }
+    if (!g_pace.mark(running_thread(), c.lr, g_retraces, game_us(time_base()))) return;
+    frame_rest(c);
+    g_pace.marked(g_retraces, game_us(time_base()));
+}
+uint64_t last_retrace_ns() { return g_pace_on.load(std::memory_order_relaxed) ? g_retrace_due_ns.load(std::memory_order_relaxed) : 0; }
 
 namespace {
 

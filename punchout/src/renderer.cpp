@@ -2920,7 +2920,8 @@ struct Renderer::Impl {
         const double stall_before = stall_ms;
         render_frame(f);
         const double ms = double(gx::now_ns() - t0) / 1e6;
-        if (ms >= 50.0 && slow_frames_said < 32) {
+        static const bool every = rt::env_integer<unsigned>("PUNCHOUT_STALL_LOG").value_or(0) != 0;  // (and the shorter ones, to measure)
+        if (ms >= (every ? 10.0 : 50.0) && slow_frames_said < (every ? 400 : 32)) {
             ++slow_frames_said;
             const FrameCost& c = frame_cost;
             rt::log("render: a frame took %.0f ms to draw: %llu images made (%.1f ms), %llu KB of textures copied in (%.1f ms, with those "

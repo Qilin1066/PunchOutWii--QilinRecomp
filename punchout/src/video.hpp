@@ -16,6 +16,7 @@ void show_frame(uint32_t xfb, uint32_t width, uint32_t height);
 void set_late_reads(bool on);
 void set_show_at_once(bool on);  // pictures as the game hands them over (prompt.hpp)
 void frame_drawn(uint64_t serial);
+uint64_t last_retrace_ns();  // while the game's loop is paced (the steady clock), else 0
 
 // From the main thread: if VI has shown a frame newer than `*sequence` (wait
 // up to `timeout_ms`), the frame buffer's guest address and size.

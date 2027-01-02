@@ -32,6 +32,7 @@
 #include "guest_clock.hpp"
 #include "build.hpp"
 #include "priority.hpp"
+#include "threads.hpp"
 #include "qilin/rt/report.hpp"
 #include "qilin/rt/thread.hpp"
 
@@ -385,7 +386,10 @@ void OSGetTime(Cpu& c) {
     c.r[3] = static_cast<uint32_t>(t >> 32);
     c.r[4] = static_cast<uint32_t>(t);
 }
-void OSGetTick(Cpu& c) { c.r[3] = static_cast<uint32_t>(time_base()); }
+void OSGetTick(Cpu& c) {
+    clock_looked_at(c);
+    c.r[3] = static_cast<uint32_t>(time_base());
+}
 
 // OSTicksToCalendarTime(ticks (r3:r4), OSCalendarTime* (r5)): the time base
 // (from 1 January 2000) as a date. OSCalendarTime is ten words: sec, min,

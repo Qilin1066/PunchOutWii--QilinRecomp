@@ -1,6 +1,8 @@
 // What the player presses on its way to the game (input.hpp, host_keys.hpp, pad_news.hpp, settings.hpp's number pad),
 // without a window, a controller or game data.
 #include <cstdio>
+#include <functional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -201,52 +203,100 @@ int main() {
         check(again == 10, "a still picture is shown again now and then");
         check(!still.flushed(0) && still.retrace(0) && still.flushed(kA), "a black screen at the retrace, and the picture after it at once");
     }
-    // The game's loop: a picture, a reading, a little work, and the rest of a sixtieth slept, a little too long.
+    // The game's loop: a picture, a reading, a little work, and the rest of a sixtieth slept, a little too long, by its
+    // own clock, which it looks at before the sleep and after.
     {
         constexpr uint64_t kFrame = 16'683;
         struct Loop {
             FramePace pace;
-            uint64_t now = 1000, mark = 1000, pictures = 0, worst = 0;  // microseconds
-            uint64_t aim = 16'667;
-            bool paced = true, counted = true;
+            uint64_t now = 1000, mark = 1000, worst = 0;  // microseconds
+            uint64_t aim = 16'666;
+            bool paced = true, on = true;
+            unsigned readings = 2;
+            std::vector<uint32_t> steps;  // the retrace each step began in, as the game's clock has it
             uint32_t retrace() const { return uint32_t(now / kFrame); }
-            void frame(uint64_t work) {
-                now += work, pictures += counted;
-                if (paced && pace.read(&pace, retrace(), pictures, now)) now = (now / kFrame + 1) * kFrame + 20, pace.waited(retrace(), now);
-                if (paced && pace.read(&pace, retrace(), pictures, now + 50)) now += kFrame;  // (a second reading of one picture: no wait)
-                const uint64_t read = now;
-                now += 200;
-                if (now - mark < aim) {
-                    const uint64_t rest = aim - (now - mark) + 150;
-                    if (!paced || !pace.sleep(&pace, rest, now)) now += rest;
-                }
-                mark = now, worst = std::max(worst, now - read);
+            void wait() { now = (now / kFrame + 1) * kFrame + 20; }
+            uint64_t look(uint32_t key) {
+                if (paced && !on && !pace.idle()) pace.let_go();
+                if (paced && (on || !pace.idle()) && pace.mark(&pace, key, retrace(), now)) wait(), pace.marked(retrace(), now);
+                return now;
             }
-            unsigned frames(unsigned retraces, uint64_t work) {
+            void step(uint64_t work) {
+                now += work;
+                uint64_t read = 0;
+                for (unsigned i = 0; i < readings; ++i, now += 2'000) {  // (a second one late enough to be taken for a step's)
+                    if (paced && !on) pace.let_go();
+                    if (paced && pace.read(&pace, retrace())) wait(), pace.waited(retrace());
+                    if (!i) read = now;
+                }
+                now += 200;
+                (void)look(7);
+                if (const uint64_t took = look(1) - mark; took < aim) {
+                    const uint64_t rest = aim - took + 150;
+                    if (!paced || !on || !pace.sleep(&pace, rest, now)) now += rest;
+                }
+                mark = look(2), worst = std::max(worst, read ? now - read : 0);
+                steps.push_back(retrace());
+            }
+            unsigned frames(unsigned retraces, const std::function<uint64_t()>& work) {
                 const uint32_t to = retrace() + retraces;
-                unsigned n = 0;
+                const size_t from = steps.size();
                 worst = 0;
-                while (retrace() < to) frame(work), ++n;
-                return n;
+                while (retrace() < to) step(work());
+                return unsigned(steps.size() - from);
+            }
+            unsigned frames(unsigned retraces, int work) {
+                return frames(retraces, [&] { return uint64_t(work); });
+            }
+            // The most steps ever made beyond the retraces passed, from any moment on.
+            int ahead() const {
+                int lead = 0, most = 0;
+                for (size_t i = 1; i < steps.size(); ++i) lead = std::max(0, lead + 1 - int(steps[i] - steps[i - 1])), most = std::max(most, lead);
+                return most;
             }
         };
         Loop old, l;
         old.paced = false;
-        check(old.frames(6000, 2000) < 5955 && old.worst > 14'000, "the game's own loop: fewer pictures than retraces, and a reading waits out the sleep");
+        check(old.frames(6000, 2000) < 5960 && old.worst > 11'000, "the game's own loop: fewer pictures than retraces, and a reading waits out the sleep");
         (void)l.frames(60, 2000);
         check(l.pace.on(), "the loop is known within a second");
         const unsigned n = l.frames(6000, 2000);
-        check(n >= 5999 && n <= 6001 && l.worst <= 400, "paced: a picture every retrace, and nothing between a reading and its picture's work");
-        l.counted = false;
-        const unsigned busy = l.frames(6000, 2000);
-        check(busy >= 5999 && busy <= 6001 && l.worst <= 400, "so too with the picture still on its way at the reading");
+        check(n >= 5999 && n <= 6001 && l.worst <= 4'400, "paced: a picture every retrace, and nothing between a reading and its picture's work, read twice or not");
         const unsigned slow = l.frames(6000, 20'000);
-        check(slow > 4900 && slow < 5000, "a loop slower than the display is never made to wait");
-        (void)l.frames(300, 2000);
-        l.aim = 33'333;
-        (void)l.frames(20, 2000);
+        check(slow > 4000 && slow < 4300 && l.worst <= 4'400, "a loop slower than the display is never made to wait");
+        l.readings = 0;
+        (void)l.frames(4, 2000);
+        const unsigned unread = l.frames(6000, 2000);
+        check(unread >= 5999 && unread <= 6001 && l.pace.on(), "a film's loop that reads no remote keeps to the retraces too");
+        check(l.ahead() <= 1, "never more steps than retraces, through all of these");
+        l.readings = 1, l.aim = 33'333;
         const unsigned half = l.frames(6000, 2000);
         check(half > 2950 && half < 3001 && !l.pace.on(), "a loop at half the rate by its own wish stays one");
+        // Every kind of scene after every other, for a while each: work that is quick, long, uneven, read or not, the
+        // player's setting off and on, the menu opened.
+        std::mt19937 random(7);
+        const auto upto = [&](unsigned below) { return random() % below; };
+        Loop mixed;
+        unsigned made = 0, passed = 0, paced = 0;
+        for (int scene = 0; scene < 3000; ++scene) {
+            mixed.readings = upto(4) == 0 ? 0 : 1 + upto(2);
+            mixed.on = upto(5) != 0;
+            const unsigned kind = upto(4), length = 1 + upto(90);
+            const uint32_t from = mixed.retrace();
+            made += mixed.frames(length, [&] { return uint64_t(kind == 0 ? 500 : kind == 1 ? 9'000 : kind == 2 ? upto(24'000) : upto(12) ? 3'000 : 60'000); });
+            passed += mixed.retrace() - from, paced += mixed.pace.on();
+        }
+        check(made <= passed && mixed.ahead() <= 1 && paced > 500, "never more steps than retraces over any stretch, whatever scene follows whatever");
+        // The distances between the pictures, where the work varies.
+        EvenShow even;
+        int64_t before = 0, after = 0, was = 0, was_held = 0, longest = 0, cost = 0;
+        for (int i = 0; i < 2000; ++i) {
+            const int64_t retrace = i * int64_t(16'683'000), ready = retrace + 4'000'000 + int64_t(upto(2'000'000)), show = even.at(retrace, ready);
+            if (i > 100) before += std::abs(ready - was - 16'683'000), after += std::abs(show - was_held - 16'683'000), cost += show - ready, longest = std::max(longest, show - ready);
+            was = ready, was_held = show;
+        }
+        check(after * 5 < before && longest <= EvenShow::kHold && cost / 1899 < 1'500'000, "pictures a little early are held for the usual moment: even distances for a millisecond");
+        check(even.at(0, 1'000'000) == 1'000'000 && even.at(0, 15'000'000) == 15'000'000, "one far too early, or late, is shown as it comes");
         ShowAtOnce v;
         check(v.drawn(0x80001000) && !v.flushed(0x80100000, true) && !v.retrace(0x80100000) && v.drawn(0x80100000) && !v.retrace(0x80001000) && !v.drawn(0x80100000),
               "a picture shown as soon as it is drawn: none older after it");

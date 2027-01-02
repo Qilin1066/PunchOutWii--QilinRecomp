@@ -20,6 +20,7 @@ void wake_all(qilin::rt::Cpu& c, uint32_t queue);
 // Before the game's reading of the first remote (vi.cpp, prompt.hpp): it may wait here.
 void before_pad_read(qilin::rt::Cpu& c, const void* thread);
 // Whether a thread's sleep is the rest of a frame that was waited out there already.
+void clock_looked_at(qilin::rt::Cpu& c);  // OSGetTick
 bool frame_sleep_over(const void* thread, uint64_t ticks);
 const void* running_thread();  // (only to tell one from another)
 // Whether the thread model is up (init_threads has run): wait_on needs it.

@@ -8,7 +8,11 @@
 //   FramePace   the rest of the frame is waited out before the reading instead of after the work, and to the retrace
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace punchout {
 
@@ -44,59 +48,97 @@ private:
     bool ahead_ = false;
 };
 
+// Never faster than the display: every step of the game (from one look at its clock after the sleep, the "mark", to the
+// next) takes a retrace of its own, later than the step before. One that reads the remote waits for it there, one that
+// doesn't at its end. And the first one begins with a wait: without it every scene change would make a step too many.
 class FramePace {
 public:
-    // The game's thread is about to read the first remote, `retrace` retraces and `pictures` drawn so far, at `now`
-    // (microseconds): whether it is to wait for the next retrace first. Only in the loop known by its sleep: a picture, a
-    // reading, the rest of a sixtieth slept.
-    bool read(const void* thread, uint32_t retrace, uint64_t pictures, uint64_t now) {
+    // The game's thread is about to read the first remote, `retrace` retraces so far: whether it is to wait for the
+    // next retrace first. Only once a step.
+    bool read(const void* thread, uint32_t retrace) {
         if (thread != thread_) forget(), thread_ = thread;
-        // The loop's first reading, not another after it. (A picture of a full scene may still be on its way through the
-        // GPU's stream and not counted yet: the drawing's own time tells it then.)
-        const bool first = pictures != pictures_ || now - read_at_ > 1'500;
-        pictures_ = pictures, read_at_ = now, read_ = true;
-        if (!on() || !first) return false;
-        paced_ = true;
-        if (retrace == retrace_) return true;
-        retrace_ = retrace;  // (the work took longer than a frame: on at once)
-        return false;
+        if (std::exchange(read_, true)) return false;
+        return take(retrace);
     }
-    void waited(uint32_t retrace, uint64_t now) { retrace_ = retrace, read_at_ = now; }
-    // A thread is about to sleep for `us`, at `now` (both microseconds): whether the sleep is left out, the frame's rest
-    // having been waited out before the reading.
+    // (After a wait asked for.)
+    void waited(uint32_t retrace) { slot_ = retrace; }
+    // A thread is about to sleep for `us`, at `now` (microseconds of the game's clock): whether the sleep is left out,
+    // the frame's rest being waited out at a reading. Only the sleep that fills a step up to a sixtieth.
     bool sleep(const void* thread, uint64_t us, uint64_t now) {
         if (thread != thread_) return false;
-        const bool read = read_, paced = paced_;
-        read_ = paced_ = false;
-        if (on()) {
-            // (Most of a frame to sleep again and again: a loop slower than sixty by its own wish.)
-            long_ = us > 12'000 ? long_ + 1 : 0;
-            if (paced && us < 20'000 && long_ < 4) return true;
-            forget_loop();
-        }
-        const uint64_t frame = now - woke_ + us;
-        seen_ = read && frame > 16'400 && frame < 17'100 ? seen_ + 1 : 0;
-        woke_ = now + us;
+        slept_ = true;
+        const uint64_t step = now - mark_ + us;
+        const bool sixty = key_ && step > 16'400 && step < 17'300;
+        if (!sixty) return let_go(), false;
+        if (on()) return left_out_ = true;
+        seen_ = read_ ? seen_ + 1 : 0, begins_ = on();
         return false;
     }
+    // A thread looks at its clock, in the function `key` (the return address). The loop does so right after its sleep, and
+    // there too when its work left nothing to sleep: a step ends. Whether the next retrace is to be waited for first.
+    bool mark(const void* thread, uint32_t key, uint32_t retrace, uint64_t now) {
+        if (thread != thread_) return false;
+        if (std::exchange(slept_, false) && key != key_) key_ = key, seen_ = 0;
+        if (key != key_) return false;
+        const bool read = std::exchange(read_, false), left_out = std::exchange(left_out_, false);
+        mark_ = now;
+        return !read && (left_out || on()) && take(retrace, left_out);
+    }
+    void marked(uint32_t retrace, uint64_t now) { slot_ = retrace, mark_ = now; }
     bool on() const { return seen_ >= kSure; }
     // The thread that hands the pictures over waits for a retrace after each. With the loop paced, one there too would
     // hold the loop between its reading and the next picture.
     bool paces_other(const void* thread) const { return on() && thread_ && thread != thread_; }
-    void forget() { forget_loop(), read_ = paced_ = false, thread_ = nullptr; }
+    // The player's setting off, or the menu open: the loop as it is, from the next step on.
+    void let_go() { seen_ = 0, begins_ = false; }
+    bool idle() const { return !seen_ && !left_out_; }
 
 private:
-    void forget_loop() { seen_ = 0, long_ = 0; }
+    void forget() { let_go(), key_ = 0, read_ = slept_ = left_out_ = false, thread_ = nullptr; }
+    bool take(uint32_t retrace, bool owed = false) {
+        if ((on() || owed) && (std::exchange(begins_, false) || retrace == slot_)) return true;
+        slot_ = retrace;  // (the work took longer than a frame: on at once)
+        return false;
+    }
     static constexpr unsigned kSure = 30;
     const void* thread_ = nullptr;
-    uint32_t retrace_ = 0;
-    uint64_t pictures_ = 0, woke_ = 0, read_at_ = 0;
-    unsigned seen_ = 0, long_ = 0;
-    bool read_ = false, paced_ = false;
+    uint32_t key_ = 0, slot_ = 0;
+    uint64_t mark_ = 0;
+    unsigned seen_ = 0;
+    bool read_ = false, slept_ = false, left_out_ = false, begins_ = false;
+};
+
+// Pictures shown as soon as they are ready come as unevenly as the work before them varies. One that is ready a little
+// early waits for the moment nearly all of the last second's were ready by; never more than a few milliseconds past
+// the usual one, so a punch is seen as soon as before, but for that.
+class EvenShow {
+public:
+    static constexpr int64_t kMost = 2'500'000, kHold = 4'000'000, kLast = 13'000'000;  // ns: the most past the median; held at most; the latest in a frame
+    // A picture is ready at `now`, in the frame that began at `retrace` (ns, one clock): when to show it. Not after
+    // now: at once.
+    int64_t at(int64_t retrace, int64_t now) {
+        const int64_t into = now - retrace;
+        if (into < 0 || into > 16'000'000) return now;
+        const int64_t until = until_;
+        into_[count_++ % into_.size()] = into;
+        if (count_ >= into_.size() && count_ % 8 == 0) {
+            std::array<int64_t, 64> s = into_;
+            std::sort(s.begin(), s.end());
+            until_ = std::min({s[60], s[32] + kMost, kLast});
+        }
+        return into < until && until - into <= kHold ? retrace + until : now;
+    }
+    void forget() { count_ = 0, until_ = 0; }
+    int64_t until() const { return until_; }
+
+private:
+    std::array<int64_t, 64> into_{};
+    size_t count_ = 0;
+    int64_t until_ = 0;
 };
 
 // PUNCHOUT_PROMPT=<sum>: 1 pictures shown as the game hands them over, 2 the frame's rest waited out before the remote is read, 4 the window's input looked
-// at every millisecond; all of them without it, 0 none (to measure what each saves).
+// at every millisecond, 8 pictures a little early held for the usual moment; all of them without it, 0 none (to measure what each saves).
 unsigned prompt_ways();
 
 }  // namespace punchout

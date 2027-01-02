@@ -1704,6 +1704,7 @@ int main(int argc, char** argv) {
     punchout::HostKeys host_keys;  // the player's own keys and buttons that aren't the game's
     punchout::LostPads lost_pads;
     punchout::Hitches hitches;
+    punchout::EvenShow even_show;
     punchout::PadNews pad_news;
     if (display) qilin::host::throw_lost(true);
     for (;;) try {
@@ -2304,6 +2305,11 @@ int main(int argc, char** argv) {
             shown_phase = 1.0;
             if (const qilin::host::Image* x = xfb ? renderer->xfb(xfb) : nullptr) {
                 renderer->set_shown(x);  // (kept for the menu: renderer.hpp)
+                if (const uint64_t retrace = punchout::last_retrace_ns(); retrace && settings.low_latency && (punchout::prompt_ways() & 8)) {  // (prompt.hpp)
+                    const int64_t now = clock_ns(), at = even_show.at(int64_t(retrace), now);
+                    if (at > now) qilin::rt::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(at)));
+                } else
+                    even_show.forget();
                 presented = display->present_image(x->image, x->view, x->width, x->height, aspect_for(xfb), h);
                 if (const auto it = xfb_serial.find(xfb & 0x1FFFFFFFu); presented && it != xfb_serial.end())
                     punchout::latency::presented(it->second);
