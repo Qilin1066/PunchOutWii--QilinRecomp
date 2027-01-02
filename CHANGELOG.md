@@ -98,6 +98,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - The Miis' eyes, mouths and eyebrows are always their own: now and then a Mii could have grey scribbles for eyes, another Mii each time, and more often on a slow graphics card.
 - Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
 - The screen changing its mode just as the game starts (full screen, a monitor waking up) no longer ends the start with an error about the graphics card.
+- Pictures between the game's frames: something laid exactly at the edge of the view, such as a veil over the whole picture, could be missing from some of them, so that it flickered. It stays now.
 
 ## [0.28.0] - 2026-12-27
 
