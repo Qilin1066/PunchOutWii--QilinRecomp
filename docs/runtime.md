@@ -213,7 +213,7 @@ Two threads share the work. The game's thread records what the command stream as
   It shows which side holds the game back on a given machine.
 - **Testing without a screen:**
   - `--offscreen` draws with no window, for example on llvmpipe.
-  - `PUNCHOUT_DUMP=dir` (with `--offscreen`; ignored with a window) writes every 60th frame shown as a PPM at 1280×720 and logs the time of each; `PUNCHOUT_DUMP_EVERY=n` changes the 60.
+  - `PUNCHOUT_DUMP=dir` (with `--offscreen`; ignored with a window) writes every 60th frame shown as a PPM at 1280×720 and logs the time of each; `PUNCHOUT_DUMP_EVERY=n` changes the 60, `PUNCHOUT_DUMP_FROM=s` starts at so many seconds of game time.
   - Pictures between frames (`frame_rate`, `enhancements.md`): `PUNCHOUT_PRESENT_HZ=120` stands in for a display's refresh where there is none (`--offscreen`), `PUNCHOUT_DUMP_BURST=n` also dumps the two frames held at phases 1/n to n/n with each dumped picture, and `PUNCHOUT_INTERP_LOG=file` writes what the pairing finds every 600 frames (and the log what the pictures cost).
   - `PUNCHOUT_INPUT="Y@16,Start@20.5"` presses pad buttons at those seconds of game time, for a fifth of a second each. Game time is the frames the game has handed VI, over 60: the game waits for the GPU, so on a slow one this keeps a script in step with the screen where the clock would drift.
   - `PUNCHOUT_POINTER="x,y"` holds the pointer at a point (−1 to 1, y up); `"x,y;x,y@40;x,y@52"` moves it at those times.

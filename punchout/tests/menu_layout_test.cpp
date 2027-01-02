@@ -253,6 +253,23 @@ struct MenuLayoutTest {
             ::ImGui::ClosePopupToLevel(0, false);
         };
         page("the hint", {}, true);
+        {   // The buttons held, over the picture: the held ones lit, all of it on the screen, a row a player.
+            const auto lit = [&](uint32_t one, uint32_t two, bool second) {
+                menu.set_held(one, two, second);
+                io.DeltaTime = 1.0f / 60;
+                ::ImGui::NewFrame(), menu.draw_held(), ::ImGui::Render();
+                int corners = 0;
+                const ImDrawData* data = ::ImGui::GetDrawData();
+                for (const ImDrawList* list : data->CmdLists)
+                    for (const ImDrawVert& v : list->VtxBuffer) {
+                        corners += v.col == IM_COL32(255, 196, 0, 235);
+                        if (v.pos.x < -1 || v.pos.y < -1 || v.pos.x > screen.w + 1 || v.pos.y > screen.h + 1) return -1;
+                    }
+                return corners;
+            };
+            const int none = lit(0, 0, false), one = lit(1u << kCtlOne, 0, false), three = lit(1u << kCtlUp | 1u << kCtlOne, 1u << kCtlTwo, true);
+            if (none != 0 || one <= 0 || three != 3 * one) std::printf("FAIL %s: the buttons held (%d, %d, %d)\n", screen.name, none, one, three), ++failures;
+        }
         menu.notify("The settings couldn't be saved: they last until the game closes. Check that the data folder can be\nwritten (not read-only, nor held by a sync or backup program, with some disk space free):\nC:/Users/Player/Saved Games/Game", 60000);
         page("a notice", {}, true);
         page("Controls", {});

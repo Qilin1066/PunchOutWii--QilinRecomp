@@ -1181,6 +1181,7 @@ int main(int argc, char** argv) {
         g_dump_writer->start(dump, &dump_index);
     }
     const uint64_t every = std::max<uint64_t>(1, rt::env_integer<uint64_t>("PUNCHOUT_DUMP_EVERY").value_or(60));
+    const double dump_from = rt::env_integer<uint64_t>("PUNCHOUT_DUMP_FROM").value_or(0);  // (game seconds)
     const std::vector<Press> presses = scripted_input(std::getenv("PUNCHOUT_INPUT"));
     // PUNCHOUT_INPUT2: a second player's controller and its presses (the second Wii Remote is there from the start).
     const bool scripted_player2 = std::getenv("PUNCHOUT_INPUT2") != nullptr;
@@ -2322,7 +2323,7 @@ int main(int argc, char** argv) {
         // (PUNCHOUT_INPUT_REREAD=0 leaves it out, to measure what it saves: latency.hpp.)
         if (presented && display && !punchout::replay() && punchout::latency::reread() && display->resample())
             map_input(scripted_player2 ? 1 : settings.second_player);
-        if (presented && !dump.empty() && ++shown % every == 0) {
+        if (presented && !dump.empty() && ++shown % every == 0 && punchout::frame_count() / 60.0 >= dump_from) {
             // (Read back here; written on the dump's own thread: DumpWriter.)
             const auto write = [&](const char* name, std::vector<uint8_t> px, double phase) {
                 g_dump_writer->put(name, std::move(px), sequence, punchout::frame_count() / 60.0, phase);
