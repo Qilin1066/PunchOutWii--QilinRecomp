@@ -61,6 +61,7 @@ bool custom();
 unsigned steps();
 // The game's tick, in nanoseconds.
 double tick_ns();
+void set_game_percent(int percent);  // the game at so many percent of its speed (os.hpp, set_game_speed)
 
 // ---- blending (renderer.cpp)
 

@@ -26,6 +26,30 @@
 
 namespace punchout {
 
+// The host's clock at the practice speed the player chose, before GuestClock reads it: from each change on it counts
+// `percent` as quickly, with no jump. (After Billy Hatcher's, which fast forwards with it.)
+class HostPace {
+public:
+    int64_t at(int64_t real_ns) const {
+        const Change* c = now_.load(std::memory_order_acquire);
+        return c->shown + (real_ns - c->real) / 100 * c->percent + (real_ns - c->real) % 100 * c->percent / 100;
+    }
+    int percent() const { return now_.load(std::memory_order_acquire)->percent; }
+    // (From one thread. The changes are kept: a reader may still hold the last one. A press is 24 bytes.)
+    void set(int percent, int64_t real_ns) {
+        if (percent < 1 || percent == this->percent()) return;
+        now_.store(new Change{real_ns, at(real_ns), percent}, std::memory_order_release);
+    }
+
+private:
+    struct Change {
+        int64_t real, shown;
+        int percent;
+    };
+    static inline const Change kStart{0, 0, 100};
+    std::atomic<const Change*> now_{&kStart};
+};
+
 class GuestClock {
 public:
     static constexpr int64_t kNote = 1'000'000;      // 1 ms: how stale seen_ may be

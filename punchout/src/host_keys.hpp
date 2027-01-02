@@ -38,6 +38,7 @@ void do_host_keys(const Pressed& pressed, Menu& menu) {
     if (pressed(kCtlTimes)) menu.toggle_frame_times();
     if (pressed(kCtlRest)) menu.toggle_rest();
     if (pressed(kCtlMenu)) menu.request_toggle();
+    if (pressed(kCtlPractice)) menu.toggle_practice();
 }
 
 }  // namespace punchout

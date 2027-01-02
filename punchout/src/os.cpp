@@ -589,7 +589,9 @@ GuestClock g_clock;
     rt::log("the host's clock moved %.1f s with nothing of the game running (the PC asleep, or the program stopped): "
             "the game's clock goes on from where it was", double(gap_ns) / 1e9);
 }, true);
-int64_t host_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_boot).count(); }
+int64_t real_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_boot).count(); }
+HostPace& g_pace = *new HostPace;  // the practice speed (set_game_speed)
+int64_t host_ns() { return g_pace.at(real_ns()); }
 std::atomic<bool> g_pause_asked{false};
 // Never destroyed: a guest thread parked on them at exit (the window closed
 // from the menu) would block glibc's pthread_cond_destroy (see gpu.cpp).
@@ -607,6 +609,9 @@ void replay_due(uint64_t now);
 }  // namespace
 
 uint64_t replay_clock() { return g_replay_ticks.load(std::memory_order_relaxed); }
+
+void set_game_speed(int percent) { g_pace.set(percent, real_ns()); }
+int game_speed() { return g_pace.percent(); }
 
 uint64_t time_base() {
     if (replay()) {

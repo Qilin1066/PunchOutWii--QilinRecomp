@@ -158,6 +158,9 @@ void start_poll_clock();
 bool interrupts_enabled();
 uint32_t interrupt_mask();  // the OS's: bit 31-n set masks interrupt n
 void set_interrupts_enabled(bool on);  // a thread switch restores the new thread's
+// The practice speed: the whole game, its sound too, at so many percent of its own (os.cpp).
+void set_game_speed(int percent);
+int game_speed();
 bool in_interrupt();                   // inside an interrupt's work
 
 // Raise OS interrupt `n` (__OS_INTERRUPT_*: 17 CP, 18 PE token, 19 PE

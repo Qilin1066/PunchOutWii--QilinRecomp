@@ -91,9 +91,10 @@ int main() {
             void toggle_frame_times() { did += "times "; }
             void toggle_rest() { did += "rest "; }
             void request_toggle() { did += "menu "; }
+            void toggle_practice() { did += "practice "; }
         } menu;
         Settings s = default_settings();
-        const char* const keys[] = {"M", "F7", "F6", "F12", "T", "P", "O"};
+        const char* const keys[] = {"M", "F7", "F6", "F12", "T", "P", "O", "L"};
         for (unsigned c = kControlCount; c < kBindingCount; ++c) s.controls[c] = {{Binding::kKey, 0, keys[c - kControlCount]}};
         s.controls[kCtlPicture].push_back({Binding::kMouse, qilin::host::kPadMouseBack, {}});
         HostKeys host;
@@ -102,7 +103,7 @@ int main() {
         bool play = true;
         const auto look = [&] { do_host_keys([&](Control c) { return host.pressed(s, c, buttons, [&](const std::string& k) { return k == down; }, play); }, menu); };
         for (const char* k : keys) down = k, look(), look(), down.clear(), look();
-        check(menu.did == "mute louder quieter picture times rest menu ", "each of the player's own keys does its thing, once a press");
+        check(menu.did == "mute louder quieter picture times rest menu practice ", "each of the player's own keys does its thing, once a press");
         menu.did.clear(), buttons = qilin::host::kPadMouseBack, look(), look();
         check(menu.did == "picture ", "a mouse's side button too");
         buttons = 0, look(), menu.did.clear(), play = false, down = "M", look(), play = true, look();

@@ -780,7 +780,9 @@ unsigned steps() {
     const double per_tick = g_display_hz.load(std::memory_order_relaxed) * tick_ns() / 1e9, n = std::round(per_tick);
     return n >= 1 && n <= 64 && std::fabs(per_tick - n) < 0.005 * n ? unsigned(n) : 0;
 }
-double tick_ns() { return kTickNs; }
+static std::atomic<int> g_percent{100};  // the practice speed
+void set_game_percent(int percent) { g_percent.store(percent, std::memory_order_relaxed); }
+double tick_ns() { return kTickNs * 100.0 / g_percent.load(std::memory_order_relaxed); }
 
 }  // namespace punchout::interp
 

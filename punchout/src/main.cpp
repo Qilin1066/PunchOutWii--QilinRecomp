@@ -219,7 +219,7 @@ void first_frame_drawn() {
 }
 void steer_to_vblank() {
     uint64_t vblank = 0, period = 0;
-    if (!g_display_locked || !punchout::display_vblank(vblank, period)) return;
+    if (!g_display_locked || punchout::game_speed() != 100 || !punchout::display_vblank(vblank, period)) return;
     const auto now = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     const double dt = g_vbl.last ? double(now - g_vbl.last) : 0;
@@ -1125,7 +1125,7 @@ int main(int argc, char** argv) {
         rt::log("sound: %.0f ms queued ahead of a %.1f ms device period%s", audio->target_ms(), audio->device_period_ms(),
                 audio->latency_raised() ? " (the latency asked for is less than this device can be kept fed with: raised)" : "");
         punchout::set_audio_sink([](const int16_t* lr, size_t frames, unsigned rate, void* out) {
-            static_cast<qilin::host::AudioOut*>(out)->push(lr, frames, rate);
+            static_cast<qilin::host::AudioOut*>(out)->push(lr, frames, rate * unsigned(punchout::game_speed()) / 100);  // (slower: lower)
         }, audio.get());
     }
     // PUNCHOUT_PICTURE_HASHES (offscreen): each frame's picture and each retrace's sound, hashed (HashLog).
@@ -2025,6 +2025,11 @@ int main(int argc, char** argv) {
                                                         settings.scaling == qilin::host::Scaling::stretch, safe_x, safe_y);
             }
             punchout::enhance::set_hud_insets(settings, safe_x, safe_y);
+        }
+        if (!punchout::replay()) {  // the practice speed, and the controls held shown over the picture
+            punchout::set_game_speed(menu && menu->practising() ? int(settings.practice_speed) : 100);
+            punchout::interp::set_game_percent(punchout::game_speed());
+            if (menu) menu->set_held(punchout::g_controls.load(), punchout::g_player2.load() ? punchout::g_controls2.load() : 0, punchout::g_player2.load());
         }
         punchout::g_speakers_on = settings.speaker;  // (read by the guest's sound thread: a bool, set from here alone)
         if (!punchout::replay()) map_input(player_mode);  // (without a display, --headless: the scripted presses and pointer alone)

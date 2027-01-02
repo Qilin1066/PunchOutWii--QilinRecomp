@@ -157,6 +157,14 @@ int main() {
         c.thaw(12 * ms);
         check(c.read_at(13 * ms) == 11 * ms, "a delayed pause still resumes from the frozen time");
     }
+    {  // The practice speed: no jump at a change, and seven tenths as quickly.
+        punchout::HostPace pace;
+        check(pace.at(5 * s) == 5 * s, "the game's own speed is the host's clock");
+        pace.set(70, 10 * s);
+        check(pace.at(10 * s) == 10 * s && pace.at(20 * s) == 17 * s, "70 percent: seven seconds in ten");
+        pace.set(100, 20 * s);
+        check(pace.at(20 * s) == 17 * s && pace.at(21 * s) == 18 * s, "and its own again, from where it was");
+    }
     std::printf(g_failures ? "%d FAILED\n" : "all passed\n", g_failures);
     return g_failures ? 1 : 0;
 }

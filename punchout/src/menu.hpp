@@ -104,6 +104,11 @@ public:
     void step_volume(int percent);
     void toggle_frame_times();
     void toggle_rest();
+    // The whole game slower (Settings::practice_speed), for learning an opponent's moves. Off at every start.
+    void toggle_practice();
+    bool practising() const { return practising_; }
+    // The players' controls as the game has them now, for input_display.
+    void set_held(uint32_t one, uint32_t two, bool second) { held_[0] = one, held_[1] = two, second_ = second; }
     void screenshot();  // F12
     // Nothing done in the menu since it opened (pad_news.hpp, MenuUse).
     bool untouched() const { return use_.untouched(); }
@@ -143,6 +148,7 @@ private:
     void game_page();
     void draw_hint();
     void draw_frame_times();
+    void draw_held();
     void begin_capture(int control);
     void end_capture(uint32_t release_buttons);
     bool capture_ready();
@@ -215,6 +221,8 @@ private:
     uint64_t capture_last_frame_ms_ = 0, capture_last_picture_ms_ = 0, frames_shown_ = 0;
     bool capture_stuck_ = false;
     bool player_paused_ = false;  // the Pause key
+    bool practising_ = false, second_ = false;
+    uint32_t held_[2] = {};
     uint64_t count_until_ = 0;    // (SDL ticks; 0: nothing is counted)
     MenuUse use_;
     int page_ = 0;

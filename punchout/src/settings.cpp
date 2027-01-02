@@ -27,11 +27,11 @@ namespace {
 
 constexpr const char* kControlNames[kBindingCount] = {"up", "down", "left", "right", "one",
                                                       "two", "a", "plus", "minus", "home", "mute",
-                                                      "louder", "quieter", "screenshot", "frame_times", "rest", "menu"};
+                                                      "louder", "quieter", "screenshot", "frame_times", "rest", "menu", "practice"};
 constexpr const char* kControlLabels[kBindingCount] = {
     "Up (block)", "Down (duck)", "Left (dodge)", "Right (dodge)", "1 (left punch)",
     "2 (right punch)", "A (Star Punch, OK)", "+ (pause)", "- (back)", "Home", "Sound off and on",
-    "Louder", "Quieter", "A screenshot", "Frame times", "Pause without the menu", "This menu"};
+    "Louder", "Quieter", "A screenshot", "Frame times", "Pause without the menu", "This menu", "Practice speed on and off"};
 constexpr const char* kColourAids[] = {"none", "red-weak", "green-weak", "blue-weak"};  // (picture.hpp's ColourAid)
 struct PadName {
     const char* name;   // in the file
@@ -661,6 +661,8 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 if (!number(s.menu_size, kMenuSizeLeast, kMenuSizeMost)) return false;
             } else if (name == "gpu") {
                 s.gpu = value;
+            } else if (name == "input_display") {
+                if (!boolean(s.input_display)) return false;
             } else if (name == "performance_overlay") {
                 if (!boolean(s.performance_overlay)) return false;
             } else if (name == "match_refresh") {
@@ -706,7 +708,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
             } else {
                 return fail("[display] has no '" + name +
                             "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask brightness contrast gamma saturation colour_aid colour_aid_strength internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency late_read keep_speed frame_rate menu_size menu_language gpu "
-                            "performance_overlay match_refresh variable_refresh texture_dump texture_load texture_dump_mips texture_preload window_width "
+                            "performance_overlay input_display match_refresh variable_refresh texture_dump texture_load texture_dump_mips texture_preload window_width "
                             "window_height window_x window_y window_maximized pause_unfocused hide_cursor)");
             }
             return true;
@@ -752,6 +754,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         }
         if (name == "mute_unfocused") { if (!boolean(s.mute_unfocused)) return false; return true; }
         if (name == "pause_on_disconnect") { if (!boolean(s.pause_on_disconnect)) return false; return true; }
+        if (name == "practice_speed") { if (!number(s.practice_speed, 50, 95)) return false; return true; }
         if (name == "count_down") { if (!number(s.count_down, 0, 5)) return false; return true; }
         if (name == "pause_asleep") { if (!boolean(s.pause_asleep)) return false; return true; }
         if (name == "stick_as_cross") { if (!boolean(s.stick_as_cross)) return false; return true; }
@@ -784,7 +787,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (c == kBindingCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home), mute or a [controls] setting "
                         "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume muted mono balance night_mode "
-                        "mute_unfocused pause_on_disconnect count_down pause_asleep stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble phone_rumble speaker second_player)");
+                        "mute_unfocused pause_on_disconnect count_down practice_speed pause_asleep stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble phone_rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -946,6 +949,8 @@ std::string settings_text(const Settings& s) {
         "gpu = " + q(s.gpu) + "\n"
         "# Frame rate, 1% and 0.1% lows and recent frame times in a corner (F3 switches it).\n"
         "performance_overlay = " + b(s.performance_overlay) + "\n"
+        "# The Wii Remote's buttons over the picture, lit as they are held.\n"
+        "input_display = " + b(s.input_display) + "\n"
         "# Fullscreen on a display whose refresh isn't a multiple of 60 Hz (75, 144, 165 Hz): switch to the\n"
         "# highest refresh at the same resolution that is (120 Hz on a 144 Hz monitor), so frames are even.\n"
         "match_refresh = " + b(s.match_refresh) + "\n"
@@ -1003,6 +1008,8 @@ std::string settings_text(const Settings& s) {
         "pause_asleep = " + b(s.pause_asleep) + "\n"
         "# Seconds counted on the picture before the game goes on after this menu or the Pause key, 0 to 5.\n"
         "count_down = " + std::to_string(s.count_down) + "\n"
+        "# The practice speed, in percent of the game's own, 50 to 95 (on and off by its key or in the menu).\n"
+        "practice_speed = " + std::to_string(s.practice_speed) + "\n"
         "# The left stick as the cross pad (pad:Up ... past stick_threshold); false: only the D-pad.\n"
         "stick_as_cross = " + b(s.stick_as_cross) + "\n"
         "# A Nunchuk in the Wii Remote (the game's \"Wii Remote and Nunchuk\" controls): the cross pad is its\n"
@@ -1046,7 +1053,7 @@ std::string settings_text(const Settings& s) {
         "# up/down/left/right are the player's directions (dodge, duck, block). one and two punch left and right;\n"
         "# a is the Star Punch, and the menus' OK. The pointer follows the mouse and the right stick.\n"
         "# Nothing of the game's: mute turns the sound off and on, louder and quieter change it; screenshot, frame_times,\n"
-        "# rest (the game stops where it is, and goes on) and menu (the settings menu).\n";
+        "# rest (the game stops where it is, and goes on), menu (the settings menu) and practice (the practice speed).\n";
     for (unsigned c = 0; c < kBindingCount; ++c) {
         std::string list;
         for (size_t i = 0; i < s.controls[c].size(); ++i) list += (i ? ", " : "") + binding_text(s.controls[c][i]);

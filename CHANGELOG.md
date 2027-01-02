@@ -19,6 +19,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - The sound keeps step with your sound device's own clock. Another sound device or latency chosen in the menu plays at once.
 - The settings menu by controller: LB and RB turn its pages, B closes it or answers a question with no. Its tabs and Close stay in sight while a page scrolls, and a finger can scroll it.
 - One control can be put back to its default.
+- Practice speed: the whole game at 50 to 95 percent of its speed, by a tick on the Controls page or a key of your choice, to learn an opponent's moves.
+- The buttons held can be shown over the picture ("Show the buttons held over the picture").
 - A count of up to five seconds before the game goes on after the menu or a pause, if you like ("Count down before the game goes on").
 - When a controller went away and comes back, the game goes on by itself. Who a joining controller plays for is said on the screen.
 - On a graphics card too slow for all of the game's pictures, some are left out and the game keeps its speed ("Keep the game's speed on a slow graphics card" on the Display page).

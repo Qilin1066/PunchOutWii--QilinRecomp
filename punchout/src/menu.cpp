@@ -624,7 +624,7 @@ void Menu::tick() {
 #if defined(QILIN_IOS)
     no_controls_ = display_.controllers().empty() && !SDL_HasKeyboard();
 #endif
-    if (hint_ || banner || no_controls_ || s_.performance_overlay) {
+    if (hint_ || banner || no_controls_ || s_.performance_overlay || s_.input_display) {
         follow_scale(static_cast<SDL_Window*>(display_.sdl_window()), dpi_, size_, s_.menu_size);
         qilin::text::name_buttons();
         ImGui_ImplVulkan_NewFrame();
@@ -635,6 +635,7 @@ void Menu::tick() {
         if (const int left = count_left()) draw_count(left);
         else if (hint_ || banner || no_controls_) draw_hint();
         if (s_.performance_overlay) draw_frame_times();
+        if (s_.input_display) draw_held();
         ImGui::Render();
         drawn_ = true;
         return;
@@ -809,6 +810,44 @@ void Menu::finish_capture(bool exiting) {
 
 // F3: how evenly frames reach the screen, top left. The lows are the frame
 // rates of the slowest 1% and 0.1% of frames over the last 20 s.
+// The remote's buttons as the players hold them: the cross, 1, 2, A and +. One row a player, at the picture's foot.
+void Menu::draw_held() {
+    ImVec2 at, size;
+    usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
+    ImDrawList* const draw = ::ImGui::GetForegroundDrawList();
+    const float box = std::max(18.0f, size.y / 32), gap = box / 6, line = std::max(1.0f, box / 16);
+    static constexpr struct {
+        Control control;
+        float x, y, w;
+        const char* name;
+        int way;
+    } kKeys[] = {{kCtlUp, 1, 0, 1, nullptr, ImGuiDir_Up}, {kCtlLeft, 0, 1, 1, nullptr, ImGuiDir_Left}, {kCtlDown, 1, 1, 1, nullptr, ImGuiDir_Down},
+                 {kCtlRight, 2, 1, 1, nullptr, ImGuiDir_Right}, {kCtlOne, 3.5f, 1, 1, "1", 0}, {kCtlTwo, 4.5f, 1, 1, "2", 0},
+                 {kCtlA, 5.5f, 1, 1, "A", 0}, {kCtlPlus, 4.5f, 0, 1, "+", 0}};
+    const float width = 6.5f * (box + gap), height = 2 * (box + gap);
+    for (int player = 0; player < (second_ ? 2 : 1); ++player) {
+        const float centre = at.x + size.x * (second_ ? player == 0 ? 0.25f : 0.75f : 0.5f);
+        const ImVec2 from(centre - width / 2, at.y + size.y - height - box / 2);
+        for (const auto& k : kKeys) {
+            const ImVec2 a(from.x + k.x * (box + gap), from.y + k.y * (box + gap)), b(a.x + box * k.w, a.y + box);
+            const bool on = held_[player] & (1u << k.control);
+            draw->AddRectFilled(a, b, on ? IM_COL32(255, 196, 0, 235) : IM_COL32(0, 0, 0, 120), box / 5);
+            draw->AddRect(a, b, IM_COL32(255, 255, 255, 170), box / 5, 0, line);
+            const ImU32 ink = on ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 220);
+            if (k.name) {
+                const float high = box * 0.75f;
+                const ImVec2 wide = ::ImGui::GetFont()->CalcTextSizeA(high, FLT_MAX, 0, k.name);
+                draw->AddText(::ImGui::GetFont(), high, ImVec2((a.x + b.x - wide.x) / 2, (a.y + b.y - wide.y) / 2), ink, k.name);
+            } else {
+                const float s = box * 0.28f;
+                const ImVec2 c((a.x + b.x) / 2, (a.y + b.y) / 2);
+                const float dx = k.way == ImGuiDir_Left ? -1.0f : k.way == ImGuiDir_Right ? 1.0f : 0.0f, dy = k.way == ImGuiDir_Up ? -1.0f : k.way == ImGuiDir_Down ? 1.0f : 0.0f;
+                draw->AddTriangleFilled(ImVec2(c.x + dx * s, c.y + dy * s), ImVec2(c.x - dx * s - dy * s, c.y - dy * s + dx * s), ImVec2(c.x - dx * s + dy * s, c.y - dy * s - dx * s), ink);
+            }
+        }
+    }
+}
+
 void Menu::draw_frame_times() {
     const host::FrameTimes& t = display_.frame_times();
     const host::FrameTimes::Summary s = t.summary();
@@ -965,6 +1004,14 @@ void Menu::draw_menu() {
 void Menu::toggle_frame_times() {
     s_.performance_overlay = !s_.performance_overlay;
     save();  // (with the window's full screen as it is now, not as last saved)
+}
+
+void Menu::toggle_practice() {
+    practising_ = !practising_;
+    char text[48];
+    std::snprintf(text, sizeof text, "Practice speed: %u%%", s_.practice_speed);
+    notify(practising_ ? text : "The game's own speed.", 2000);
+    qilin::rt::log("the game runs at %u%% of its speed", practising_ ? s_.practice_speed : 100u);
 }
 
 void Menu::step_volume(int percent) {
@@ -1198,6 +1245,10 @@ void Menu::controls_page() {
     ImGui::Checkbox("Mute when another window has the keyboard", &s_.mute_unfocused);
 #endif
     ImGui::Checkbox("Pause when a playing controller is disconnected", &s_.pause_on_disconnect);
+    int speed = int(s_.practice_speed);
+    ImGui::Checkbox("Practice: the whole game slower, until this is unticked or the game is closed", &practising_);
+    if (ImGui::SliderInt("Practice speed", &speed, 50, 95, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.practice_speed = unsigned(speed);
+    ImGui::Checkbox("Show the buttons held over the picture", &s_.input_display);
     int count = int(s_.count_down);
     if (ImGui::SliderInt("Count down before the game goes on", &count, 0, 5, "%d s", ImGuiSliderFlags_AlwaysClamp)) s_.count_down = unsigned(count);
 #if !defined(QILIN_MENU_HANDHELD)  // (there the app's own pause does it)

@@ -27,8 +27,8 @@ namespace punchout {
 enum Control : unsigned {
     kCtlUp, kCtlDown, kCtlLeft, kCtlRight, kCtlOne, kCtlTwo, kCtlA, kCtlPlus, kCtlMinus, kCtlHome, kControlCount,
     // Not the Wii Remote's: the sound off and on (Settings::muted), louder, quieter, a screenshot, the frame times, the
-    // game stopped and on again, the settings menu. Beside the others in the file and the menu; the game never sees them.
-    kCtlMute = kControlCount, kCtlLouder, kCtlQuieter, kCtlPicture, kCtlTimes, kCtlRest, kCtlMenu, kBindingCount
+    // game stopped and on again, the settings menu, the practice speed. Beside the others in the file and the menu; the game never sees them.
+    kCtlMute = kControlCount, kCtlLouder, kCtlQuieter, kCtlPicture, kCtlTimes, kCtlRest, kCtlMenu, kCtlPractice, kBindingCount
 };
 const char* control_name(Control c);   // as the file names it: "one"
 const char* control_label(Control c);  // as the menu shows it: "1 (left punch)"
@@ -125,6 +125,7 @@ struct Settings {
     int lod_bias = 0;                 // texture_lod_bias in quarters (-8 to 8: -2 to +2), added to each mipmapped texture's own
     bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (Original comparison)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
+    bool input_display = false;      // the remote's buttons over the picture, lit as they are held
     bool keep_speed = true;          // pictures left out where the graphics card is too slow for all of them (picture_skip.hpp)
     bool late_read = true;           // the game reads the controls as late in its frame as its work allows (prompt.hpp)
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
@@ -161,6 +162,7 @@ struct Settings {
     bool night_mode = false;          // loud moments quieter, quiet ones louder
     bool mute_unfocused = false;
     bool pause_on_disconnect = true;  // the settings menu opens (pausing) when a playing controller is unplugged
+    unsigned practice_speed = 70;     // percent, 50-95: how fast the game runs while practising (menu.hpp; never kept on)
     unsigned count_down = 0;          // seconds counted on the picture before the game goes on after the menu or the Pause key, 0-5
     bool pause_asleep = true;         // ... and when the computer has slept (sleep_watch.hpp)
     bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
