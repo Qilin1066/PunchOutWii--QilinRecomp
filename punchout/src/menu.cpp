@@ -1012,7 +1012,7 @@ void Menu::draw_menu() {
     constexpr int kPages = 3;
     int turn_to = -1;
     if (at_rest_ && capture_ < 0 && !wait_release_ && !tested_pads_ && !::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
-        const bool control = ::ImGui::GetIO().KeyCtrl;
+        const bool control = ::ImGui::GetIO().KeyCtrl || ::ImGui::GetIO().KeySuper;  // (a Mac: Dear ImGui takes one for the other)
         const int step = (::ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (control && ::ImGui::IsKeyPressed(ImGuiKey_PageDown, false)) ? 1 : 0) -
                          (::ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (control && ::ImGui::IsKeyPressed(ImGuiKey_PageUp, false)) ? 1 : 0);
         if (step) turn_to = (page_ + step + kPages) % kPages;

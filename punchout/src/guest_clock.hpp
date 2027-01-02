@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <forward_list>
 #include <mutex>
 
 namespace punchout {
@@ -38,7 +39,8 @@ public:
     // (From one thread. The changes are kept: a reader may still hold the last one. A press is 24 bytes.)
     void set(int percent, int64_t real_ns) {
         if (percent < 1 || percent == this->percent()) return;
-        now_.store(new Change{real_ns, at(real_ns), percent}, std::memory_order_release);
+        changes_.push_front({real_ns, at(real_ns), percent});
+        now_.store(&changes_.front(), std::memory_order_release);
     }
 
 private:
@@ -47,6 +49,7 @@ private:
         int percent;
     };
     static inline const Change kStart{0, 0, 100};
+    std::forward_list<Change> changes_;
     std::atomic<const Change*> now_{&kStart};
 };
 

@@ -15,7 +15,7 @@ public:
             begun_ = true, from_ = gaps, at_ms_ = now_ms;
             return false;
         }
-        return gaps - from_ >= 5 && !said_ ? said_ = true : false;
+        return gaps - from_ >= 5 && !said_ ? (said_ = true) : false;
     }
 
 private:
