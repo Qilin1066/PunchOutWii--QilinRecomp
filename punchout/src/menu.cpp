@@ -1598,7 +1598,7 @@ void Menu::display_page() {
     ImGui::Checkbox("Keep the game's speed on a slow graphics card (some pictures are left out)", &s_.keep_speed);
     // (Billy Hatcher's: with vsync the display keeps at most one frame queued behind the one shown.)
     ImGui::BeginDisabled(!display_.gpu().present_wait);
-    ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
+    ImGui::Checkbox("Low latency (each picture as soon as it is done; off: evenly spaced)", &s_.low_latency);
     ImGui::EndDisabled();
     if (!display_.gpu().present_wait) {
         ImGui::SameLine();

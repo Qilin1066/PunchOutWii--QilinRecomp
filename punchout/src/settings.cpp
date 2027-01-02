@@ -939,7 +939,7 @@ std::string settings_text(const Settings& s) {
         "# Colour depth: true, 24-bit colour (smooth gradients); false, the console's 18 bits with its dither\n"
         "# pattern, as on a Wii (the game draws fights that way).\n"
         "true_color = " + b(s.true_color) + "\n"
-        "# vsync: true, no tearing; false, the lowest latency. low_latency: with vsync, at most one frame\n"
+        "# vsync: true, no tearing; false, the lowest latency. low_latency: each picture as soon as it is done, and with vsync at most one frame\n"
         "# waiting for the display.\n"
         "vsync = " + b(s.vsync) + "\n"
         "low_latency = " + b(s.low_latency) + "\n"

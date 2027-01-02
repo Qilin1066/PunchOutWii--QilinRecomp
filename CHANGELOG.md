@@ -11,7 +11,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 ## [Unreleased]
 
-- A punch is on the screen sooner: each picture is shown as the game finishes it, and the game reads the controls as late in each frame as its work allows ("Read the controls as late as the frame allows" on the Display page turns the second off).
+- A punch is on the screen sooner: each picture is shown as the game finishes it, and the game reads the controls as late in each frame as its work allows ("Read the controls as late as the frame allows" on the Display page turns the second off, "Low latency" the first).
 - The quickest taps count: a button pressed and let go within a moment, or pressed twice in quick succession, was lost or counted once.
 - Second player on the keyboard's number pad, for Head-to-Head without a controller (Controls, Second player).
 - A controller without a right stick (a NES or SNES one, an arcade stick) moves the menus' pointer with its cross pad; so does the number pad.

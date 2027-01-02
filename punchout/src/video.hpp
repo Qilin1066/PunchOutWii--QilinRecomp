@@ -14,6 +14,7 @@ void show_frame(uint32_t xfb, uint32_t width, uint32_t height);
 // The remote read as late in the frame as the work allows (prompt.hpp): whether it may be, and each frame drawn (the
 // main thread's).
 void set_late_reads(bool on);
+void set_show_at_once(bool on);  // pictures as the game hands them over (prompt.hpp)
 void frame_drawn(uint64_t serial);
 
 // From the main thread: if VI has shown a frame newer than `*sequence` (wait

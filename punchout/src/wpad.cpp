@@ -513,7 +513,7 @@ void WPADRead(Cpu& c) {
     if (here(ch)) {
         const uint32_t held = held_now(ch);
         rt::poke16(s, wii_buttons(ch, held));
-        if (ch == 0) latency::pad_read(held);  // PUNCHOUT_LATENCY (latency.hpp)
+        if (ch == 0 && !in_interrupt()) latency::pad_read(held);  // PUNCHOUT_LATENCY (latency.hpp)
         double jolt = 0, jolt_fs = 0;
         if (attached(ch)) {
             const uint64_t now = time_base();

@@ -67,6 +67,7 @@ uint64_t g_retrace_ticks = 0;                 // time base at which the last ret
 uint64_t g_read_due = 0;                      // ... and at which the reading goes on (0: nobody waits)
 uint32_t g_read_retrace = 0;                  // the retrace whose reading was the last
 uint64_t g_read_ns = 0, g_read_frame = 0;     // when that was, and the frame it goes into
+std::atomic<bool> g_show_at_once{true};       // the player's setting: low latency
 std::atomic<bool> g_late_reads{false};        // the player's setting, with the game's own rate (the main thread)
 std::atomic<uint64_t> g_drawn_frame{0}, g_drawn_ns{0};  // the frame drawn last, and when (the main thread)
 uint64_t g_waited_ns = 0;                     // for the report
@@ -82,9 +83,18 @@ uint64_t gpu_share() {
     if (n >= timed + 30) each = (t - ns) / (n - timed) * 5 / 4, ns = t, timed = n;
     return each;
 }
+// PUNCHOUT_FRAME_TRACE=<retrace>: ten retraces from it on, what a frame does when (the log).
+bool tracing() {
+    static const uint32_t from = rt::env_integer<unsigned>("PUNCHOUT_FRAME_TRACE").value_or(0);
+    return from && g_retraces >= from && g_retraces < from + 10;
+}
+void trace(const char* what, uint32_t value) {
+    if (tracing()) rt::log("trace: retrace %u %+7.2f ms, %llu frames made, %llu drawn: %s %08X", g_retraces, double(int64_t(time_base() - g_retrace_ticks)) * 1000 / double(kTimerHz),
+                            static_cast<unsigned long long>(gx::recorder_stats().frames.load()), static_cast<unsigned long long>(g_drawn_frame.load()), what, value);
+}
 bool at_once() {
     static const bool on = (prompt_ways() & 1) && !replay();
-    return on;
+    return on && g_show_at_once.load(std::memory_order_relaxed);
 }
 // At a retrace: how long the last reading's picture took.
 void judge_late_read(uint64_t period_ticks) {
@@ -92,6 +102,7 @@ void judge_late_read(uint64_t period_ticks) {
     if (!g_read_ns || g_read_retrace != g_retraces) return;
     const bool drawn = g_drawn_frame.load(std::memory_order_acquire) >= g_read_frame;
     const uint64_t at = g_drawn_ns.load(std::memory_order_relaxed), had = g_late_read.wait();
+    if (tracing()) rt::log("trace:   the picture of the last reading: %s, %.2f ms; the GPU's share %.2f ms; waits %.2f ms", drawn ? "drawn" : "not drawn yet", drawn && at > g_read_ns ? double(at - g_read_ns) / 1e6 : 0.0, double(gpu_share()) / 1e6, double(had) / 1e6);
     g_late_read.frame(drawn, drawn && at > g_read_ns ? at - g_read_ns + gpu_share() : 0, period_ticks * 4000 / (kTimerHz / 250'000));
     if (had && !g_late_read.wait()) ++g_too_late;
 }
@@ -290,6 +301,7 @@ void poll_retrace() {
             park_if_requested();  // the settings menu's pause: here, between frames
             ++g_retraces;
             g_retrace_ticks = time_base();
+            trace("retrace", 0);
             gx::g_retraces_seen.store(g_retraces, std::memory_order_relaxed);
             if (g_on_retrace) g_on_retrace(g_retraces);
             if (g_retraces % 300 == 0) report();
@@ -333,6 +345,7 @@ unsigned prompt_ways() {
     static const unsigned ways = rt::env_integer<unsigned>("PUNCHOUT_PROMPT").value_or(7);
     return ways;
 }
+void set_show_at_once(bool on) { g_show_at_once.store(on, std::memory_order_relaxed); }
 void set_late_reads(bool on) { g_late_reads.store(on && (prompt_ways() & 2) && !replay(), std::memory_order_relaxed); }
 void frame_drawn(uint64_t serial) {
     g_drawn_ns.store(host_ns(), std::memory_order_relaxed);
@@ -340,6 +353,7 @@ void frame_drawn(uint64_t serial) {
 }
 // The game is about to read the first remote, once a frame: that waits until just enough of the frame is left.
 void before_pad_read(Cpu& c) {
+    trace(in_interrupt() ? "the remote read in an interrupt, from" : "the remote read, from", c.lr);
     if (!g_late_reads.load(std::memory_order_relaxed) || in_interrupt() || g_read_retrace == g_retraces || !g_retrace_ticks) return;
     g_read_retrace = g_retraces;
     if (const uint64_t wait = g_late_read.wait()) {
@@ -383,6 +397,7 @@ void VIConfigure(Cpu& c) {
 // the retrace interrupt applies them, after the pre-retrace callback, and clears it. Until a
 // flush, VISetNextFrameBuffer, VISetBlack and VIConfigure change nothing on the screen.
 void VIFlush(Cpu&) {
+    trace("VIFlush, frame buffer", g_set.fb);
     g_flushed = g_set;
     g_flush_pending = true;
     if (at_once() && g_at_once.flushed(g_set.black ? 0 : g_set.fb)) show_frame(g_set.fb, g_set.width, g_set.height);

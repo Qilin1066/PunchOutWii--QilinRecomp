@@ -2097,6 +2097,7 @@ int main(int argc, char** argv) {
         // (At the display's rate on a display no faster than the game there is nothing to put
         // between: the frames as they come, with no tick of latency added.)
         const bool between = !punchout::replay() && punchout::interp::between_frames() && (punchout::interp::unlimited() || present_hz > 60.5);
+        punchout::set_show_at_once(settings.low_latency);
 #if !defined(QILIN_ANDROID)  // (a phone's clocks follow its load: a frame's time there says little of the next)
         punchout::set_late_reads(settings.late_read && !between && !(menu && menu->is_active()));
 #endif
