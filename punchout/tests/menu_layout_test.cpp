@@ -39,6 +39,7 @@ const std::string& Display::mode_note() const { return impl_->note; }
 const std::string& Display::device_name() const { return impl_->name; }
 uint32_t Display::buttons_for_menu() const { return 0; }
 int Display::joined_pads() const { return 0; }
+uint32_t Display::pad_id(int place) const { return uint32_t(place) + 1; }
 std::vector<Display::Controller> Display::controllers() const { return {{"a", "Xbox Wireless Controller", 1}, {"b", "DualSense Edge Wireless Controller", 2}}; }
 const std::vector<std::string>& Display::refused_pads() { return impl_->refused; }
 void Display::reset_player_order() {}
@@ -169,6 +170,11 @@ struct MenuLayoutTest {
             check(!menu.practising(), "no practice speed at the start");
             menu.toggle_practice();
             check(menu.practising(), "and on by its key");
+            const auto pads = display.controllers();
+            check(menu.change_places(true) && s.controller1 == pads[1].key && s.controller2 == pads[0].key, "two players with each other's controllers");
+            const std::string before = menu.at_start_;
+            s.language = s.language == 1 ? 2 : 1;
+            check(!before.empty() && menu.read_at_start() != before, "a language the game hasn't read yet offers a restart");
         }
         std::error_code ec;
         fs::remove_all(folder, ec);

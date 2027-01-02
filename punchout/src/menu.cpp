@@ -153,9 +153,32 @@ void least_delay_button(Settings& s) {
 
 }  // namespace
 
+#if !defined(QILIN_MENU_HANDHELD)
+// The window made `w` x `h` points times the picture's shape, no larger than its display leaves free, about the same middle.
+void resize_window(SDL_Window* window, int w, int h, float shape) {
+    if (!window) return;
+    SDL_Rect room{}, now{};
+    int top = 0, left = 0, bottom = 0, right = 0;
+    SDL_RestoreWindow(window);
+    SDL_GetWindowPosition(window, &now.x, &now.y), SDL_GetWindowSize(window, &now.w, &now.h);
+    w = std::max(w, int(std::lround(float(h) * shape)));
+    const bool known = SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &room);
+    if (known) {
+        SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
+        const float fit = std::min({1.0f, float(room.w - left - right) / float(w), float(room.h - top - bottom) / float(h)});
+        w = int(float(w) * fit), h = int(float(h) * fit);
+    }
+    SDL_SetWindowSize(window, w, h);
+    int x = now.x + (now.w - w) / 2, y = now.y + (now.h - h) / 2;
+    if (known) x = std::clamp(x, room.x + left, std::max(room.x + left, room.x + room.w - right - w)), y = std::clamp(y, room.y + top, std::max(room.y + top, room.y + room.h - bottom - h));
+    SDL_SetWindowPosition(window, x, y);
+}
+#endif
+
 Menu::Menu(host::Display& display, Settings& settings, std::filesystem::path folder)
     : display_(display), s_(settings), folder_(std::move(folder)) {
     restore_pending_ = save_restore_pending(folder_);
+    at_start_ = read_at_start();
     auto* window = static_cast<SDL_Window*>(display.sdl_window());
     if (!window) return;
     IMGUI_CHECKVERSION();
@@ -1230,6 +1253,12 @@ void Menu::controls_page() {
     if (!both && !s_.controller1.empty() && s_.controller1 == s_.controller2)
         (s_.second_player == 0 ? s_.controller2 : s_.controller1).clear();
     if (ImGui::Button("Reset automatic player order")) display_.reset_player_order();
+    if (both) {  // (Head-to-Head, each with the other's controller in hand)
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!change_places(false));
+        if (ImGui::Button("The two players change controllers")) change_places(true);
+        ImGui::EndDisabled();
+    }
     ImGui::TextDisabled("Automatic slots stay reserved while unplugged. Explicit choices are remembered.");
     const auto percent = [](const char* label, unsigned& value, int lo, int hi) {
         int v = int(value);
@@ -1440,6 +1469,13 @@ void Menu::display_page() {
             ImGui::EndCombo();
         }
     }
+    if (!qilin::host::steam_game_mode() && !display_.fullscreen()) {
+        static constexpr const char* kSizes[] = {"As it is", "853 x 480", "1280 x 720", "1920 x 1080", "2560 x 1440"};
+        static constexpr int kHigh[] = {0, 480, 720, 1080, 1440};
+        int size = 0;
+        if (ImGui::Combo("Window size", &size, kSizes, 5) && size)
+            resize_window(static_cast<SDL_Window*>(display_.sdl_window()), kHigh[size], kHigh[size], aspect_ratio(s_, 16.0f / 9.0f));
+    }
     ImGui::Checkbox("Pause when another window has the focus", &s_.pause_unfocused);
     {
         static constexpr const char* kCursor[] = {"Hidden after two seconds still", "Always hidden", "Always shown"};
@@ -1461,7 +1497,8 @@ void Menu::display_page() {
         };
         static constexpr Shape kShapes[] = {
             {0, 0, false, "The console's (16:9, or 4:3: Game page)"}, {0, 0, true, "Auto (the window's shape)"},
-            {16, 10, false, "16:10"}, {16, 9, false, "16:9"}, {21, 9, false, "21:9 ultrawide"}, {32, 9, false, "32:9 super ultrawide"},
+            {16, 10, false, "16:10"}, {16, 9, false, "16:9"}, {20, 9, false, "20:9 (many phones)"}, {21, 9, false, "21:9 ultrawide"},
+            {32, 9, false, "32:9 super ultrawide"},
         };
         const auto is = [&](const Shape& k) { return k.automatic ? s_.aspect_auto : !s_.aspect_auto && k.w == s_.aspect_w && k.h == s_.aspect_h; };
         std::string current = std::to_string(s_.aspect_w) + ":" + std::to_string(s_.aspect_h);
@@ -1698,6 +1735,7 @@ void Menu::display_page() {
         ImGui::EndCombo();
     }
     ImGui::TextDisabled("In use: %s. A change takes effect the next time the game starts.", display_.device_name().c_str());
+    offer_restart("device");
     if (const std::string& why = display_.gpu().not_preferred; !why.empty())
         ImGui::TextWrapped("The one chosen isn't in use: %s.", why.c_str());
 
@@ -1745,6 +1783,46 @@ void Menu::disc_away(bool away) {
     else if (!away && disc_away_)
         notify("The game's files are back.", 3000);
     disc_away_ = away;
+}
+
+// Players one and two play with each other's controller from now on; false where one of them has none.
+bool Menu::change_places(bool really) {
+    const uint32_t one = display_.pad_id(0), two = display_.pad_id(1);
+    std::string first, second;
+    for (const auto& c : display_.controllers()) {
+        if (c.id == one) first = c.key;
+        if (c.id == two) second = c.key;
+    }
+    if (!one || !two || first.empty() || second.empty()) return false;
+    if (really) s_.controller1 = second, s_.controller2 = first;
+    return true;
+}
+
+std::string Menu::read_at_start() const {
+    return std::to_string(s_.language) + (s_.widescreen ? "w" : "n") + std::to_string(s_.sound) + s_.gpu;
+}
+
+// The game again from its start, once its save under way is made and the settings are written.
+void Menu::restart_game() {
+    if (!qilin::host::steam_game_mode()) s_.fullscreen = display_.fullscreen();
+    (void)qilin::rt::wait_for_files();
+    if (!save_settings(folder_, s_)) {
+        notify("The settings couldn't be saved: the game isn't started again.", 8000);
+        return;
+    }
+    if (!save_under_way(std::chrono::milliseconds(500))) restart_program();
+    restart_wait_.begin(SDL_GetTicks());
+    close_asked_ = true;
+    notify("The game finishes its save, then starts again.", 10'000);
+}
+
+// Beside a setting the game or the graphics device is only asked for at the start: changed, it can be had now.
+void Menu::offer_restart(const char* where) {
+    if (read_at_start() == at_start_) return;
+    ImGui::TextWrapped("The game takes this change as it starts. What isn't saved yet is lost by a restart.");
+    ImGui::PushID(where);
+    if (ImGui::Button("Restart the game")) restart_game();
+    ImGui::PopID();
 }
 
 void Menu::restart_when_saved() {
@@ -1831,6 +1909,7 @@ void Menu::game_page() {
     static constexpr const char* kSound[] = {"Mono", "Stereo"};
     int sound = std::clamp(int(s_.sound), 0, 1);
     if (ImGui::Combo("Sound", &sound, kSound, 2)) s_.sound = unsigned(sound);
+    offer_restart("console");
 
     ImGui::SeparatorText("About");
 #if defined(QILIN_MENU_HANDHELD)

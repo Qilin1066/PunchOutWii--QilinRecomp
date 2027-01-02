@@ -200,6 +200,11 @@ private:
     bool disc_away_ = false;     // said that the disc's folder is away
     RestartWait restart_wait_;   // "Restore and restart" with the game in the middle of a save
     void restart_when_saved();
+    std::string at_start_;      // read_at_start() as the program started
+    std::string read_at_start() const;
+    void restart_game();
+    void offer_restart(const char* where);
+    bool change_places(bool really);
     std::string restore_note_;   // said under Previous saves (why a restore wasn't queued)
     bool history_loaded_ = false;
     std::vector<std::string> sound_devices_;  // the playback devices, asked once when the page is first shown
