@@ -285,6 +285,10 @@ void Menu::save() {
 
 bool Menu::handle(const void* event) {
     const SDL_Event& e = *static_cast<const SDL_Event*>(event);
+    if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+        notify(drop_save(qilin::native_path(e.drop.data)), 10'000);
+        return true;
+    }
     if (e.type == SDL_EVENT_LOCALE_CHANGED && s_.menu_language == 0) qilin::text::choose_language(0);
     if (!ok_) return false;
     const bool lost_focus = e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
@@ -667,6 +671,20 @@ bool Menu::take_capture_frame() {
 // log so far, the settings, and what the program knows of the machine (from
 // Mario Kart: Double Dash!!'s and Ridge Racer 7's).
 // The game's save folder copied whole to save-exports/Punch-Out save <date> <time> in the data folder.
+// A save dropped on the window (import_save).
+std::string Menu::drop_save(const std::filesystem::path& file) {
+    std::string why;
+    switch (import_save(folder_, file, why)) {
+        case SaveImport::taken:
+            restore_pending_ = true, history_loaded_ = false;
+            return "The save is used from the game's next start. The one there is now is kept, under Previous saves on the Game page.";
+        case SaveImport::no_save_yet: return "Let the game make a save of its own first, then drop yours here.";
+        case SaveImport::failed: qilin::rt::log("saves: the dropped file isn't taken: %s", why.c_str()); return "The save couldn't be taken: the log says why.";
+        case SaveImport::not_a_save: break;
+    }
+    return "This is no save of this game (not encrypted, with the name it has on a Wii).";
+}
+
 std::string Menu::export_save() {
     namespace fs = std::filesystem;
     const fs::path folder = qilin::long_folder(folder_);  // (a copy's names are longer than the save's own)

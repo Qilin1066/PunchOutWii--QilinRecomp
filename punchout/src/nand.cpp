@@ -96,14 +96,25 @@ constexpr const char* kSafeSuffix = ".safe";
 // (take_save_warning) with what to do about it, as few players read the log.
 std::mutex g_warning_lock;
 std::string g_warning;
+std::vector<fs::path> g_unwritten;  // the saves whose last write failed
 void save_failed(const fs::path& file, const std::string& why) {
     rt::log("saves: %s couldn't be written (%s)", qilin::utf8_path(file).c_str(), why.c_str());
     const std::lock_guard lock(g_warning_lock);
+    if (std::find(g_unwritten.begin(), g_unwritten.end(), file) == g_unwritten.end()) g_unwritten.push_back(file);
     // (In lines: the notice isn't wrapped.)
     g_warning = "A save couldn't be written: " + qilin::utf8_path(file.filename()) + " (" + why + ").\n"
                 "Free some disk space, or check that the data folder can be written (not read-only,\n"
                 "nor held by a sync or backup program): " + qilin::utf8_path(qilin::host::user_folder()) + "\n"
                 "The copies kept from before each save are on the settings menu's Game page.";
+}
+// ... and written after all (the disk has room again, a sync program let go of it): said too, as nothing else tells
+// a player who made room whether that was enough.
+void save_written(const fs::path& file) {
+    const std::lock_guard lock(g_warning_lock);
+    if (!std::erase(g_unwritten, file)) return;
+    rt::log("saves: %s is written again", qilin::utf8_path(file).c_str());
+    if (!g_unwritten.empty()) return;
+    g_warning = "The save was written this time: " + qilin::utf8_path(file.filename()) + ".";
 }
 // What the last failed write's errno says (a full disk, a folder made read-only).
 std::string errno_text(int error) { return error ? std::strerror(error) : "the system gave no reason"; }
@@ -633,6 +644,7 @@ void commit(Commit& k) {
         if (!ok && !k.warned) save_failed(k.path, "flushing it to the disk failed: " + errno_text(error));
         // The Mii database written (its hidden part): shared with the other games (mii_db.hpp).
         k.mii = ok && k.dirty && is_mii_database(k.path);
+        if (ok && k.dirty) save_written(k.path);
         k.result = ok ? kOk : failure(error);
         return;
     }
@@ -665,6 +677,7 @@ void commit(Commit& k) {
         return;
     }
     k.mii = is_mii_database(k.target);
+    save_written(k.target);
     k.result = kOk;
 }
 // A job start to end, under g_disk: its disk work, then the Mii database's sharing when the job

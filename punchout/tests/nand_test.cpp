@@ -279,6 +279,17 @@ int main(int argc, char** argv) {
     check(int32_t(last_callback_result) == -1 && content() == "new-save", "backup failure aborts save replacement");
     check(punchout::take_save_warning().find("save.dat") != std::string::npos, "a save that can't be swapped in is told to the player");
     fs::remove(folder / "save-backups"); fs::rename(folder / "saved-history", folder / "save-backups");
+    // The cause gone, the next save goes through, and the player is told that too, once.
+    for (int again = 0; again < 2; ++again) {
+        check(call("NANDPrivateSafeOpenAsync", path, info, 3, buffer, 32, 123, block) == 0, "safe open after the failure");
+        std::memcpy(rt::guest_ptr(buffer), "new-save", 8);
+        call("NANDWrite", info, buffer, 8);
+        call("NANDSafeCloseAsync", info, 123, block);
+        for (auto& fn : pending) fn(cpu);
+        pending.clear();
+        check(content() == "new-save" && punchout::take_save_warning() == (again ? "" : "The save was written this time: save.dat."),
+              again ? "a save like any other says nothing" : "a save that goes through after a failed one is said");
+    }
     // Descriptor limit, followed by reuse of a released slot.
     for (uint32_t i = 0; i < 15; ++i) check(call("NANDOpen", path, info + i * 4, 1) == 0, "open within descriptor limit");
     check(call("NANDOpen", path, info + 60, 1) == -10, "sixteenth open reports descriptor limit");

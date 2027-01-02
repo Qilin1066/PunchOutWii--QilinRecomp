@@ -396,9 +396,11 @@ struct SaveStage {
 struct Snapshot {
     fs::path directory;
     fs::path created;
+    fs::path held;  // the copy that has it: that one, or the newest there was, if it is the same
 };
 
-bool make_snapshot(const fs::path& nand, const fs::path& file, Snapshot& snapshot, std::string& error) {
+// `source`: what is copied, for a save from elsewhere (import_save); else the file itself.
+bool make_snapshot(const fs::path& nand, const fs::path& file, Snapshot& snapshot, std::string& error, const fs::path& source) {
     const fs::path relative = file.lexically_relative(nand);
     if (!plain_path(nand, relative)) return fail(error, "invalid save path");
     std::error_code ec;
@@ -425,7 +427,8 @@ bool make_snapshot(const fs::path& nand, const fs::path& file, Snapshot& snapsho
     }
     if (ec) return fail(error, "cannot list the save's backups", ec);
     snapshot.directory = dir;
-    if (!latest.empty() && same_save(file, latest)) {
+    if (!latest.empty() && same_save(source, latest)) {
+        snapshot.held = latest;
         return true;
     }
     auto stage = reserve_stage(dir, "backup", error);
@@ -433,14 +436,14 @@ bool make_snapshot(const fs::path& nand, const fs::path& file, Snapshot& snapsho
     const SaveStage staged{std::move(stage)};
     const auto temporary = staged.directory / "save";
     std::error_code copy_error;
-    if (!copy_flushed(file, temporary, error, &copy_error)) {
+    if (!copy_flushed(source, temporary, error, &copy_error)) {
         // A disk too full for one more copy, with the copies kept before taking their room: the copy
         // failed, and with it the save it was made for (a write isn't made without its copy). The
         // oldest goes first, and it is tried again.
         if (!no_space(copy_error)) return false;
         std::string ignored;
         prune(nand.parent_path(), dir, ignored, true);
-        if (!copy_flushed(file, temporary, error)) return false;
+        if (!copy_flushed(source, temporary, error)) return false;
     }
     for (unsigned sequence = 0; sequence <= 999999; ++sequence) {
         char name[32];
@@ -448,7 +451,7 @@ bool make_snapshot(const fs::path& nand, const fs::path& file, Snapshot& snapsho
         const auto destination = dir / name;
         rename_save_exclusively(temporary, destination, ec);
         if (!ec) {
-            snapshot.created = destination;
+            snapshot.created = snapshot.held = destination;
             return true;
         }
         if (ec != std::errc::file_exists) return fail(error, "cannot commit save backup", ec);
@@ -465,7 +468,43 @@ bool backup_save(const fs::path& its_nand, const fs::path& its_file, std::string
     std::error_code ec;
     if (fs::is_regular_file(fs::symlink_status(file, ec)) && fs::file_size(file, ec) == 0 && !ec) return true;
     Snapshot snapshot;
-    return make_snapshot(nand, file, snapshot, error) && prune(nand.parent_path(), snapshot.directory, error);
+    return make_snapshot(nand, file, snapshot, error, file) && prune(nand.parent_path(), snapshot.directory, error);
+}
+
+SaveImport import_save(const fs::path& user, const fs::path& file, std::string& error) {
+    const fs::path folder = qilin::long_folder(user), nand = folder / "nand", titles = nand / "title" / "00010000";
+    error.clear();
+    std::error_code ec;
+    const auto lower = [](const fs::path& name) {
+        std::string s = qilin::utf8_path(name);
+        for (char& c : s) c = c >= 'A' && c <= 'Z' ? char(c + 32) : c;
+        return s;
+    };
+    const auto begins = [](const fs::path& path) {
+        std::array<char, 4> first{};
+        std::ifstream in(path, std::ios::binary);
+        in.read(first.data(), first.size());
+        return in.gcount() == 4 ? std::string(first.begin(), first.end()) : std::string();
+    };
+    const std::string name = lower(file.filename()), magic = begins(file);
+    const uintmax_t size = fs::file_size(file, ec);
+    if (ec || magic.empty()) return SaveImport::not_a_save;
+    bool any = false;
+    for (fs::directory_iterator title(titles, ec), end; !ec && title != end; title.increment(ec)) {
+        std::error_code walk;
+        for (fs::directory_iterator it(title->path() / "data", walk); !walk && it != end; it.increment(walk)) {
+            std::error_code type;
+            if (!it->is_regular_file(type) || lower(it->path().filename()) == "banner.bin") continue;
+            any = true;
+            if (lower(it->path().filename()) != name || it->file_size(type) != size || type || begins(it->path()) != magic) continue;
+            Snapshot snapshot;
+            if (!make_snapshot(nand, it->path(), snapshot, error, file) || !request_save_restore(folder, snapshot.held, error)) return SaveImport::failed;
+            std::string ignored;
+            prune(folder, snapshot.directory, ignored);
+            return SaveImport::taken;
+        }
+    }
+    return any ? SaveImport::not_a_save : SaveImport::no_save_yet;
 }
 
 std::vector<SaveBackup> save_backups(const fs::path& user) {
@@ -705,7 +744,7 @@ bool apply_request(const fs::path& folder, const fs::path& request, bool& restor
     }
 
     Snapshot snapshot;
-    if (preparation.had_save && !make_snapshot(folder / "nand", target, snapshot, error))
+    if (preparation.had_save && !make_snapshot(folder / "nand", target, snapshot, error, target))
         return false;
     qilin::rt::rename_file(temporary, target, ec);
     if (ec) {

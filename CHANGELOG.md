@@ -24,6 +24,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - A count of up to five seconds before the game goes on after the menu or a pause, if you like ("Count down before the game goes on").
 - When a controller went away and comes back, the game goes on by itself. Who a joining controller plays for is said on the screen.
 - On a graphics card too slow for all of the game's pictures, some are left out and the game keeps its speed ("Keep the game's speed on a slow graphics card" on the Display page).
+- A Wii's own save of the game (not encrypted) dropped on the window is used from the next start; the one there is kept.
+- A save that goes through after a failed one is said on the screen.
 - "21:9" is exactly 21:9.
 - A command the graphics side doesn't know no longer ends the game.
 - Touch controls: a thumb just beside a button counts for it, one trembling at its edge holds it, and the shortest taps count.

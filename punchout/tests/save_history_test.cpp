@@ -372,6 +372,28 @@ int main() {
         while (top.parent_path().filename() == "a folder in a folder") top = top.parent_path();
         fs::remove_all(top);
     }
+    {
+        // A save from elsewhere dropped on the window.
+        const fs::path home = folder / "elsewhere", live = home / "nand/title/00010000/525a5445/data/Sports2.dat", from = home / "sports2.DAT";
+        fs::create_directories(home);
+        const auto put = [](const fs::path& path, const std::string& data) { std::ofstream(path, std::ios::binary) << data; };
+        put(from, "WSP2 from the console");
+        check(punchout::import_save(home, from, error) == punchout::SaveImport::no_save_yet, "before the game has made a save there is no telling one");
+        fs::create_directories(live.parent_path());
+        put(live.parent_path() / "banner.bin", "WIBN");
+        put(live, "WSP2 played on the PC");
+        put(from, "WSP2 from the console, cut");
+        const bool size = punchout::import_save(home, from, error) == punchout::SaveImport::not_a_save;
+        put(from, "\x12\x34\x56\x78 locked console!!");
+        check(size && punchout::import_save(home, from, error) == punchout::SaveImport::not_a_save && !punchout::save_restore_pending(home), "one of another size, or encrypted, is refused");
+        put(from, "WSP2 from the console");
+        check(punchout::import_save(home, from, error) == punchout::SaveImport::taken && read(live) == "WSP2 played on the PC" && punchout::save_restore_pending(home), "a save of the game's is taken, for the next start");
+        put(live, "WSP2 played once more");
+        check(punchout::apply_save_restore(home, error) && read(live) == "WSP2 from the console" && read(from) == "WSP2 from the console", "which puts it in place");
+        bool kept = false;
+        for (const auto& item : punchout::save_backups(home)) kept |= read(item.file) == "WSP2 played once more";
+        check(kept, "and keeps the one that was there");
+    }
     fs::remove_all(folder);
     return failures ? 1 : 0;
 }

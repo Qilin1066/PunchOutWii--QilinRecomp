@@ -155,6 +155,7 @@ private:
     void bind(const Binding& b);
     bool take_capture_frame();
     void finish_capture(bool exiting = false);
+    std::string drop_save(const std::filesystem::path& file);  // a save dropped on the window (what to say)
     std::string export_save();               // the Game page's copy of the save (what to say)
     bool key_bound(const char* name) const;  // a key the player has as a control (then not the program's)
 
