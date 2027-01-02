@@ -49,5 +49,12 @@ int main() {
         check(stick_directions(x70, y70, 50, 0, b) == 8u, "70 degrees presses down alone");
         check(stick_directions(x70, y70, 50, 2u | 8u, b) == (2u | 8u), "a held right is kept to 77.5 degrees");
     }
+    {  // One direction at a time: a stick's "up" at 30 degrees from it is up alone, and a corner doesn't tremble.
+        const StickBits b{1, 2, 4, 8};
+        check(stick_directions(16384, -28377, 50, 0, b) == (2u | 4u) && qilin::host::stick_direction(16384, -28377, 50, 0, b) == 4u, "30 degrees off up is up");
+        check(qilin::host::stick_direction(24000, -23000, 50, 4, b) == 4u && qilin::host::stick_direction(24000, -23000, 50, 2, b) == 2u, "at the corner the held one stays");
+        check(qilin::host::stick_direction(28377, -16384, 50, 4, b) == 2u, "well past it the other");
+        check(qilin::host::stick_direction(9000, 0, 50, 0, b) == 0u && qilin::host::stick_direction(0, 0, 5, 15u, b) == 0u, "the centre presses nothing");
+    }
     return failures ? 1 : 0;
 }

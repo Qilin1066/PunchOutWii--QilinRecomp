@@ -162,6 +162,7 @@ A gamepad (Xbox names; every one connected works) or the keyboard stands in for 
 | 1 (left punch) | B | Z |
 | 2 (right punch) | A | X |
 | A (Star Punch, menus' OK) | X or Y | C or Space |
+| Up and 1, up and 2 (a punch to the face) | LB, RB | A, S |
 | + / − / HOME | Start / Back / Guide | Enter / Backspace / H |
 | Pointer (menus) | Right stick | Mouse (left button is A) |
 

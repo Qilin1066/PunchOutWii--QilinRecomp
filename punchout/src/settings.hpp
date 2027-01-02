@@ -28,8 +28,17 @@ enum Control : unsigned {
     kCtlUp, kCtlDown, kCtlLeft, kCtlRight, kCtlOne, kCtlTwo, kCtlA, kCtlPlus, kCtlMinus, kCtlHome, kControlCount,
     // Not the Wii Remote's: the sound off and on (Settings::muted), louder, quieter, a screenshot, the frame times, the
     // game stopped and on again, the settings menu, the practice speed. Beside the others in the file and the menu; the game never sees them.
-    kCtlMute = kControlCount, kCtlLouder, kCtlQuieter, kCtlPicture, kCtlTimes, kCtlRest, kCtlMenu, kCtlPractice, kBindingCount
+    kCtlMute = kControlCount, kCtlLouder, kCtlQuieter, kCtlPicture, kCtlTimes, kCtlRest, kCtlMenu, kCtlPractice,
+    // Two of the game's at once: a punch to the face, up with 1 or 2 (moves_of).
+    kCtlHighLeft, kCtlHighRight, kBindingCount
 };
+// The game's own controls that a mask of bindings presses: the high punches are up and a punch.
+constexpr uint32_t moves_of(uint32_t bindings) {
+    uint32_t game = bindings & ((1u << kControlCount) - 1);
+    if (bindings & (1u << kCtlHighLeft)) game |= 1u << kCtlUp | 1u << kCtlOne;
+    if (bindings & (1u << kCtlHighRight)) game |= 1u << kCtlUp | 1u << kCtlTwo;
+    return game;
+}
 const char* control_name(Control c);   // as the file names it: "one"
 const char* control_label(Control c);  // as the menu shows it: "1 (left punch)"
 
@@ -165,6 +174,7 @@ struct Settings {
     unsigned practice_speed = 70;     // percent, 50-95: how fast the game runs while practising (menu.hpp; never kept on)
     unsigned count_down = 0;          // seconds counted on the picture before the game goes on after the menu or the Pause key, 0-5
     bool pause_asleep = true;         // ... and when the computer has slept (sleep_watch.hpp)
+    bool stick_one_way = true;        // ... one direction at a time: an "up" a little off is no dodge
     bool stick_as_cross = true;       // the left stick presses the cross pad too (off: the D-pad alone)
     // A Nunchuk in the Wii Remote: the game's "Wii Remote and Nunchuk" controls (the cross pad its
     // stick, the punch buttons thrusts of the Nunchuk and the remote: wpad.cpp).

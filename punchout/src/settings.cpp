@@ -27,11 +27,12 @@ namespace {
 
 constexpr const char* kControlNames[kBindingCount] = {"up", "down", "left", "right", "one",
                                                       "two", "a", "plus", "minus", "home", "mute",
-                                                      "louder", "quieter", "screenshot", "frame_times", "rest", "menu", "practice"};
+                                                      "louder", "quieter", "screenshot", "frame_times", "rest", "menu", "practice", "high_one", "high_two"};
 constexpr const char* kControlLabels[kBindingCount] = {
     "Up (block)", "Down (duck)", "Left (dodge)", "Right (dodge)", "1 (left punch)",
     "2 (right punch)", "A (Star Punch, OK)", "+ (pause)", "- (back)", "Home", "Sound off and on",
-    "Louder", "Quieter", "A screenshot", "Frame times", "Pause without the menu", "This menu", "Practice speed on and off"};
+    "Louder", "Quieter", "A screenshot", "Frame times", "Pause without the menu", "This menu", "Practice speed on and off",
+    "Up + 1 (high left punch)", "Up + 2 (high right punch)"};
 constexpr const char* kColourAids[] = {"none", "red-weak", "green-weak", "blue-weak"};  // (picture.hpp's ColourAid)
 struct PadName {
     const char* name;   // in the file
@@ -225,6 +226,8 @@ Settings default_settings() {
     s.controls[kCtlPlus] = {pad(host::kPadStart), key("Return")};
     s.controls[kCtlMinus] = {pad(host::kPadBack), key("Backspace")};
     s.controls[kCtlHome] = {pad(host::kPadGuide), key("H")};
+    s.controls[kCtlHighLeft] = {pad(host::kPadLB), key("A")};
+    s.controls[kCtlHighRight] = {pad(host::kPadRB), key("S")};
     return s;
 }
 
@@ -757,6 +760,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (name == "practice_speed") { if (!number(s.practice_speed, 50, 95)) return false; return true; }
         if (name == "count_down") { if (!number(s.count_down, 0, 5)) return false; return true; }
         if (name == "pause_asleep") { if (!boolean(s.pause_asleep)) return false; return true; }
+        if (name == "stick_one_way") { if (!boolean(s.stick_one_way)) return false; return true; }
         if (name == "stick_as_cross") { if (!boolean(s.stick_as_cross)) return false; return true; }
         if (name == "nunchuk") { if (!boolean(s.nunchuk)) return false; return true; }
         if (name == "balance_board") { if (!boolean(s.balance_board)) return false; return true; }
@@ -787,7 +791,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
         if (c == kBindingCount)
             return fail("'" + name + "' isn't a Wii Remote button (up down left right one two a plus minus home), mute or a [controls] setting "
                         "(controller1 controller2 stick_threshold trigger_threshold pointer_deadzone rumble_strength volume muted mono balance night_mode "
-                        "mute_unfocused pause_on_disconnect count_down practice_speed pause_asleep stick_as_cross nunchuk balance_board pointer_speed sound_device sound_latency rumble phone_rumble speaker second_player)");
+                        "mute_unfocused pause_on_disconnect count_down practice_speed pause_asleep stick_as_cross stick_one_way nunchuk balance_board pointer_speed sound_device sound_latency rumble phone_rumble speaker second_player)");
         std::vector<Binding> list;  // (built aside and moved in whole: a bad item leaves the control as it was)
         for (std::string item : input_items(value)) {
             if (trim(item).empty()) continue;
@@ -806,6 +810,15 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
             // (A section that isn't one: what follows it belongs to none, until the next.)
             if (trim(line).starts_with('[')) section = "?";
         }
+    }
+    // A file from before a control: its own inputs are its default's, but for those the file gives to others.
+    for (const Control c : {kCtlHighLeft, kCtlHighRight}) {
+        if (seen.contains(std::string("controls.") + kControlNames[c])) continue;
+        std::erase_if(s.controls[c], [&](const Binding& b) {
+            for (unsigned other = 0; other < kBindingCount; ++other)
+                if (other != c && std::find(s.controls[other].begin(), s.controls[other].end(), b) != s.controls[other].end()) return true;
+            return false;
+        });
     }
     if (!s.controller1.empty() && s.controller1 == s.controller2) {
         errors.push_back("player one and player two cannot use the same explicit controller");
@@ -1012,6 +1025,8 @@ std::string settings_text(const Settings& s) {
         "practice_speed = " + std::to_string(s.practice_speed) + "\n"
         "# The left stick as the cross pad (pad:Up ... past stick_threshold); false: only the D-pad.\n"
         "stick_as_cross = " + b(s.stick_as_cross) + "\n"
+        "# ... pressing one direction at a time, the nearest; false: two between them.\n"
+        "stick_one_way = " + b(s.stick_one_way) + "\n"
         "# A Nunchuk in the Wii Remote (the game's \"Wii Remote and Nunchuk\" controls): the cross pad is its\n"
         "# stick, and one and two throw the Nunchuk and the remote (motion punches).\n"
         "nunchuk = " + b(s.nunchuk) + "\n"
@@ -1053,7 +1068,8 @@ std::string settings_text(const Settings& s) {
         "# up/down/left/right are the player's directions (dodge, duck, block). one and two punch left and right;\n"
         "# a is the Star Punch, and the menus' OK. The pointer follows the mouse and the right stick.\n"
         "# Nothing of the game's: mute turns the sound off and on, louder and quieter change it; screenshot, frame_times,\n"
-        "# rest (the game stops where it is, and goes on), menu (the settings menu) and practice (the practice speed).\n";
+        "# rest (the game stops where it is, and goes on), menu (the settings menu) and practice (the practice speed).\n"
+        "# high_one and high_two are up and a punch at once: a punch to the face with one button.\n";
     for (unsigned c = 0; c < kBindingCount; ++c) {
         std::string list;
         for (size_t i = 0; i < s.controls[c].size(); ++i) list += (i ? ", " : "") + binding_text(s.controls[c][i]);

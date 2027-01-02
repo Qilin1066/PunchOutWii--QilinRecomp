@@ -25,7 +25,7 @@ public:
     }
 
 private:
-    std::array<Press, kBindingCount - kControlCount> presses_;
+    std::array<Press, kCtlHighLeft - kControlCount> presses_;
 };
 
 // One pass of the main loop: what is pressed of them, done. `menu`: the settings menu (a stand-in in the tests).

@@ -1240,6 +1240,7 @@ void Menu::controls_page() {
     percent("Pointer dead zone", s_.pointer_deadzone, 0, 95);
     percent("Pointer speed (right stick)", s_.pointer_speed, 25, 400);
     ImGui::Checkbox("The left stick as the cross pad", &s_.stick_as_cross);
+    if (s_.stick_as_cross) ImGui::Checkbox("The stick presses one direction at a time (an \"up\" a little off is no dodge)", &s_.stick_one_way);
     ImGui::SameLine();
     ImGui::TextDisabled("(off: only the D-pad dodges, ducks and blocks)");
     ImGui::Checkbox("A Nunchuk in the Wii Remote", &s_.nunchuk);

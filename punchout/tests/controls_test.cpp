@@ -83,6 +83,16 @@ static void watches() {
 
 int main() {
     watches();
+    {  // A high punch with one button, and no input taken from a player who had given it to something else.
+        constexpr uint32_t up = 1u << kCtlUp, one = 1u << kCtlOne, two = 1u << kCtlTwo;
+        check(moves_of(1u << kCtlHighLeft) == (up | one) && moves_of(1u << kCtlHighRight | 1u << kCtlMute) == (up | two) && moves_of(one) == one, "one button is up and a punch");
+        Settings s;
+        std::string why;
+        check(parse_settings("[controls]\none = pad:LB\n", s, why), "a file from before the high punches");
+        check(s.controls[kCtlOne].size() == 1 && s.controls[kCtlHighLeft] == std::vector<Binding>{{Binding::kKey, 0, "A"}} &&
+                  s.controls[kCtlHighRight] == default_settings().controls[kCtlHighRight], "keeps LB for what it gave it to");
+        check(parse_settings("[controls]\nhigh_one =\n", s, why) && s.controls[kCtlHighLeft].empty(), "and one that leaves it unused is heard");
+    }
     // A tap shorter than one look of the remote, whenever it comes within the game's picture.
     {
         unsigned seen = 0, tries = 0;
@@ -135,7 +145,7 @@ int main() {
         } menu;
         Settings s = default_settings();
         const char* const keys[] = {"M", "F7", "F6", "F12", "T", "P", "O", "L"};
-        for (unsigned c = kControlCount; c < kBindingCount; ++c) s.controls[c] = {{Binding::kKey, 0, keys[c - kControlCount]}};
+        for (unsigned c = kControlCount; c < kCtlHighLeft; ++c) s.controls[c] = {{Binding::kKey, 0, keys[c - kControlCount]}};
         s.controls[kCtlPicture].push_back({Binding::kMouse, qilin::host::kPadMouseBack, {}});
         HostKeys host;
         std::string down;

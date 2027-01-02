@@ -18,6 +18,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Keys or buttons of your choice for louder, quieter, a screenshot, the frame times, a pause without the menu, and the menu itself.
 - The sound keeps step with your sound device's own clock. Another sound device or latency chosen in the menu plays at once.
 - The settings menu by controller: LB and RB turn its pages, B closes it or answers a question with no. Its tabs and Close stay in sight while a page scrolls, and a finger can scroll it.
+- A punch to the face with one button: LB and RB (A and S on the keyboard), or inputs of your choice.
+- The left stick presses one direction at a time, so an "up" a little off no longer dodges instead of punching high (Controls page).
 - One control can be put back to its default.
 - Practice speed: the whole game at 50 to 95 percent of its speed, by a tick on the Controls page or a key of your choice, to learn an opponent's moves.
 - The buttons held can be shown over the picture ("Show the buttons held over the picture").

@@ -328,6 +328,7 @@ struct Display::Impl {
     // scan, a second apart, but said once, not every second.
     std::vector<SDL_JoystickID> unopenable;
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
+    bool stick_one_way = false;  // ... one direction at a time
     bool stick_as_cross = true;  // the left stick presses Up/Down/Left/Right too
     bool cursor_hidden = false;
     std::array<std::string, 2> selected;
@@ -1578,7 +1579,7 @@ void Display::sample_held(bool resampling) {
         axis_button(sampled_trigger(p, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, pad.trigger_tap_l), d.trigger_threshold, kPadLT);
         axis_button(sampled_trigger(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, pad.trigger_tap_r), d.trigger_threshold, kPadRT);
         const int x = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_LEFTY);
-        if (d.stick_as_cross) analog |= stick_directions(x, y, d.stick_threshold, pad.analog_held, StickBits{kPadLeft, kPadRight, kPadUp, kPadDown});
+        if (d.stick_as_cross) analog |= (d.stick_one_way ? stick_direction : stick_directions)(x, y, d.stick_threshold, pad.analog_held, StickBits{kPadLeft, kPadRight, kPadUp, kPadDown});
         pad.analog_held = analog;
         held |= analog;
         pointer_stick(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY), d.pointer_deadzone,
@@ -1771,7 +1772,7 @@ void Display::set_input_thresholds(unsigned stick, unsigned trigger, unsigned po
     impl_->trigger_threshold = std::clamp(trigger, 5u, 95u);
     impl_->pointer_deadzone = std::min(pointer, 95u);
 }
-void Display::set_stick_as_cross(bool on) { impl_->stick_as_cross = on; }
+void Display::set_stick_as_cross(bool on, bool one_way) { impl_->stick_as_cross = on, impl_->stick_one_way = one_way; }
 bool Display::cursor_hidden() const { return impl_->cursor_hidden; }
 void Display::set_cursor_hidden(bool hidden) {
     Impl& d = *impl_;

@@ -1144,10 +1144,13 @@ int main(int argc, char** argv) {
         uint32_t pad;
         int key;
     };
-    std::vector<Input> bindings[punchout::kControlCount];
+    std::vector<Input> bindings[punchout::kBindingCount];
+    // (The program's own keys are HostKeys'; the rest plays.)
+    const auto plays = [](unsigned c) { return c < punchout::kControlCount || c >= punchout::kCtlHighLeft; };
     const auto look_up_controls = [&] {
-        for (unsigned c = 0; c < punchout::kControlCount; ++c) {
+        for (unsigned c = 0; c < punchout::kBindingCount; ++c) {
             bindings[c].clear();
+            if (!plays(c)) continue;
             for (const punchout::Binding& b : settings.controls[c]) {
                 int key = -1;
                 if (b.kind == punchout::Binding::kKey && display && (key = display->key_code(b.key.c_str())) < 0) {
@@ -1228,14 +1231,14 @@ int main(int argc, char** argv) {
             if (now >= p.at && now < p.at + 0.2) held |= p.button;
         for (const Press& p : presses2)
             if (now >= p.at && now < p.at + 0.2) held2 |= p.button;
-        for (unsigned c = 0; c < punchout::kControlCount; ++c)
+        for (unsigned c = 0; c < punchout::kBindingCount; ++c)
             for (const Input& in : bindings[c]) {
                 if (in.kind == punchout::Binding::kPad && (held & in.pad)) controls |= 1u << c;
                 if (in.kind == punchout::Binding::kMouse && (held & (in.pad ? in.pad : qilin::host::kPadClick))) controls |= 1u << c;
                 if (in.kind == punchout::Binding::kPad && (held2 & in.pad)) controls2 |= 1u << c;
             }
-        punchout::g_controls.store(controls, std::memory_order_relaxed);
-        punchout::g_controls2.store(controls2, std::memory_order_relaxed);
+        punchout::g_controls.store(punchout::moves_of(controls), std::memory_order_relaxed);
+        punchout::g_controls2.store(punchout::moves_of(controls2), std::memory_order_relaxed);
         punchout::g_player2.store(scripted_player2, std::memory_order_relaxed);
         for (const Point& p : points)
             if (now >= p.at && now < p.at + 0.2) cursor_x = p.x, cursor_y = p.y;
@@ -1398,7 +1401,7 @@ int main(int argc, char** argv) {
         uint32_t controls = 0, controls2 = 0, pressed_again = 0, pressed_again2 = 0;
         int key_count = 0;  // (the keyboard looked at once, not once a key: each asks SDL for the focus)
         const bool* keys = display ? display->keys_down(key_count) : nullptr;
-        for (unsigned c = 0; c < punchout::kControlCount; ++c)
+        for (unsigned c = 0; c < punchout::kBindingCount; ++c)
             for (const Input& in : bindings[c]) {
                 const bool on = in.kind == punchout::Binding::kPad     ? (held & in.pad) != 0
                                 : in.kind == punchout::Binding::kMouse ? (held & (in.pad ? in.pad : qilin::host::kPadClick)) != 0
@@ -1411,6 +1414,8 @@ int main(int argc, char** argv) {
                 if (in.kind == punchout::Binding::kPad && (held2 & in.pad)) controls2 |= 1u << c;  // the same pad buttons
                 if (in.kind == punchout::Binding::kPad && (held2 & again2 & in.pad)) pressed_again2 |= 1u << c;
             }
+        controls = punchout::moves_of(controls), controls2 = punchout::moves_of(controls2);
+        pressed_again = punchout::moves_of(pressed_again), pressed_again2 = punchout::moves_of(pressed_again2);
         if (two == 3 && display) {  // (the second player at the number pad)
             punchout::Control c{};
             static const auto codes = [&] {
@@ -1712,7 +1717,7 @@ int main(int argc, char** argv) {
             else display->set_player_controllers(settings.controller1, player_mode == 1 ? settings.controller2 : "");
             display->set_input_thresholds(settings.stick_threshold, settings.trigger_threshold, settings.pointer_deadzone);
             display->set_rumble_strength(settings.rumble_strength);
-            display->set_stick_as_cross(settings.stick_as_cross);
+            display->set_stick_as_cross(settings.stick_as_cross, settings.stick_one_way);
         }
         punchout::g_nunchuk.store(settings.nunchuk, std::memory_order_relaxed);
         punchout::g_balance_board.store(settings.balance_board, std::memory_order_relaxed);

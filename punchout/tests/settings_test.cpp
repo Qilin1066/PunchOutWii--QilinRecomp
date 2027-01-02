@@ -298,12 +298,13 @@ int main() try {
         s.smaa = true, s.fsr = true, s.sharpness = 35;
         s.sound_device = "Speakers (High Definition Audio Device)", s.sound_latency_ms = 15;
         s.hud_placement = punchout::HudPlacement::custom, s.hud_inset_x = 5, s.hud_inset_y = 25;
-        s.aspect_w = 64, s.aspect_h = 27, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
+        s.aspect_w = 32, s.aspect_h = 10, s.hud = punchout::Hud::middle, s.frame_rate = punchout::FrameRate::unlimited;
         s.low_latency = false, s.match_refresh = false, s.variable_refresh = true, s.performance_overlay = true, s.menu_size = 125, s.menu_language = 3;
         s.texture_dump = true, s.texture_load = false, s.lod_bias = -3, s.true_color = false;
         s.texture_dump_mips = true, s.texture_preload = true, s.window_width = 1600, s.window_height = 900, s.window_x = -1200, s.window_y = 40;
         s.window_maximized = true, s.pause_unfocused = true, s.hide_cursor = punchout::HideCursor::never;
         s.pause_on_disconnect = false, s.pause_asleep = false, s.stick_as_cross = false, s.pointer_speed = 150, s.nunchuk = true, s.balance_board = true;
+        s.input_display = true, s.keep_speed = s.late_read = s.stick_one_way = false, s.practice_speed = 85, s.count_down = 3;
         s.muted = s.mono = s.night_mode = s.phone_rumble = true, s.balance = 60;
         s.brightness = 120, s.contrast = 90, s.gamma = 140, s.saturation = 0, s.colour_aid = host::ColourAid::deutan, s.colour_aid_strength = 40;
         for (unsigned c = 0; c < punchout::kBindingCount; ++c) s.controls[c] = {{Binding::kKey, 0, "Keypad " + std::to_string(c)}};

@@ -62,4 +62,18 @@ inline uint32_t stick_directions(int x, int y, unsigned threshold, uint32_t held
     direction(-fx, bits.left), direction(fx, bits.right), direction(-fy, bits.up), direction(fy, bits.down);
     return out;
 }
+
+// ... as a cross pad that presses one direction at a time: the one the stick is nearest to, and the one held until the
+// stick is ten degrees past the corner between them (a stick's "up" is seldom straight up).
+inline uint32_t stick_direction(int x, int y, unsigned threshold, uint32_t held, StickBits bits) {
+    const float fx = float(x) / 32767.0f, fy = float(y) / 32767.0f;
+    const uint32_t across = fx < 0 ? bits.left : bits.right, along = fy < 0 ? bits.up : bits.down;
+    const uint32_t both = stick_directions(x, y, threshold, held, bits);
+    if (!both) return 0;
+    constexpr float kPast = 1.4281480f;  // tan 55 degrees
+    const float ax = std::fabs(fx), ay = std::fabs(fy);
+    if ((held & across) && !(held & along)) return ay > ax * kPast ? along : across;
+    if ((held & along) && !(held & across)) return ax > ay * kPast ? across : along;
+    return ax > ay ? across : along;
+}
 }  // namespace qilin::host
