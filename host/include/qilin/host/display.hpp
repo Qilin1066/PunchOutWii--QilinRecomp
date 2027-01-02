@@ -111,6 +111,7 @@ public:
     void set_input_thresholds(unsigned stick, unsigned trigger, unsigned pointer);
     void set_rumble_strength(unsigned percent);
     // Whether the left stick presses the cross pad's directions (pad:Up ...) as well as the D-pad.
+    void set_players(int first, int second);  // the players (from 0) whose the two places' controllers are, for their lights
     void set_stick_as_cross(bool on, bool one_way = false);  // one_way: a direction at a time (stick_direction)
     // The system's mouse cursor hidden over the window (or shown again).
     void set_cursor_hidden(bool hidden);

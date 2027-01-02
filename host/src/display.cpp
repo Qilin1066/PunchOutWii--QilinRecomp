@@ -328,6 +328,7 @@ struct Display::Impl {
     // scan, a second apart, but said once, not every second.
     std::vector<SDL_JoystickID> unopenable;
     unsigned stick_threshold = 50, trigger_threshold = 50, pointer_deadzone = 25, rumble_strength = 100;
+    int player_of[2] = {0, 1};  // whose light the controllers at the two places show
     bool stick_one_way = false;  // ... one direction at a time
     bool stick_as_cross = true;  // the left stick presses Up/Down/Left/Right too
     bool cursor_hidden = false;
@@ -1553,7 +1554,7 @@ void Display::sample_held(bool resampling) {
     const Impl::Pad* const first = d.pad_at(0);
     const Impl::Pad* const second = d.pad_at(1);
     for (Impl::Pad& pad : d.pads) {
-        pad.light.show(pad.pad, &pad == first ? 0 : &pad == second ? 1 : -1);
+        pad.light.show(pad.pad, &pad == first ? d.player_of[0] : &pad == second ? d.player_of[1] : -1);
         SDL_Gamepad* p = pad.pad;
         uint32_t held = pad.tapped;
         uint32_t physical_buttons = 0;
@@ -1772,6 +1773,7 @@ void Display::set_input_thresholds(unsigned stick, unsigned trigger, unsigned po
     impl_->trigger_threshold = std::clamp(trigger, 5u, 95u);
     impl_->pointer_deadzone = std::min(pointer, 95u);
 }
+void Display::set_players(int first, int second) { impl_->player_of[0] = first, impl_->player_of[1] = second; }
 void Display::set_stick_as_cross(bool on, bool one_way) { impl_->stick_as_cross = on, impl_->stick_one_way = one_way; }
 bool Display::cursor_hidden() const { return impl_->cursor_hidden; }
 void Display::set_cursor_hidden(bool hidden) {

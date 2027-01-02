@@ -1718,6 +1718,8 @@ int main(int argc, char** argv) {
             else display->set_player_controllers(settings.controller1, player_mode == 1 ? settings.controller2 : "");
             display->set_input_thresholds(settings.stick_threshold, settings.trigger_threshold, settings.pointer_deadzone);
             display->set_rumble_strength(settings.rumble_strength);
+            // (One player: every controller is theirs. Player one at the keyboard: the first controller is player two's.)
+            display->set_players(settings.second_player == 2 ? 1 : 0, settings.second_player == 1 ? 1 : 0);
             display->set_stick_as_cross(settings.stick_as_cross, settings.stick_one_way);
         }
         punchout::g_nunchuk.store(settings.nunchuk, std::memory_order_relaxed);
