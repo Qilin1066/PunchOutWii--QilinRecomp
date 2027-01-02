@@ -58,6 +58,7 @@
 #include <set>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <bit>
 #include <system_error>
 #include <string>
@@ -2618,7 +2619,7 @@ struct Renderer::Impl {
             auto old = textures.find(c.texture);
             if (old != textures.end()) s.garbage.push_back(old->second);
             textures[c.texture] = {obtain_copy(w, h, kCopied), kCopied, 0};
-            if (!picture) copied.push_back({c.texture, frames});
+            if (!picture) copied.push_back({c.texture, frames}), copied_to[c.dest] = c.texture;
             target = &textures[c.texture].image;
         }
         host::transition(cmd, target->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -2928,9 +2929,83 @@ struct Renderer::Impl {
                     double(c.upload_ns) / 1e6, double(c.wait_ns) / 1e6, stall_ms - stall_before, f.draws.size(), f.copies.size());
         }
     }
+    // ---- pictures left out (Renderer::leave_out; Billy Hatcher's)
+    std::vector<gx::Texture> late_textures;           // made by frames that weren't drawn: uploaded before the next that is
+    std::unordered_set<int32_t> never_made;           // copies whose texture went on under another name: their release is no fault
+    std::unordered_map<uint32_t, int32_t> copied_to;  // the texture of the last copy to each address
+
+    bool leave_out(gx::Frame& f) {
+        if (held || keep_replay || f.captured || in_pass || fsr3_div > 0 || !frames || f.packets.empty() || wanted_samples != samples) return false;
+        const gx::Packet& end = f.packets.back();
+        if (end.kind != gx::Packet::kCopy || !f.copies[end.index].to_xfb) return false;
+        const gx::Copy& last = f.copies[end.index];
+        // (The next frame starts from what this one's end cleared: nothing of this one may show in it.)
+        // (Its depth a fight leaves as it is: the next frame begins with depth of its own, whichever was there.)
+        if (!last.clear || !last.clear_color) return false;
+        const VkRect2D cleared = efb_rect(last.src);
+        if ((owed_color && !covers(cleared, efb_rect(owed_color->src))) || (last.clear_depth && owed_depth && !covers(cleared, efb_rect(owed_depth->src)))) return false;
+        // What later frames may sample of it: each copy to an address copied to before at the same size is that one
+        // again, under its new name.
+        for (const gx::Packet& pk : f.packets) {
+            if (pk.kind != gx::Packet::kCopy || pk.index == end.index) continue;
+            const gx::Copy& c = f.copies[pk.index];
+            if (c.to_xfb) return false;
+            const auto before = copied_to.find(c.dest);
+            const auto it = before == copied_to.end() ? textures.end() : textures.find(before->second);
+            if (it == textures.end() || it->second.usage != kCopied || it->second.image.width != std::max(1u, c.dest_width * scale) ||
+                it->second.image.height != std::max(1u, c.dest_height * scale))
+                return false;
+        }
+        for (const gx::Packet& pk : f.packets) {
+            if (pk.kind != gx::Packet::kCopy || pk.index == end.index) continue;
+            const gx::Copy& c = f.copies[pk.index];
+            int32_t& id = copied_to[c.dest];
+            if (id == c.texture) continue;
+            const auto it = textures.find(id);
+            auto image = it->second;
+            textures.erase(it);
+            never_made.insert(id);
+            if (const auto old = textures.find(c.texture); old != textures.end()) slots[slot].garbage.push_back(old->second), textures.erase(old);
+            textures.emplace(c.texture, image);
+            copied.push_back({c.texture, frames});
+            id = c.texture;
+        }
+        for (gx::Texture& t : f.textures) late_textures.push_back(std::move(t));
+        f.textures.clear();
+        for (const int32_t id : f.released) {
+            gx::copy_gone(id);
+            if (never_made.erase(id)) continue;
+            if (std::erase_if(late_textures, [id](const gx::Texture& t) { return t.id == id; })) continue;
+            const auto it = textures.find(id);
+            if (it == textures.end()) rt::fatal(nullptr, "render: texture %d released but never made", id);
+            slots[slot].garbage.push_back(it->second);
+            textures.erase(it);
+        }
+        f.released.clear();
+        if (lazy) {
+            owed_color = last, owed_color->clear_depth = false;
+            if (last.clear_depth) owed_depth = last, owed_depth->clear_color = owed_depth->clear_alpha = false;
+        } else {
+            one_time([&](VkCommandBuffer cmd) {
+                barrier(cmd);
+                begin_efb(cmd);
+                clear_now(cmd, last);
+                end_efb(cmd);
+            });
+        }
+        return true;
+    }
+    // The textures of frames left out, before the next one drawn.
+    void upload_late() {
+        if (late_textures.empty()) return;
+        std::vector<gx::Texture> late = std::exchange(late_textures, {});
+        one_time([&](VkCommandBuffer cmd) { upload(cmd, slots[0], late); });
+    }
+
     void render_frame(gx::Frame& f) {
         finish_boot_ubers();
         apply_msaa();
+        upload_late();
         if (!keep_replay) discard_held();  // returning to frames as they come ends the history
         collect_specialized();
         // Pictures between frames read the slots' buffers, sets and images: none may be left drawing.
@@ -3269,6 +3344,7 @@ struct Renderer::Impl {
         for (int32_t id : f.released) {
             gx::copy_gone(id);
             auto it = textures.find(id);
+            if (it == textures.end() && never_made.erase(id)) continue;
             if (it == textures.end()) rt::fatal(nullptr, "render: texture %d released but never made", id);
             s.garbage.push_back(it->second);
             textures.erase(it);
@@ -4204,6 +4280,11 @@ void Renderer::save_now() {
 bool Renderer::kept_copied() const { return impl_->kept_local_vertices.size && impl_->kept_local_indices.size; }
 Renderer::~Renderer() { impl_->destroy(); }
 void Renderer::lose_device(LoseAt at) { impl_->lose_at = at; }
+bool Renderer::leave_out(gx::Frame& frame) {
+    if (!impl_->leave_out(frame)) return false;
+    gx::recorder_stats().left_out.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 void Renderer::render(gx::Frame& frame) {
     const uint64_t t0 = gx::now_ns();
     impl_->render(frame);

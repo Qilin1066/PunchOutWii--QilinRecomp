@@ -1488,6 +1488,7 @@ void Menu::display_page() {
     ImGui::BeginDisabled(s_.frame_rate != FrameRate::original);
     ImGui::Checkbox("Read the controls as late as the frame allows (a punch is seen sooner)", &s_.late_read);
     ImGui::EndDisabled();
+    ImGui::Checkbox("Keep the game's speed on a slow graphics card (some pictures are left out)", &s_.keep_speed);
     // (Billy Hatcher's: with vsync the display keeps at most one frame queued behind the one shown.)
     ImGui::BeginDisabled(!display_.gpu().present_wait);
     ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency);
@@ -1659,7 +1660,7 @@ void Menu::display_page() {
         plain_colours(s_);
         s_.look = d.look, s_.scanlines = d.scanlines, s_.mask = d.mask, s_.scale = d.scale, s_.anisotropy = d.anisotropy;
         s_.msaa = d.msaa, s_.fsr3 = d.fsr3, s_.fsr3_frame_generation = d.fsr3_frame_generation, s_.lod_bias = d.lod_bias;
-        s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.late_read = d.late_read, s_.frame_rate = d.frame_rate;
+        s_.true_color = d.true_color, s_.vsync = d.vsync, s_.low_latency = d.low_latency, s_.late_read = d.late_read, s_.keep_speed = d.keep_speed, s_.frame_rate = d.frame_rate;
         s_.frame_rate_hz = d.frame_rate_hz, s_.menu_size = d.menu_size;
         s_.performance_overlay = d.performance_overlay, s_.match_refresh = d.match_refresh, s_.variable_refresh = d.variable_refresh;
         s_.hide_cursor = d.hide_cursor, s_.pause_unfocused = d.pause_unfocused;

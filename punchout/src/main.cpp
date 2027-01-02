@@ -50,6 +50,7 @@
 #include "interp.hpp"
 #include "limits.hpp"
 #include "phone.hpp"
+#include "picture_skip.hpp"
 #include "prompt.hpp"
 #include "pad_news.hpp"
 #include "host_keys.hpp"
@@ -518,6 +519,7 @@ private:
 // last saw them. On the main thread.
 static uint64_t g_pictures_shown = 0;
 static punchout::interp::BetweenLoad g_between_load;
+static punchout::SlowCard g_slow_card;  // ... and, without those, with the game's own (picture_skip.hpp)
 static double g_between_ms = 0;  // the GPU's time for them in the last second, for each of the game's frames
 static struct {
     const punchout::Renderer* renderer = nullptr;  // (null: nothing to watch)
@@ -554,18 +556,22 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
     // Per frame over the last second: the game's recording, the main thread's
     // drawing, the GPU's own time, and waiting to present.
     struct Totals {
-        uint64_t frames, record, rendered, render, gpu_ns, gpu_timed;
+        uint64_t frames, record, rendered, render, gpu_ns, gpu_timed, left_out;
     };
     const punchout::gx::RecorderStats& g = punchout::gx::recorder_stats();
     const auto rd = [](const std::atomic<uint64_t>& v) { return v.load(std::memory_order_relaxed); };
-    const Totals now{rd(g.frames), rd(g.record_ns), rd(g.rendered), rd(g.render_ns), rd(g.gpu_ns), rd(g.gpu_timed)};
+    const Totals now{rd(g.frames), rd(g.record_ns), rd(g.rendered), rd(g.render_ns), rd(g.gpu_ns), rd(g.gpu_timed), rd(g.left_out)};
     static Totals last = now;
     const auto per = [](uint64_t a, uint64_t b, uint64_t n) { return n ? double(a - b) / 1e6 / double(n) : 0.0; };
     const double record = per(now.record, last.record, now.frames - last.frames);
     const double draw = per(now.render, last.render, now.rendered - last.rendered);
     const double gpu_ms = per(now.gpu_ns, last.gpu_ns, now.gpu_timed - last.gpu_timed);
-    const unsigned frames_drawn = unsigned(now.rendered - last.rendered);
+    const unsigned frames_drawn = unsigned(now.rendered - last.rendered), left_out = unsigned(now.left_out - last.left_out);
     last = now;
+    static unsigned left_out_sum = 0;
+    left_out_sum += left_out;
+    if (const bool was = g_slow_card.slow(); g_slow_card.second(frames_drawn + left_out, left_out, gpu_ms, 1e9 / punchout::interp::tick_ns()) && !was)
+        qilin::rt::log("the graphics card can't keep up with the game (%u frames in the last second, %.1f ms each): pictures are left out where it is behind (keep_speed)", frames_drawn, gpu_ms);
     watch_between_load(frames_drawn, gpu_ms);
     if (punchout::phone::look())
         qilin::rt::log(punchout::phone::hot() ? "the phone is hot (thermal status %d): only the game's own frames for now" : "the phone has cooled (thermal status %d)", punchout::phone::thermal_status());
@@ -607,6 +613,7 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
         menu->set_frame_details(std::move(lines));
     }
     if (++seconds % 5) return;
+    if (left_out_sum) rt::log("  %u pictures left out (keep_speed)", std::exchange(left_out_sum, 0u));
     const auto ft = display ? display->frame_times().summary() : qilin::host::FrameTimes::Summary{};
     if (ft.frames)
         rt::log("  frame times (last %.0f s): %.1f fps (%.2f ms), 1%% low %.1f fps, 0.1%% low %.1f fps, worst %.1f ms; waiting to present %.2f ms a frame",
@@ -2093,6 +2100,12 @@ int main(int argc, char** argv) {
 #endif
         bool frame_came = false;
         main_doing("waiting for the game's frame, or drawing it");
+        // PUNCHOUT_LEAVE_OUT=1: pictures left out wherever a newer one waits, 0: none (tests).
+        static const int leave_asked = [] { const char* e = std::getenv("PUNCHOUT_LEAVE_OUT"); return e && *e ? int(*e != '0') : -1; }();
+        static punchout::PictureSkip picture_skip;
+        static std::unordered_map<uint32_t, bool> fb_left_out;  // the frame buffers whose last frame wasn't drawn: theirs is an older picture
+        const bool leaving = !between && !punchout::replay() && (leave_asked >= 0 ? leave_asked == 1 : settings.keep_speed && g_slow_card.slow());
+        punchout::gx::set_frames_ahead(leaving ? punchout::PictureSkip::kFramesAhead : 2);
         // Draw what the guest recorded, then show what VI shows.
         looked_ns = clock_ns();
         for (int i = 0; i < 2; ++i)  // what's queued (two at most), then on to showing
@@ -2111,6 +2124,19 @@ int main(int argc, char** argv) {
                     beat.frame(ended_ns, punchout::interp::tick_ns()), frame_came = true;
                     continue;
                 }
+                const auto note_left_out = [&](bool left) {
+                    for (const auto& c : f->copies)
+                        if (c.to_xfb) fb_left_out[c.dest & 0x1FFFFFFFu] = left;
+                };
+                if (picture_skip.leave_out(leaving, punchout::gx::frames_waiting()) && renderer->leave_out(*f)) {
+                    picture_skip.left_out();
+                    note_left_out(true);
+                    punchout::gx::recycle_frame(std::move(f));
+                    --i;
+                    continue;
+                }
+                picture_skip.drawn();
+                note_left_out(false);
                 renderer->render(*f);
                 punchout::latency::frame_drawn(drawn_serial);
                 punchout::frame_drawn(drawn_serial);
@@ -2176,6 +2202,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (vi_new) vi_xfb = xfb, vi_h = h;
+        if (vi_new && !between && fb_left_out[xfb & 0x1FFFFFFFu]) continue;  // (left out: the picture there is stays)
         // Pictures between frames (Mario Kart's pacing): one a pass, each at the phase of the
         // moment it will be seen, from the frame before (just above 0) to the newest (1, a tick
         // after it came). Not while VI shows nothing or before a frame is held: then, and at the

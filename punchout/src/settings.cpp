@@ -632,6 +632,8 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 if (!boolean(s.true_color)) return false;
             } else if (name == "vsync") {
                 if (!boolean(s.vsync)) return false;
+            } else if (name == "keep_speed") {
+                if (!boolean(s.keep_speed)) return false;
             } else if (name == "late_read") {
                 if (!boolean(s.late_read)) return false;
             } else if (name == "low_latency") {
@@ -703,7 +705,7 @@ bool parse_lines(const std::string& raw, Settings& out, std::vector<std::string>
                 else return fail("hide_cursor is idle, always or never");
             } else {
                 return fail("[display] has no '" + name +
-                            "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask brightness contrast gamma saturation colour_aid colour_aid_strength internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency late_read frame_rate menu_size menu_language gpu "
+                            "' (fullscreen monitor aspect hud hud_placement hud_inset_x hud_inset_y scaling smooth smaa fsr sharpness look scanlines mask brightness contrast gamma saturation colour_aid colour_aid_strength internal_scale anisotropy msaa fsr3 fsr3_frame_generation texture_lod_bias true_color vsync low_latency late_read keep_speed frame_rate menu_size menu_language gpu "
                             "performance_overlay match_refresh variable_refresh texture_dump texture_load texture_dump_mips texture_preload window_width "
                             "window_height window_x window_y window_maximized pause_unfocused hide_cursor)");
             }
@@ -927,6 +929,9 @@ std::string settings_text(const Settings& s) {
         "# late_read: with frame_rate original, the game reads the controls as late in each frame as its work\n"
         "# allows, so a punch is on the screen sooner. false: at the frame's start, as on the console.\n"
         "late_read = " + b(s.late_read) + "\n"
+        "# keep_speed: where the graphics card can't draw all of the game's 60 pictures a second, some are left\n"
+        "# out and the game keeps its speed. false: every picture is drawn and the game slows down.\n"
+        "keep_speed = " + b(s.keep_speed) + "\n"
         "# Pictures a second: original (the game's own 60, each shown as it comes), display (pictures drawn\n"
         "# between the game's frames, one for each refresh of a faster display), unlimited (as fast as they\n"
         "# draw, without vsync) or a number of your own, 61-1000 (with vsync no more than the display's). All\n"

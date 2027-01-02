@@ -125,6 +125,7 @@ struct Settings {
     int lod_bias = 0;                 // texture_lod_bias in quarters (-8 to 8: -2 to +2), added to each mipmapped texture's own
     bool true_color = true;           // 24-bit colour; false: the console's 18 bits, dithered (Original comparison)
     bool vsync = true;                // at the display's refresh (no tearing); off: the lowest latency
+    bool keep_speed = true;          // pictures left out where the graphics card is too slow for all of them (picture_skip.hpp)
     bool late_read = true;           // the game reads the controls as late in its frame as its work allows (prompt.hpp)
     bool low_latency = true;          // with vsync: at most one frame waiting for the display
     FrameRate frame_rate = FrameRate::original;  // above 60: pictures between the game's frames (off by default)

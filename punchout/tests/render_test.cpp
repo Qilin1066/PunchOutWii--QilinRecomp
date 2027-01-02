@@ -3278,6 +3278,57 @@ void depth_ranges(Target& t, Stream& st) {
 
 // The console samples 7/12 = 0.583 into a pixel (observed), the host half way: a quad from 0.54 covers its first pixel, one from
 // 0.62 doesn't. In a small view as in a large one: the shift is in pixels.
+// A frame left out (Renderer::leave_out): nothing of it is drawn, the picture before stays, a later frame that samples a
+// texture it copied finds the one copied before at that address, one it brought is there, and the next starts cleared.
+void picture_left_out(Target& t, Stream& st) {
+    constexpr uint32_t kCopy = 0x009A0000u, kNew = 0x009C0000u;
+    std::memset(guest(kNew), 0xFF, 64 * 64);
+    const auto frame = [&](uint32_t colour, bool brings = false) {
+        stream_begin(st);
+        stream_quad(st, 0, 0, 640, 528, -0.5f, colour);
+        if (brings) st.texture(kNew, 64, 64, 1), stream_quad(st, 0, 0, 64, 64, -0.4f, 0xFFFFFFFFu, true);
+        st.bp(0x49, 100u | (200u << 10)), st.bp(0x4A, 63u | (63u << 10)), st.bp(0x4B, kCopy >> 5), st.bp(0x4D, 8);
+        st.bp(0x52, 12u << 3);  // RGBA8, 64x64
+        st.end_frame();
+        st.send();
+    };
+    const auto leave = [&] {
+        auto f = gx::next_frame(0);
+        const bool left = f && t.renderer.leave_out(*f);
+        if (f && !left) t.renderer.render(*f);
+        if (f) gx::recycle_frame(std::move(f));
+        return left;
+    };
+    frame(0xFF0000FFu);
+    t.shown();
+    frame(0x00FF00FFu, true);
+    bool left = leave();
+    frame(0x00FFFFFFu);
+    left &= leave();
+    const auto kept = t.read(t.renderer.xfb(kXfb));
+    stream_begin(st);
+    st.texture(kCopy, 64, 64, 6);
+    stream_quad(st, 0, 0, 320, 264, -0.9f, 0xFFFFFFFFu, true);  // (farther than the frames left out drew)
+    st.texture(kNew, 64, 64, 1);
+    stream_quad(st, 400, 0, 500, 100, -0.9f, 0x8040C0FFu, true);
+    st.end_frame();
+    st.send();
+    const auto px = t.shown();
+    const uint8_t *before = at(kept, 300, 300), *copied = at(px, 100, 100), *brought = at(px, 450, 50), *rest = at(px, 500, 400);
+    check(left && near(before, 255, 0, 0) && near(copied, 255, 0, 0) && near(brought, 0x80, 0x40, 0xC0) && near(rest, 0, 0, 0),
+          std::string("frames left out: the picture before stays ") + rgb(before) + ", their copy is the one before " + rgb(copied) + ", a texture they brought is there " +
+              rgb(brought) + ", the next starts cleared " + rgb(rest) + (left ? "" : " (not left out)"));
+    frame(0x0000FFFFu);
+    const auto after = t.shown();
+    check(near(at(after, 300, 300), 0, 0, 255), std::string("... and the next one is drawn as ever ") + rgb(at(after, 300, 300)));
+    // A copy to a place no frame drawn copied to, and an end that clears nothing: those are drawn.
+    stream_begin(st);
+    stream_quad(st, 0, 0, 640, 528, -0.5f, 0xFFFF00FFu);
+    st.bp(0x49, 0), st.bp(0x4A, 31u | (31u << 10)), st.bp(0x4B, 0x009E0000u >> 5), st.bp(0x4D, 4), st.bp(0x52, 12u << 3);
+    st.end_frame();
+    st.send();
+    check(!leave() && near(at(t.read(t.renderer.xfb(kXfb)), 300, 300), 255, 255, 0), "a frame with the first copy to a place is drawn");
+}
 void pixel_centre(Target& t, Stream& st) {
     if (t.renderer.msaa() > 1) return;  // (many samples a pixel: no yes or no)
     stream_begin(st);
@@ -3648,6 +3699,7 @@ int main(int argc, char** argv) {
         copy_true_color(t, st);
         pixel_formats(t, st);
         depth_ranges(t, st);
+        picture_left_out(t, st);
         pixel_centre(t, st);
         clip_rounding(t, st);
         Gx plain;

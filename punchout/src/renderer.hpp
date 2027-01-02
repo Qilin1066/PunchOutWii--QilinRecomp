@@ -31,6 +31,9 @@ public:
 
     // Draw a frame's work (submitted to the GPU on return).
     void render(gx::Frame& frame);
+    // A frame that isn't to be drawn (picture_skip.hpp): only what later frames need of it is taken over, and the
+    // picture before stays. False, with nothing done, where a later frame would show the difference: render it then.
+    bool leave_out(gx::Frame& frame);
     // For pictures between frames (interp.hpp; docs/enhancements.md, as Mario Kart's renderer).
     // render_held: render(), and the frame is kept (with the one before it; the one before
     // that goes back to the recorder). Its own picture is xfb()'s as ever.

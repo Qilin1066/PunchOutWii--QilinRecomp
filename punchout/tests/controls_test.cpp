@@ -7,6 +7,7 @@
 #include "host_keys.hpp"
 #include "input.hpp"
 #include "pad_news.hpp"
+#include "picture_skip.hpp"
 #include "prompt.hpp"
 #include "settings.hpp"
 
@@ -164,6 +165,20 @@ int main() {
         int longer = 0;
         while (r.wait() == 0 && longer < 100000) r.frame(true, 2 * kMs, kPeriod), ++longer;
         check(frames >= 600 && longer >= 2 * frames - 120, "a picture too late: given up for ten seconds, then for longer");
+    }
+    // A graphics card too slow for every picture.
+    {
+        SlowCard card;
+        for (int i = 0; i < 60; ++i) (void)card.second(60, 0, 15.0, 60);
+        for (int i = 0; i < 60; ++i) (void)card.second(30, 0, 4.0, 60);
+        check(!card.slow(), "a card that keeps up, and a scene the game itself draws at half its rate, are not slow");
+        int seconds = 0;
+        while (!card.second(45, 0, 22.0, 60) && seconds < 100) ++seconds;
+        check(seconds == 4 && card.second(60, 20, 22.0, 60), "one that draws 45 of 60 is, after five seconds, and stays so");
+        PictureSkip skip;
+        unsigned drawn = 0;
+        for (int i = 0; i < 40; ++i) skip.leave_out(true, 1) ? skip.left_out() : (skip.drawn(), void(++drawn));
+        check(drawn == 10 && !skip.leave_out(true, 0) && !skip.leave_out(false, 2), "one picture of four at the least, and every one with none waiting");
     }
     // The second player at the number pad has every button a fight needs.
     {

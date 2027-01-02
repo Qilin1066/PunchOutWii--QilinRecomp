@@ -1314,6 +1314,21 @@ static void drop_texture_images(Frame& frame) {
         if (t.made && g_images.drop) g_images.drop(g_images.owner, t);
 }
 
+static size_t g_frames_ahead = 2;  // (under g_queue_lock)
+void set_frames_ahead(unsigned frames) {
+    bool more = false;
+    {
+        std::lock_guard l(g_queue_lock);
+        more = frames > g_frames_ahead;
+        g_frames_ahead = std::max(frames, 1u);
+    }
+    if (more) g_queue_cv.notify_all();
+}
+unsigned frames_waiting() {
+    std::lock_guard l(g_queue_lock);
+    return unsigned(g_queue.size());
+}
+
 void submit(std::unique_ptr<Frame> frame) {
     if (!frame->textures.empty()) {
         std::lock_guard l(g_images_lock);
@@ -1327,9 +1342,9 @@ void submit(std::unique_ptr<Frame> frame) {
         kept_geometry().done(frame->kept_number);
         return;
     }
-    // Two frames ahead at most: the CPU waits, as it does on a full FIFO.
+    // Two frames ahead at most (set_frames_ahead): the CPU waits, as it does on a full FIFO.
     const uint64_t t0 = now_ns();
-    g_queue_cv.wait(l, [] { return g_queue.size() < 2 || !g_rendering || g_alone; });
+    g_queue_cv.wait(l, [] { return g_queue.size() < g_frames_ahead || !g_rendering || g_alone; });
     g_stats.wait_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
     g_queue.push_back(std::move(frame));
     g_queue_cv.notify_all();

@@ -502,6 +502,10 @@ void submit(std::unique_ptr<Frame> frame);
 // given; called under the queue's lock, on the waiting thread) says so: the main thread waits for
 // a frame or VI's next retrace, whichever comes first (wake_frame_waiter).
 std::unique_ptr<Frame> next_frame(unsigned timeout_ms, bool (*stop)() = nullptr);
+// How many frames may wait for the renderer before submit does (two at first; more while some are left out:
+// picture_skip.hpp), and how many wait now.
+void set_frames_ahead(unsigned frames);
+unsigned frames_waiting();
 // Has next_frame's waiter look at its `stop` again (VI's retrace: video.cpp).
 void wake_frame_waiter();
 // Give a drawn frame back, so the recorder reuses its memory: a fight frame's

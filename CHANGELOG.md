@@ -21,6 +21,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - One control can be put back to its default.
 - A count of up to five seconds before the game goes on after the menu or a pause, if you like ("Count down before the game goes on").
 - When a controller went away and comes back, the game goes on by itself. Who a joining controller plays for is said on the screen.
+- On a graphics card too slow for all of the game's pictures, some are left out and the game keeps its speed ("Keep the game's speed on a slow graphics card" on the Display page).
 - "21:9" is exactly 21:9.
 - A command the graphics side doesn't know no longer ends the game.
 - Touch controls: a thumb just beside a button counts for it, one trembling at its edge holds it, and the shortest taps count.
