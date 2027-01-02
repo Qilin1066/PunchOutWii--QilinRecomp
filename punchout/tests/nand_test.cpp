@@ -421,6 +421,16 @@ int main(int argc, char** argv) {
         pending.clear();
         std::ifstream in(own, std::ios::binary);
         check(last_callback_result == 0 && std::string(std::istreambuf_iterator<char>(in), {}) == "opened", "replaces it");
+        in.close();
+        // Opened in place to read and write, as the game opens its save at every start: refused, it stood still.
+        fs::permissions(own, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove);
+        check(call("NANDOpen", path, info, 1) == 0 && call("NANDClose", info) == 0 && (fs::status(own).permissions() & fs::perms::owner_write) == fs::perms::none,
+              "a read-only save opened to read stays as it is");
+        std::memcpy(rt::guest_ptr(buffer + 64), "placed", 6);
+        check(call("NANDOpen", path, info, 3) == 0 && call("NANDWrite", info, buffer + 64, 6) == 6 && call("NANDClose", info) == 0,
+              "a read-only save opened in place to read and write");
+        std::ifstream again(own, std::ios::binary);
+        check(std::string(std::istreambuf_iterator<char>(again), {}) == "placed", "and written");
     }
     {
         // Another region's disc (the USA's, an unchecked build): told its own home, its files kept in

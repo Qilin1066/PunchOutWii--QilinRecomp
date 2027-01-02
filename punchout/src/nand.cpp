@@ -581,6 +581,15 @@ int32_t do_open(const std::string& path, uint32_t info, uint32_t mode, bool safe
         open_error = errno;
         return f != nullptr;
     });
+    // A read-only save (one copied from a disc or an archive) opened in place, as this game does at its start: made the
+    // game's to write, as the copy above is. Refused, the game stood still on a black picture at every start.
+    if (!f && !safe && mode != 1)
+        if (const fs::perms now = fs::status(open_path, ec).permissions(); !ec && (now & fs::perms::owner_write) == fs::perms::none) {
+            fs::permissions(open_path, fs::perms::owner_write, fs::perm_options::add, ec);
+            errno = 0;
+            if (!ec) f = open_save(open_path, "r+b"), open_error = errno, held = held && !f;
+            if (f) rt::log("saves: %s was read-only: made writable", qilin::utf8_path(p).c_str());
+        }
     if (!f && held) {
         if (safe) fs::remove(open_path, ec);
         return held_too_long();

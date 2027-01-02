@@ -13,6 +13,9 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 
 - A punch is on the screen about a frame sooner: each picture is shown as soon as it is done, and the spare time of each frame passes before the game reads the controls, not after ("Read the controls as late as the frame allows" on the Display page turns the second off, "Low latency" the first).
 - Motion is even: about every two seconds one of the game's pictures used to stay on the screen twice as long.
+- Head-to-Head: the split-screen fight has pictures between the game's frames too, on displays faster than 60 Hz.
+- The ring's first moment no longer hangs for about a quarter of a second as a fight begins.
+- Wide pictures (21:9 and wider): the bars under Back, Fight and Options in the menus reach the picture's sides instead of ending short of them.
 - Wide pictures (21:9 and wider): a boxer's portrait no longer jumps away from its stamina bar when a punch lands.
 - The quickest taps count: a button pressed and let go within a moment, or pressed twice in quick succession, was lost or counted once.
 - Second player on the keyboard's number pad, for Head-to-Head without a controller (Controls, Second player).
@@ -42,6 +45,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - Touch controls: a thumb just beside a button counts for it, one trembling at its edge holds it, and the shortest taps count.
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - Windows: saving works in a data folder with a long path; every save after the first was refused there.
+- A save marked read-only (copied from a disc or an archive) no longer leaves the game on a black picture at its start.
 - "Copy the save to a folder" works in a data folder with a long path.
 - Closing the game, or "Restore and restart", in the middle of a save lets the game finish the save first, paused or not.
 - Android: uninstalling the app offers to keep its saves.
