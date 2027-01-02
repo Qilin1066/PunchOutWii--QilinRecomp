@@ -462,13 +462,16 @@ if(QILIN_HOST)
     add_test(NAME punchout_render_test_msaa COMMAND punchout_render_test)
     set_tests_properties(punchout_render_test_msaa PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "PUNCHOUT_MSAA=4")
     # What reads the depth and the constant alpha, as on a GPU without dual-source blending (many phones).
+    # And with every piece of graphics memory full of a strange value when it is given out: what is read unwritten shows.
+    add_test(NAME punchout_render_test_strange_memory COMMAND punchout_render_test)
+    set_tests_properties(punchout_render_test_strange_memory PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1500 ENVIRONMENT "QILIN_STRANGE_MEMORY=1")
     add_test(NAME punchout_no_dual_source_test COMMAND punchout_render_test --no-dual-source-test)
     set_tests_properties(punchout_no_dual_source_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "PUNCHOUT_MSAA=4")
     # Their renderer keeps compiled pipelines in the data folder: a folder of each test's own, not the player's.
     foreach(t punchout_render_test punchout_render_test_scaled_copy punchout_render_test_short_of_memory
               punchout_render_test_short_of_memory_copies punchout_render_test_lost_device
               punchout_render_test_fsr3 punchout_render_test_ubershader punchout_render_test_specialized
-              punchout_render_test_full_vertices punchout_render_test_msaa punchout_no_dual_source_test)
+              punchout_render_test_full_vertices punchout_render_test_msaa punchout_render_test_strange_memory punchout_no_dual_source_test)
         set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "PUNCHOUT_SAVE_DIR=${CMAKE_CURRENT_BINARY_DIR}/test-data/${t}")
     endforeach()
     add_test(NAME punchout_pack_test COMMAND punchout_render_test --pack-test)  # (texture packs: names, PNG files, dumps, replacements; no GPU)

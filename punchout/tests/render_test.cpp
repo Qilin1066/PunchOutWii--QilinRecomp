@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -33,6 +34,7 @@
 #include "fsr3_inputs.hpp"
 #include "qilin/host/image.hpp"
 #include "qilin/host/vulkan.hpp"
+#include "../../host/tests/strange_memory.hpp"
 #include "qilin/rt/system.hpp"
 
 // The renderer's pictures between frames ask whether the tagged matrix loader is in the build
@@ -55,9 +57,10 @@ unsigned env_msaa() {
     return e ? unsigned(std::clamp(std::atoi(e), 1, 8)) : 1u;
 }
 
+std::function<void()> g_read_again;  // (Target's: says whether the picture of the first failed check is the same read again)
 void check(bool ok, const std::string& what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str());
-    if (!ok) ++g_failures;
+    if (!ok && ++g_failures == 1 && g_read_again) g_read_again();
 }
 
 uint32_t f2u(float f) {
@@ -182,11 +185,52 @@ void quad(Gx& g, float x0, float y0, float x1, float y1, float z, uint8_t r, uin
          tex);
 }
 
+// What a test gives the GPU and waits for, as the renderer gives its frames (host::queue_submit): Windows refuses a
+// submission while other programs fill the card, nothing of it has run then, and a test that didn't look found
+// whatever the memory it read held before: "wrong" pixels that came and went with the PC's other work.
+void run_commands(const host::Gpu& gpu, VkCommandBuffer cmd) {
+    VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};  // (what it wrote, for the CPU)
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+    vkCmdPipelineBarrier2(cmd, &di);
+    host::check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer (the test's)");
+    VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    cbi.commandBuffer = cmd;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
+    host::queue_submit(gpu, si, VK_NULL_HANDLE);
+    host::check(vkQueueWaitIdle(gpu.queue), "vkQueueWaitIdle (the test's)");
+}
+// The buffer a picture is read into, full of a colour nothing draws, so that one never written shows.
+constexpr uint8_t kUnread = 0xA5;
+bool unread(const host::Buffer& b, size_t bytes) {
+    const auto* const p = static_cast<const uint8_t*>(b.mapped);
+    return std::all_of(p, p + bytes, [](uint8_t v) { return v == kUnread; });
+}
+// Said after the first failed check: the same picture read once more. The same pixels again: they are in the image, so
+// the drawing (or the driver's image) was at fault. Others: the reading was, or the GPU hadn't finished. And how
+// full the card was, other programs' share too.
+void say_memory(const host::Gpu& gpu) {
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &budget};
+    vkGetPhysicalDeviceMemoryProperties2(gpu.physical, &mp);
+    for (uint32_t i = 0; i < mp.memoryProperties.memoryHeapCount; ++i)
+        if (mp.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            std::printf("     graphics memory: %llu MB used here, %llu MB to be had with what other programs hold, %llu MB in all\n",
+                        static_cast<unsigned long long>(budget.heapUsage[i] >> 20), static_cast<unsigned long long>(budget.heapBudget[i] >> 20),
+                        static_cast<unsigned long long>(mp.memoryProperties.memoryHeaps[i].size >> 20));
+}
+
 // The Vulkan side: render each frame the recorder hands over, read the XFB back.
 struct Target {
     host::Gpu& gpu;
     punchout::Renderer renderer;
     Target(host::Gpu& g, unsigned scale = 1) : gpu(g), renderer(g, scale, 1, env_msaa()) {}
+    ~Target() { g_read_again = nullptr; }
+    Target(const Target&) = delete;
+    Target& operator=(const Target&) = delete;
 
     std::vector<uint8_t> finish(Gx& g, bool clear_after = true) {
         g.BP(0x49, 0), g.BP(0x4A, 639u | (527u << 10));
@@ -215,6 +259,7 @@ struct Target {
     }
     // The frames recorded are drawn, and the frame buffer read back.
     std::vector<uint8_t> shown(bool hold = false) {
+        g_read_again = nullptr;  // (the image may go as the next frame is drawn)
         while (auto f = gx::next_frame(0)) {
             if (hold) {
                 renderer.render_held(std::move(f));
@@ -227,37 +272,48 @@ struct Target {
     }
     // The picture between the two frames held, at `phase`; empty if the renderer gives none.
     std::vector<uint8_t> between(float phase) {
+        g_read_again = nullptr;
         const host::Image* x = renderer.render_between(phase);
         return x ? read(x) : std::vector<uint8_t>{};
     }
     std::vector<uint8_t> read(const host::Image* x) {
-        vkDeviceWaitIdle(gpu.device);
+        auto px = read_image(gpu, x);
+        g_read_again = [&g = gpu, x, was = px] {
+            const auto now = read_image(g, x);
+            size_t others = 0;
+            for (size_t i = 0; i + 4 <= was.size() && now.size() == was.size(); i += 4) others += std::memcmp(&was[i], &now[i], 4) != 0;
+            if (others) std::printf("     read again, %zu of the picture's pixels are others: the reading was at fault, or the GPU wasn't done\n", others);
+            else std::puts("     read again, the picture last read is the same: it is in the image, so the drawing was at fault");
+            say_memory(g);
+            std::fflush(stdout);
+        };
+        return px;
+    }
+    static std::vector<uint8_t> read_image(host::Gpu& gpu, const host::Image* x) {
+        host::check(vkDeviceWaitIdle(gpu.device), "vkDeviceWaitIdle (the test's)");
         if (!x) rt::fatal(nullptr, "render_test: no XFB image");
         const VkImage image = x->image;
         const uint32_t w = x->width, h = x->height;
         host::Buffer buf = host::Buffer::host_visible(gpu, VkDeviceSize(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        std::memset(buf.mapped, kUnread, size_t(w) * h * 4);
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pci.queueFamilyIndex = gpu.family;
         VkCommandPool pool;
-        vkCreateCommandPool(gpu.device, &pci, nullptr, &pool);
+        host::check(vkCreateCommandPool(gpu.device, &pci, nullptr, &pool), "vkCreateCommandPool (the test's)");
         VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         cai.commandPool = pool;
         cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cai.commandBufferCount = 1;
         VkCommandBuffer cmdbuf;
-        vkAllocateCommandBuffers(gpu.device, &cai, &cmdbuf);
+        host::check(vkAllocateCommandBuffers(gpu.device, &cai, &cmdbuf), "vkAllocateCommandBuffers (the test's)");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        vkBeginCommandBuffer(cmdbuf, &bi);
+        host::check(vkBeginCommandBuffer(cmdbuf, &bi), "vkBeginCommandBuffer (the test's)");
         VkBufferImageCopy r{};
         r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         r.imageExtent = {w, h, 1};
         vkCmdCopyImageToBuffer(cmdbuf, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf.buffer, 1, &r);
-        vkEndCommandBuffer(cmdbuf);
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmdbuf;
-        vkQueueSubmit(gpu.queue, 1, &si, VK_NULL_HANDLE);
-        vkQueueWaitIdle(gpu.queue);
+        run_commands(gpu, cmdbuf);
+        if (unread(buf, size_t(w) * h * 4)) rt::fatal(nullptr, "render_test: the picture was never copied out of the GPU's memory");
         std::vector<uint8_t> px(static_cast<const uint8_t*>(buf.mapped), static_cast<const uint8_t*>(buf.mapped) + size_t(w) * h * 4);
         vkDestroyCommandPool(gpu.device, pool, nullptr);
         buf.destroy(gpu);
@@ -1870,6 +1926,28 @@ void stream_begin(Stream& st) {
     st.xf(0x103F, {0});
     st.bp(0xF4, 0), st.bp(0xF5, 0), st.bp(0x42, 0);
 }
+
+// The card refuses the test's own submission once, as Windows does while other programs fill it: the picture read is
+// the one drawn, not what the memory held.
+PFN_vkQueueSubmit g_submit = nullptr;
+PFN_vkQueueSubmit2 g_submit2 = nullptr;
+int g_refuse_submits = 0;
+void reading_refused(Target& t, Stream& st) {
+    for (const uint32_t color : {0xFF0000FFu, 0x00FF00FFu}) {
+        stream_begin(st);
+        stream_quad(st, 0, 0, 640, 528, -0.5f, color);
+        st.end_frame();
+        st.send();
+        if (color == 0xFF0000FFu) t.shown();
+    }
+    while (auto f = gx::next_frame(0)) t.renderer.render(*f), gx::recycle_frame(std::move(f));
+    g_submit = vkQueueSubmit, g_submit2 = vkQueueSubmit2, g_refuse_submits = 1;
+    vkQueueSubmit = [](VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) { return g_refuse_submits-- > 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_submit(q, n, si, f); };
+    vkQueueSubmit2 = [](VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence f) { return g_refuse_submits-- > 0 ? VK_ERROR_OUT_OF_DEVICE_MEMORY : g_submit2(q, n, si, f); };
+    const auto px = t.read(t.renderer.xfb(kXfb));
+    vkQueueSubmit = g_submit, vkQueueSubmit2 = g_submit2;
+    check(near(at(px, 320, 240), 0, 255, 0), "a picture read while the card refuses work is the one drawn: " + rgb(at(px, 320, 240)));
+}
 uint8_t* guest(uint32_t physical) { return rt::guest_ptr(0x80000000u | physical); }
 
 // The recorder alone: the viewport, scissor and depth range it gives a draw for registers written
@@ -2851,11 +2929,7 @@ void motion_pass(host::Gpu& gpu) {
         VkBufferImageCopy r{};
         r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, r.imageExtent = {kSize, kSize, 1};
         vkCmdCopyImageToBuffer(cmd, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out.buffer, 1, &r);
-        vkEndCommandBuffer(cmd);
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1, si.pCommandBuffers = &cmd;
-        vkQueueSubmit(gpu.queue, 1, &si, VK_NULL_HANDLE);
-        vkQueueWaitIdle(gpu.queue);
+        run_commands(gpu, cmd);
         // The triangles overlap to cover the middle of the picture whole: no pixel there may be left out.
         const float* const m = static_cast<const float*>(out.mapped);
         int drawn = 0, missing = 0;
@@ -3658,6 +3732,10 @@ int main(int argc, char** argv) {
         gpu.destroy();
         return g_failures ? 1 : 0;
     }
+    // QILIN_STRANGE_MEMORY=1: all graphics memory is full of a strange value as it is given out.
+    const char* const strange_wanted = std::getenv("QILIN_STRANGE_MEMORY");
+    const bool strange = strange_wanted && *strange_wanted == '1';
+    if (strange) host::strange::begin(gpu);
     {
         Target t(gpu);
         Gx g;
@@ -3707,6 +3785,7 @@ int main(int argc, char** argv) {
         pixel_output(t, st);
         fog_then_dither(t, st);
         copy_formats(t, st);
+        reading_refused(t, st);
         many_copies(t, st);
         copies_as_textures(t, st);
         copy_intensity(t, st);
@@ -3766,6 +3845,11 @@ int main(int argc, char** argv) {
 #else
         unsetenv("PUNCHOUT_SPECIALIZE_SYNC");
 #endif
+    }
+    if (strange) {
+        host::strange::end(gpu);
+        check(host::strange::state().filled > 20, "graphics memory was filled before use: " + std::to_string(host::strange::state().filled) + " pieces, " +
+                                                      std::to_string(host::strange::state().left) + " couldn't be");
     }
     gpu.destroy();
     std::printf("%s\n", g_failures ? "FAILED" : "all passed");
