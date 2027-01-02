@@ -14,8 +14,10 @@ namespace punchout {
 
 class ShowAtOnce {
 public:
-    // VIFlush with a frame buffer (0: a black screen): whether it is to be shown now.
-    bool flushed(uint32_t fb) {
+    // VIFlush with a frame buffer (0: a black screen): whether it is to be shown now. `ahead`: pictures are shown as they
+    // are drawn; once they aren't any more, what the game hands over counts again at once.
+    bool flushed(uint32_t fb, bool ahead = false) {
+        ahead_ &= ahead;
         if (!fb || ahead_ || fb == shown_) return false;  // (black, and what is there already, at the retrace as ever)
         shown_ = fb, still_ = 0;
         return true;

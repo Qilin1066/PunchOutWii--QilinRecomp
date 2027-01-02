@@ -365,7 +365,10 @@ void before_pad_read(Cpu& c, const void* thread) {
 }
 bool frame_sleep_over(const void* thread, uint64_t ticks) {
     const auto us = [](uint64_t t) { return t * 4 / (kTimerHz / 250'000); };
-    return g_late_reads.load(std::memory_order_relaxed) && !in_interrupt() && g_pace.sleep(thread, us(ticks), us(time_base()));
+    if (in_interrupt() || !g_late_reads.load(std::memory_order_relaxed)) return false;
+    const bool over = g_pace.sleep(thread, us(ticks), us(time_base()));
+    if (!g_pace.on()) g_ahead_size.store(0, std::memory_order_relaxed);
+    return over;
 }
 
 namespace {
@@ -392,7 +395,7 @@ void VIFlush(Cpu&) {
     g_flushed = g_set;
     g_flushed_by = running_thread();
     g_flush_pending = true;
-    if (at_once() && at_once_locked([](ShowAtOnce& s) { return s.flushed(g_set.black ? 0 : g_set.fb); })) show_frame(g_set.fb, g_set.width, g_set.height);
+    if (at_once() && at_once_locked([](ShowAtOnce& s) { return s.flushed(g_set.black ? 0 : g_set.fb, g_pace.on()); })) show_frame(g_set.fb, g_set.width, g_set.height);
 }
 void VISetNextFrameBuffer(Cpu& c) {
     g_set.fb = c.r[3];

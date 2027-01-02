@@ -248,8 +248,10 @@ int main() {
         const unsigned half = l.frames(6000, 2000);
         check(half > 2950 && half < 3001 && !l.pace.on(), "a loop at half the rate by its own wish stays one");
         ShowAtOnce v;
-        check(v.drawn(0x80001000) && !v.flushed(0x80100000) && !v.retrace(0x80100000) && v.drawn(0x80100000) && !v.retrace(0x80001000) && !v.drawn(0x80100000),
+        check(v.drawn(0x80001000) && !v.flushed(0x80100000, true) && !v.retrace(0x80100000) && v.drawn(0x80100000) && !v.retrace(0x80001000) && !v.drawn(0x80100000),
               "a picture shown as soon as it is drawn: none older after it");
+        ShowAtOnce over;
+        check(over.drawn(0x80001000) && over.flushed(0x80100000), "the loop no longer paced: the next picture handed over is shown, not held for four retraces");
         check(!v.retrace(0x80001000) && !v.retrace(0x80001000) && v.retrace(0x80001000) && v.flushed(0x80100000), "no more of them for three retraces: what the game hands over again");
     }
     // A graphics card too slow for every picture.
