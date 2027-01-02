@@ -82,6 +82,7 @@
 #include "renderer.hpp"
 #include "texture.hpp"
 #include "recorder.hpp"
+#include "qilin/host/analog.hpp"
 #include "qilin/host/audio.hpp"
 #include "qilin/host/display.hpp"
 #include "qilin/host/pacing.hpp"
@@ -1439,6 +1440,8 @@ int main(int argc, char** argv) {
             else display->pad_right_stick(place1, sx, sy);
             display->pad_right_stick(place2, sx2, sy2);
         }
+        if (two == 3)  // (the number pad has no stick: its cross points for player two)
+            qilin::host::cross_stick(controls2, {1u << punchout::kCtlLeft, 1u << punchout::kCtlRight, 1u << punchout::kCtlUp, 1u << punchout::kCtlDown}, sx2, sy2);
         // (--offscreen has a display but no window, so nothing to lose focus: its scripted presses count.)
         const bool input_focused = !display || !display->sdl_window() || display->focused();
         if (!input_focused) let_go.ask();

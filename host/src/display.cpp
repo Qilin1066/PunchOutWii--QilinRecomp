@@ -1586,6 +1586,9 @@ void Display::sample_held(bool resampling) {
         pointer_stick(SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTX), SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHTY), d.pointer_deadzone,
                       pad.stick_x, pad.stick_y);
         pad.stick_y = -pad.stick_y;
+        // No right stick (a NES or SNES controller's shape, an arcade stick): the cross pad points too. The game's menus
+        // are pointed at, and such a player couldn't choose anything in them.
+        if (!SDL_GamepadHasAxis(p, SDL_GAMEPAD_AXIS_RIGHTX)) cross_stick(held, StickBits{kPadLeft, kPadRight, kPadUp, kPadDown}, pad.stick_x, pad.stick_y);
         // The right stick is whichever controller's is pushed furthest.
         if (pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y > d.stick_x * d.stick_x + d.stick_y * d.stick_y)
             d.stick_x = pad.stick_x, d.stick_y = pad.stick_y;

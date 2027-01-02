@@ -76,4 +76,13 @@ inline uint32_t stick_direction(int x, int y, unsigned threshold, uint32_t held,
     if ((held & along) && !(held & across)) return ax > ay * kPast ? across : along;
     return ax > ay ? across : along;
 }
+
+// A pointer moved by a cross pad, for a player whose controller has no right stick (or plays at the number pad):
+// -0.6 to 0.6 each way, x right and y up, as a stick two thirds over.
+inline void cross_stick(uint32_t held, StickBits bits, float& x, float& y) {
+    const auto on = [&](uint32_t bit) { return held & bit ? 1.0f : 0.0f; };
+    x = on(bits.right) - on(bits.left), y = on(bits.up) - on(bits.down);
+    const float k = x != 0.0f && y != 0.0f ? 0.42426407f : 0.6f;
+    x *= k, y *= k;
+}
 }  // namespace qilin::host

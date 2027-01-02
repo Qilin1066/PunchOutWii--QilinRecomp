@@ -14,6 +14,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - A punch is on the screen sooner: each picture is shown as the game finishes it, and the game reads the controls as late in each frame as its work allows ("Read the controls as late as the frame allows" on the Display page turns the second off).
 - The quickest taps count: a button pressed and let go within a moment, or pressed twice in quick succession, was lost or counted once.
 - Second player on the keyboard's number pad, for Head-to-Head without a controller (Controls, Second player).
+- A controller without a right stick (a NES or SNES one, an arcade stick) moves the menus' pointer with its cross pad; so does the number pad.
 - The mouse's right, middle and side buttons can be bound to controls.
 - Keys or buttons of your choice for louder, quieter, a screenshot, the frame times, a pause without the menu, and the menu itself.
 - The sound keeps step with your sound device's own clock. Another sound device or latency chosen in the menu plays at once.

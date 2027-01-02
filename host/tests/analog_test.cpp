@@ -49,6 +49,16 @@ int main() {
         check(stick_directions(x70, y70, 50, 0, b) == 8u, "70 degrees presses down alone");
         check(stick_directions(x70, y70, 50, 2u | 8u, b) == (2u | 8u), "a held right is kept to 77.5 degrees");
     }
+    {  // The pointer by the cross pad.
+        const StickBits b{1, 2, 4, 8};
+        float x = 9, y = 9;
+        qilin::host::cross_stick(0, b, x, y);
+        check(x == 0 && y == 0, "nothing held, no move");
+        qilin::host::cross_stick(4, b, x, y);
+        check(x == 0 && y > 0.5f, "up is up");
+        qilin::host::cross_stick(1 | 8, b, x, y);
+        check(x < 0 && y == x && x > -0.5f, "a diagonal is no faster");
+    }
     {  // One direction at a time: a stick's "up" at 30 degrees from it is up alone, and a corner doesn't tremble.
         const StickBits b{1, 2, 4, 8};
         check(stick_directions(16384, -28377, 50, 0, b) == (2u | 4u) && qilin::host::stick_direction(16384, -28377, 50, 0, b) == 4u, "30 degrees off up is up");
