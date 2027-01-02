@@ -1182,7 +1182,7 @@ int main(int argc, char** argv) {
         g_dump_writer->start(dump, &dump_index);
     }
     const uint64_t every = std::max<uint64_t>(1, rt::env_integer<uint64_t>("PUNCHOUT_DUMP_EVERY").value_or(60));
-    const double dump_from = rt::env_integer<uint64_t>("PUNCHOUT_DUMP_FROM").value_or(0);  // (game seconds)
+    const double dump_from = double(rt::env_integer<unsigned>("PUNCHOUT_DUMP_FROM").value_or(0));  // (game seconds)
     const std::vector<Press> presses = scripted_input(std::getenv("PUNCHOUT_INPUT"));
     // PUNCHOUT_INPUT2: a second player's controller and its presses (the second Wii Remote is there from the start).
     const bool scripted_player2 = std::getenv("PUNCHOUT_INPUT2") != nullptr;
