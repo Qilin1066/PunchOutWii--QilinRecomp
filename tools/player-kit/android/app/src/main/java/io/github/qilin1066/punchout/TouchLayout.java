@@ -7,12 +7,14 @@ import java.util.Map;
 // implementation is exercised by the desktop JVM tests (tools/tests/android).
 // The overlay is the Wii Remote held sideways, as the game plays it and the
 // desktop's keys are: the cross pad as a stick on the left (the player's up,
-// down, left and right), 1 and 2 on the right with A above them, and -,
+// down, left and right), 1 and 2 on the right with A above them and a punch to
+// the face (up with 1 or 2) at either side of it, and -,
 // Home and + along the top. A touch anywhere else is the pointer (SDL's
 // mouse), which presses A as well only when Tap is switched to A.
 final class TouchLayout {
     // The Wii Remote's controls, as punchout/src/touch.hpp numbers them.
-    static final int A = 1, ONE = 1 << 1, TWO = 1 << 2, PLUS = 1 << 3, MINUS = 1 << 4, HOME = 1 << 5;
+    static final int A = 1, ONE = 1 << 1, TWO = 1 << 2, PLUS = 1 << 3, MINUS = 1 << 4, HOME = 1 << 5,
+        HIGH_ONE = 1 << 6, HIGH_TWO = 1 << 7;  // up and a punch at once
     // Areas that aren't one control: the stick, and Tap (the overlay's own setting).
     static final int STICK = -1, TAP = -4;
     static final class Button {
@@ -74,7 +76,9 @@ final class TouchLayout {
                 new Button("A", A, end-76*u, edge-128*u, 26*u),
                 new Button("\u2212", MINUS, left+82*u, row, 24*u),
                 new Button("Home", HOME, left+134*u, row, 24*u),
-                new Button("+", PLUS, left+186*u, row, 24*u)
+                new Button("+", PLUS, left+186*u, row, 24*u),
+                new Button("\u21911", HIGH_ONE, end-160*u, edge-118*u, 24*u),
+                new Button("\u21912", HIGH_TWO, end-25*u, edge-126*u, 24*u)
             };
         } else {
             stick = new Button("", STICK, left+96*s, edge-104*s, 74*s);
@@ -85,7 +89,9 @@ final class TouchLayout {
                 new Button("A", A, end-129*s, edge-196*s, 34*s),
                 new Button("\u2212", MINUS, middle-62*s, row, 24*s),
                 new Button("Home", HOME, middle, row, 24*s),
-                new Button("+", PLUS, middle+62*s, row, 24*s)
+                new Button("+", PLUS, middle+62*s, row, 24*s),
+                new Button("\u21911", HIGH_ONE, end-235*s, edge-176*s, 30*s),
+                new Button("\u21912", HIGH_TWO, end-38*s, edge-182*s, 30*s)
             };
         }
     }

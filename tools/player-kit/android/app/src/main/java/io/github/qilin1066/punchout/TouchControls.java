@@ -157,7 +157,7 @@ final class TouchControls extends View {
         String label = word(english);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(pressed ? shade(215,70,145,110)
-            : b.code == TouchLayout.ONE || b.code == TouchLayout.TWO ? shade(185,35,48,65) : shade(145,24,28,35));
+            : b.code == TouchLayout.ONE || b.code == TouchLayout.TWO || b.code == TouchLayout.HIGH_ONE || b.code == TouchLayout.HIGH_TWO ? shade(185,35,48,65) : shade(145,24,28,35));
         canvas.drawCircle(b.x,b.y,b.radius,paint);
         paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.5f*layout.scale); paint.setColor(shade(210,240,240,245));
         canvas.drawCircle(b.x,b.y,b.radius,paint);

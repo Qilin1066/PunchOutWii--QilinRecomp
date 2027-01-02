@@ -1929,6 +1929,7 @@ int main(int argc, char** argv) {
 #if defined(QILIN_ANDROID)
             // The open menu has every touch: the overlay hides, and holds nothing for the game.
             punchout::android_touch::update_ui(menu->is_active(), menu->is_active());
+            punchout::android_touch::stick_one_way(settings.stick_one_way);
 #endif
             if (menu->quit_requested() && !save_deadline && !finish_save_first(std::chrono::milliseconds(5000))) {
                 keep_window();

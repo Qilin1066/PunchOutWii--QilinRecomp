@@ -19,6 +19,7 @@ inline uint32_t held() {
     uint32_t again = 0;
     return held(again);
 }
+void stick_one_way(bool on);  // Settings::stick_one_way
 // Whether a touch on the picture clicks (the remote's A, the mouse's
 // binding) as well as moving the pointer: the overlay's Tap toggle ("Tap:
 // A" or "Tap: aim").

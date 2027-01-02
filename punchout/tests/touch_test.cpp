@@ -32,6 +32,16 @@ int main() {
     check(touch::held() == (bit(kCtlUp) | bit(kCtlOne)), "up and 1 together");
     touch::set_input(0, 0, -100);
     check(touch::held() == bit(kCtlDown), "down: duck");
+    touch::set_input(0, -60, 80);
+    check(touch::held() == bit(kCtlUp), "up a little off is up alone");
+    touch::set_input(0, -75, 66);
+    check(touch::held() == bit(kCtlUp), "and stays so round the corner");
+    touch::set_input(0, -90, 30);
+    check(touch::held() == bit(kCtlLeft), "until the stick is at the other");
+    touch::set_input(kTouchHighOne, 0, 0);
+    check(touch::held() == (bit(kCtlUp) | bit(kCtlOne)), "a high punch with one finger");
+    touch::set_input(0, 0, 0);
+    touch::stick_one_way(false);
     touch::set_input(0, -71, 71);
     check(touch::held() == (bit(kCtlLeft) | bit(kCtlUp)), "the cross pad's diagonals");
     touch::set_input(0, 92, -30);

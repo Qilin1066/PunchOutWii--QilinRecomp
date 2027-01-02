@@ -35,6 +35,7 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - A sound that keeps breaking off is said, with what helps; the log says what held up a picture that came late.
 - "21:9" is exactly 21:9.
 - A command the graphics side doesn't know no longer ends the game.
+- Touch controls: two buttons for a punch to the face with one finger, and the stick presses one direction at a time.
 - Touch controls: a thumb just beside a button counts for it, one trembling at its edge holds it, and the shortest taps count.
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - Windows: saving works in a data folder with a long path; every save after the first was refused there.

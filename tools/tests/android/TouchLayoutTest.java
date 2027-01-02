@@ -42,7 +42,7 @@ public final class TouchLayoutTest {
         TouchLayout l=new TouchLayout(1920,1080,3,40,0,0,24);
         l.mode(true,false);
         TouchLayout.Button a=button(l,TouchLayout.A), one=button(l,TouchLayout.ONE), two=button(l,TouchLayout.TWO);
-        for (int code : new int[] { TouchLayout.PLUS, TouchLayout.MINUS, TouchLayout.HOME })
+        for (int code : new int[] { TouchLayout.PLUS, TouchLayout.MINUS, TouchLayout.HOME, TouchLayout.HIGH_ONE, TouchLayout.HIGH_TWO })
             check(button(l,code) != null, "every remote button has a button");
         check(one.x < two.x && a.y < one.y, "held sideways: 1 left of 2, A above them");
         check(l.down(10,l.stick.x,l.stick.y),"first finger captures the stick");
