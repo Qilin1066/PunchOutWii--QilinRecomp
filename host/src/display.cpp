@@ -35,6 +35,7 @@
 
 #include "post.hpp"
 #include "qilin/host/pacing.hpp"
+#include "qilin/host/player_light.hpp"
 #include "qilin/host/viewport.hpp"
 #include "qilin/host/vulkan.hpp"
 #include "qilin/host/driver_ahead.hpp"
@@ -293,6 +294,7 @@ struct Display::Impl {
     PresentStats present_stats;
     uint32_t buttons = 0;
     struct Pad {
+        PlayerLight light;
         SDL_Gamepad* pad = nullptr;
         SDL_JoystickID id = 0;
         std::string key;
@@ -1547,7 +1549,10 @@ void Display::sample_held(bool resampling) {
     uint32_t b = 0;
     d.again = 0;
     d.stick_x = d.stick_y = 0;
+    const Impl::Pad* const first = d.pad_at(0);
+    const Impl::Pad* const second = d.pad_at(1);
     for (Impl::Pad& pad : d.pads) {
+        pad.light.show(pad.pad, &pad == first ? 0 : &pad == second ? 1 : -1);
         SDL_Gamepad* p = pad.pad;
         uint32_t held = pad.tapped;
         uint32_t physical_buttons = 0;

@@ -26,6 +26,8 @@ Each release is a git tag (`vX.Y.Z`) with a matching GitHub release. The version
 - On a graphics card too slow for all of the game's pictures, some are left out and the game keeps its speed ("Keep the game's speed on a slow graphics card" on the Display page).
 - A Wii's own save of the game (not encrypted) dropped on the window is used from the next start; the one there is kept.
 - A save that goes through after a failed one is said on the screen.
+- A controller's light or number says which player it is.
+- A sound that keeps breaking off is said, with what helps; the log says what held up a picture that came late.
 - "21:9" is exactly 21:9.
 - A command the graphics side doesn't know no longer ends the game.
 - Touch controls: a thumb just beside a button counts for it, one trembling at its edge holds it, and the shortest taps count.

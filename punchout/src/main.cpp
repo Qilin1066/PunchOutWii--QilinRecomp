@@ -96,6 +96,7 @@
 #include <SDL3/SDL_video.h>
 #include "threads.hpp"
 #include "video.hpp"
+#include "watch.hpp"
 
 #if defined(QILIN_IOS)
 // iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
@@ -590,6 +591,9 @@ static void report_timing(qilin::host::Display* display, punchout::Menu* menu, q
         sound_now = a.average_ms;
         sound_sum += a.average_ms * a.pushes, sound_pushes += a.pushes;
         sound.max_ms = std::max(sound.max_ms, a.max_ms);
+        static punchout::GapWatch gap_watch;
+        static uint64_t gaps = 0;
+        if (gap_watch.look(gaps += a.empty, SDL_GetTicks()) && menu) menu->notify("The sound keeps breaking off. Game page: a higher sound latency helps.", 12'000);
         sound.empty += a.empty, sound.dropped += a.dropped, sound.dropped_ms += a.dropped_ms, sound.ratio = a.ratio;
         // No sound device, or one that failed: the game goes on without, and the output is tried again each second.
         static bool sound_missing = false;  // (said once, not every second)
@@ -1690,10 +1694,12 @@ int main(int argc, char** argv) {
         }
     punchout::HostKeys host_keys;  // the player's own keys and buttons that aren't the game's
     punchout::LostPads lost_pads;
+    punchout::Hitches hitches;
     punchout::PadNews pad_news;
     if (display) qilin::host::throw_lost(true);
     for (;;) try {
         g_main_passes.fetch_add(1, std::memory_order_relaxed);
+        hitches.pass(uint64_t(clock_ns()));
         if (!lose_at.empty() && renderer && punchout::frame_count() / 60.0 >= lose_at.front()) lose_at.pop_front(), renderer->lose_device();
         if (!main_holds.empty() && punchout::frame_count() / 60.0 >= main_holds.front().first) {
             rt::log("PUNCHOUT_MAIN_HOLD: the main thread holds for %u ms", main_holds.front().second);
@@ -2103,7 +2109,7 @@ int main(int argc, char** argv) {
 #else
         static const unsigned look_ms = punchout::prompt_ways() & 4 ? 1 : 4;  // (each pass looks at the input)
 #endif
-        bool frame_came = false;
+        bool frame_came = false, picture_drawn = false;
         main_doing("waiting for the game's frame, or drawing it");
         // PUNCHOUT_LEAVE_OUT=1: pictures left out wherever a newer one waits, 0: none (tests).
         static const int leave_asked = [] { const char* e = std::getenv("PUNCHOUT_LEAVE_OUT"); return e && *e ? int(*e != '0') : -1; }();
@@ -2126,7 +2132,7 @@ int main(int argc, char** argv) {
                     punchout::latency::frame_drawn(drawn_serial);
                     punchout::frame_drawn(drawn_serial);
                     first_frame_drawn();
-                    beat.frame(ended_ns, punchout::interp::tick_ns()), frame_came = true;
+                    beat.frame(ended_ns, punchout::interp::tick_ns()), frame_came = picture_drawn = true;
                     continue;
                 }
                 const auto note_left_out = [&](bool left) {
@@ -2140,7 +2146,7 @@ int main(int argc, char** argv) {
                     --i;
                     continue;
                 }
-                picture_skip.drawn();
+                picture_skip.drawn(), picture_drawn = true;
                 note_left_out(false);
                 renderer->render(*f);
                 punchout::latency::frame_drawn(drawn_serial);
@@ -2173,6 +2179,15 @@ int main(int argc, char** argv) {
                 renderer->finished(std::move(f));  // (kept for FSR 3's motion, else back to the recorder)
             }
             else break;
+        if (picture_drawn && !punchout::replay()) {  // one long frame, and what the time went on (watch.hpp)
+            const punchout::gx::RecorderStats& g = punchout::gx::recorder_stats();
+            const auto rd = [](const std::atomic<uint64_t>& v) { return v.load(std::memory_order_relaxed); };
+            if (const auto h = hitches.picture(uint64_t(clock_ns()), {rd(g.gpu_wait_ns), rd(g.render_ns), rd(g.decode_ns), rd(g.record_ns)}); h.cause != punchout::Hitches::none) {
+                char more[48] = "";
+                if (h.unsaid) std::snprintf(more, sizeof more, " (and %u before it)", h.unsaid);
+                rt::log("a picture came after %u ms%s; %u ms of it: %s", h.ms, more, h.its_ms, punchout::Hitches::words(h.cause));
+            }
+        }
         if (replay_ended.load(std::memory_order_acquire)) {  // the frames drawn before the end, then out
             if ((waiting_frame = punchout::gx::next_frame(500))) continue;
             rt::log("PUNCHOUT_REPLAY_RETRACES: every frame shown");
