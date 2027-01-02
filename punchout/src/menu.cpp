@@ -856,7 +856,7 @@ void Menu::draw_held() {
     ImVec2 at, size;
     usable_area(static_cast<SDL_Window*>(display_.sdl_window()), at, size);
     ImDrawList* const draw = ::ImGui::GetForegroundDrawList();
-    const float box = std::max(18.0f, size.y / 32), gap = box / 6, line = std::max(1.0f, box / 16);
+    const float box = std::max(18.0f, size.y / 32), gap = box / 6;
     static constexpr struct {
         Control control;
         float x, y, w;
@@ -873,7 +873,7 @@ void Menu::draw_held() {
             const ImVec2 a(from.x + k.x * (box + gap), from.y + k.y * (box + gap)), b(a.x + box * k.w, a.y + box);
             const bool on = held_[player] & (1u << k.control);
             draw->AddRectFilled(a, b, on ? IM_COL32(255, 196, 0, 235) : IM_COL32(0, 0, 0, 120), box / 5);
-            draw->AddRect(a, b, IM_COL32(255, 255, 255, 170), box / 5, 0, line);
+            draw->AddRect(a, b, IM_COL32(255, 255, 255, 170), box / 5);
             const ImU32 ink = on ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 220);
             if (k.name) {
                 const float high = box * 0.75f;
