@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <vector>
 
@@ -310,9 +311,16 @@ void VISetPostRetraceCallback(Cpu& c) {
 
 // Until the retrace count changes: the thread sleeps, others run, and the
 // retrace interrupt wakes it.
-void VIWaitForRetrace(Cpu& c) {
+const void* g_flushed_by = nullptr;  // the thread whose VIFlush no wait has followed yet
+void next_retrace(Cpu& c) {
     const uint32_t start = g_retraces;
     while (g_retraces == start) wait_on(c, kRetraceQueue);
+}
+void VIWaitForRetrace(Cpu& c) {
+    const void* me = running_thread();
+    trace("VIWaitForRetrace, from", c.lr);
+    if (std::exchange(g_flushed_by, nullptr) == me && g_late_reads.load(std::memory_order_relaxed) && g_pace.paces_other(me)) return;
+    next_retrace(c);
 }
 
 }  // namespace
@@ -333,10 +341,11 @@ void before_pad_read(Cpu& c, const void* thread) {
     trace(in_interrupt() ? "the remote read in an interrupt, from" : "the remote read, from", c.lr);
     if (in_interrupt()) return;
     if (!g_late_reads.load(std::memory_order_relaxed)) return g_pace.forget();
-    if (!g_pace.read(thread, g_retraces, gx::recorder_stats().frames.load(std::memory_order_relaxed))) return;
-    if (const uint32_t fb = gx::last_frame_buffer(); at_once() && !g_set.black && g_at_once.drawn(fb)) show_frame(fb, g_set.width, g_set.height);
+    const bool early = g_pace.read(thread, g_retraces, gx::recorder_stats().frames.load(std::memory_order_relaxed));
+    if (const uint32_t fb = gx::last_frame_buffer(); g_pace.paced() && at_once() && !g_set.black && g_at_once.drawn(fb)) show_frame(fb, g_set.width, g_set.height);
+    if (!early) return;
     const uint64_t from = host_ns();
-    VIWaitForRetrace(c);
+    next_retrace(c);
     g_pace.waited(g_retraces);
     g_waited_ns += host_ns() - from, ++g_waited;
     trace("the remote read, after the wait", 0);
@@ -368,6 +377,7 @@ void VIConfigure(Cpu& c) {
 void VIFlush(Cpu&) {
     trace("VIFlush, frame buffer", g_set.fb);
     g_flushed = g_set;
+    g_flushed_by = running_thread();
     g_flush_pending = true;
     if (at_once() && g_at_once.flushed(g_set.black ? 0 : g_set.fb)) show_frame(g_set.fb, g_set.width, g_set.height);
 }

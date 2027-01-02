@@ -57,6 +57,7 @@ public:
         retrace_ = retrace;  // (the work took longer than a frame: on at once)
         return false;
     }
+    bool paced() const { return paced_; }  // the picture before this reading is the loop's: to be shown already
     void waited(uint32_t retrace) { retrace_ = retrace; }
     // A thread is about to sleep for `us`, at `now` (both microseconds): whether the sleep is left out, the frame's rest
     // having been waited out before the reading.
@@ -76,6 +77,9 @@ public:
         return false;
     }
     bool on() const { return seen_ >= kSure; }
+    // The thread that hands the pictures over waits for a retrace after each. With the loop paced, one there too would
+    // hold the loop between its reading and the next picture.
+    bool paces_other(const void* thread) const { return on() && thread_ && thread != thread_; }
     void forget() { forget_loop(), read_ = paced_ = false, thread_ = nullptr; }
 
 private:
