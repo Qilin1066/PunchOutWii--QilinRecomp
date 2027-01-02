@@ -928,6 +928,7 @@ int main(int argc, char** argv) {
     };
     constexpr uint32_t kMode = 0x80320000u, kFbA = 0x80400000u, kFbB = 0x80500000u;
     rt::poke16(kMode + 4, 640), rt::poke16(kMode + 8, 480);  // fbWidth, xfbHeight
+    punchout::set_show_at_once(false);  // (at the retraces, as on the console; at once: below)
     vi("VIInit")(c);
     c.r[3] = kMode, vi("VIConfigure")(c);
     c.r[3] = kFbA, vi("VISetNextFrameBuffer")(c);
@@ -939,6 +940,11 @@ int main(int argc, char** argv) {
     check(shown() == kFbA, "a frame buffer set without VIFlush isn't shown");
     vi("VIFlush")(c);
     check(shown() == kFbB, "until it is flushed");
+    punchout::set_show_at_once(true);
+    c.r[3] = kFbA, vi("VISetNextFrameBuffer")(c);
+    check(!punchout::take_xfb(&sequence, 1, xfb, width, height), "low latency: not shown before it is flushed either");
+    vi("VIFlush")(c);
+    check(punchout::take_xfb(&sequence, 0, xfb, width, height) && xfb == kFbA, "and then at once, without a retrace");
 
     // Memory the GPU reads used again right after a copy to a texture, with no wait for the GPU (a Mii's eyes
     // and mouth, freed once its face is copied), while the GPU thread is held by a renderer that takes no
