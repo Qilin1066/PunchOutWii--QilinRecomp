@@ -180,6 +180,47 @@ struct MenuLayoutTest {
         fs::remove_all(folder, ec);
     }
 
+    // A controller's light is its player's, and a window's size from the list fits the screen in the picture's shape.
+    void lights_and_window() {
+#if !defined(QILIN_MENU_HANDHELD)
+        const auto want = [&](bool ok, const char* what) {
+            if (!ok) std::printf("FAIL %s: %s\n", what, SDL_GetError()), ++failures;
+        };
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy,offscreen");
+        want(SDL_InitSubSystem(SDL_INIT_VIDEO), "SDL's video");
+        if (SDL_Window* const window = SDL_CreateWindow("a test", 320, 240, SDL_WINDOW_HIDDEN)) {
+            int w = 0, h = 0;
+            resize_window(window, 480, 480, 16.0f / 9.0f), SDL_SyncWindow(window), SDL_GetWindowSize(window, &w, &h);
+            want(h == 480 && w == 853, "853 x 480 from the list");
+            resize_window(window, 1440, 1440, 16.0f / 9.0f), SDL_SyncWindow(window), SDL_GetWindowSize(window, &w, &h);
+            SDL_Rect room{};
+            want(SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &room) && w <= room.w && h <= room.h && std::abs(w * 9 - h * 16) <= 32, "no larger than the screen, its shape kept");
+            SDL_DestroyWindow(window);
+        } else {
+            want(false, "a window");
+        }
+        want(SDL_InitSubSystem(SDL_INIT_GAMEPAD), "SDL's controllers");
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD, desc.naxes = SDL_GAMEPAD_AXIS_COUNT, desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT, desc.name = "A controller";
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+        if (SDL_Gamepad* const one = id ? SDL_OpenGamepad(id) : nullptr) {
+            qilin::host::PlayerLight light;
+            SDL_SetGamepadPlayerIndex(one, 0);
+            light.show(one, -1);
+            want(SDL_GetGamepadPlayerIndex(one) == 0, "nobody's yet: as the system lit it");
+            light.show(one, 1);
+            want(SDL_GetGamepadPlayerIndex(one) == 1, "player two's");
+            light.show(one, -1);
+            want(SDL_GetGamepadPlayerIndex(one) == -1, "nobody's any more");
+            SDL_CloseGamepad(one);
+        } else {
+            want(false, "a virtual controller");
+        }
+        SDL_DetachVirtualJoystick(id), SDL_QuitSubSystem(SDL_INIT_GAMEPAD), SDL_QuitSubSystem(SDL_INIT_VIDEO);
+#endif
+    }
+
     void run(const Screen& screen, unsigned language) {
         Settings s = default_settings();
         s.menu_language = language;
@@ -406,6 +447,7 @@ int main() {
     punchout::MenuLayoutTest test;
     test.rules();
     test.counting();
+    test.lights_and_window();
     for (const Screen& screen : kScreens)
         for (unsigned language = 1; language <= qilin::text::kLanguages.size(); ++language) test.run(screen, language);
     test.first_press();
