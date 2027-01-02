@@ -28,6 +28,7 @@ using rt::Cpu;
 
 namespace punchout {
 void dsp_interrupt_enables(uint32_t) {}  // no DSP here
+bool frame_sleep_over(const void*, uint64_t) { return false; }  // ... and no display
 void memory_given_to_gpu(uint32_t) {}  // nor a GPU
 bool finish_saves() { return true; }     // nor saves (nand.cpp)
 }  // namespace punchout

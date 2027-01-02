@@ -138,12 +138,14 @@ struct MenuLayoutTest {
             if (!ok) std::printf("FAIL %s\n", what), ++failures;
         };
         namespace fs = std::filesystem;
+        ::ImGui::CreateContext();
         const fs::path folder = fs::temp_directory_path() / ("punchout-count-" + std::to_string(std::random_device{}()));
         fs::create_directories(folder);
         {
             qilin::host::Display display({});
             Settings s = default_settings();
             Menu menu(display, s, folder);
+            menu.ok_ = true;
             s.count_down = 2;
             menu.open_ = true;
             menu.close();

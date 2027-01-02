@@ -498,7 +498,7 @@ void board_trace(Cpu& c, uint32_t s) {
 void WPADRead(Cpu& c) {
     if (c.r[3] == 0) {  // (it may wait here within the frame: prompt.hpp)
         const uint32_t to = c.r[4];
-        before_pad_read(c);
+        before_pad_read(c, running_thread());
         c.r[3] = 0, c.r[4] = to;
     }
     const uint32_t ch = c.r[3], s = c.r[4];

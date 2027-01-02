@@ -565,6 +565,19 @@ void placing() {
         check(close_to(z0, 580) && close_to(z1, 630), "its right end goes to the right edge");
     }
     {
+        // The same with a fight's own places while a hit shakes a bar against the middle: each boxer's
+        // portrait stays at the end of its bar.
+        gx::Frame f;
+        add_view(f);
+        add_model(f, 0, 0);
+        add_hud(f, 97, 20, 147, 60), add_hud(f, 145, 20, 297, 60), add_hud(f, 305, 20, 333, 60);
+        add_hud(f, 335, 20, 490, 60), add_hud(f, 491, 20, 541, 60);
+        hud::place(f);
+        float a0, a1, b0, b1, c0, c1, d0, d1;
+        flat_span(f, 1, a0, a1), flat_span(f, 2, b0, b1), flat_span(f, 4, c0, c1), flat_span(f, 5, d0, d1);
+        check(close_to(b0 - a1, -1) && close_to(d0 - c1, 0.5f), "a shaken line: each portrait stays at its bar's end");
+    }
+    {
         // A short line in one third stays one part.
         gx::Frame f;
         add_view(f);

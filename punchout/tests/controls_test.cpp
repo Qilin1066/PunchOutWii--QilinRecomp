@@ -201,29 +201,53 @@ int main() {
         check(again == 10, "a still picture is shown again now and then");
         check(!still.flushed(0) && still.retrace(0) && still.flushed(kA), "a black screen at the retrace, and the picture after it at once");
     }
-    // The remote read late: never so late that the picture misses its retrace.
+    // The game's loop: a picture, a reading, a little work, and the rest of a sixtieth slept, a little too long.
     {
-        constexpr uint64_t kPeriod = 16'666'667, kMs = 1'000'000;
-        LateRead r;
-        for (int i = 0; i < 59; ++i) r.frame(true, 3 * kMs, kPeriod);
-        check(r.wait() == 0, "nothing waits until a second of frames is known");
-        uint64_t before = 0;
-        bool even = true;
-        for (int i = 0; i < 600; ++i) r.frame(true, 3 * kMs, kPeriod), even &= r.wait() - before <= 50'000, before = r.wait();
-        check(even && r.wait() > 9 * kMs && r.wait() + 3 * kMs + 4 * kMs <= kPeriod, "3 ms of work: read 9 ms later, bit by bit, with 4 ms to spare");
-        r.frame(true, 9 * kMs, kPeriod);
-        check(r.wait() + 13 * kMs <= kPeriod, "a longer frame: less at once");
-        for (int i = 0; i < 400; ++i) r.frame(true, 15 * kMs, kPeriod);
-        check(r.wait() == 0, "a game that needs its whole frame is left alone");
-        for (int i = 0; i < 400; ++i) r.frame(true, 2 * kMs, kPeriod);
-        check(r.wait() > 0, "and not for good");
-        r.frame(false, 0, kPeriod);
-        int frames = 0;
-        while (r.wait() == 0 && frames < 100000) r.frame(true, 2 * kMs, kPeriod), ++frames;
-        r.frame(false, 0, kPeriod);
-        int longer = 0;
-        while (r.wait() == 0 && longer < 100000) r.frame(true, 2 * kMs, kPeriod), ++longer;
-        check(frames >= 600 && longer >= 2 * frames - 120, "a picture too late: given up for ten seconds, then for longer");
+        constexpr uint64_t kFrame = 16'683;
+        struct Loop {
+            FramePace pace;
+            uint64_t now = 1000, mark = 1000, pictures = 0, worst = 0;  // microseconds
+            uint64_t aim = 16'667;
+            bool paced = true;
+            uint32_t retrace() const { return uint32_t(now / kFrame); }
+            void frame(uint64_t work) {
+                now += work, ++pictures;
+                if (paced && pace.read(&pace, retrace(), pictures)) now = (now / kFrame + 1) * kFrame + 20, pace.waited(retrace());
+                if (paced && pace.read(&pace, retrace(), pictures)) now += kFrame;  // (a second reading of one picture: no wait)
+                const uint64_t read = now;
+                now += 200;
+                if (now - mark < aim) {
+                    const uint64_t rest = aim - (now - mark) + 150;
+                    if (!paced || !pace.sleep(&pace, rest, now)) now += rest;
+                }
+                mark = now, worst = std::max(worst, now - read);
+            }
+            unsigned frames(unsigned retraces, uint64_t work) {
+                const uint32_t to = retrace() + retraces;
+                unsigned n = 0;
+                worst = 0;
+                while (retrace() < to) frame(work), ++n;
+                return n;
+            }
+        };
+        Loop old, l;
+        old.paced = false;
+        check(old.frames(6000, 2000) < 5955 && old.worst > 14'000, "the game's own loop: fewer pictures than retraces, and a reading waits out the sleep");
+        (void)l.frames(60, 2000);
+        check(l.pace.on(), "the loop is known within a second");
+        const unsigned n = l.frames(6000, 2000);
+        check(n >= 5999 && n <= 6001 && l.worst <= 400, "paced: a picture every retrace, and nothing between a reading and its picture's work");
+        const unsigned slow = l.frames(6000, 20'000);
+        check(slow > 4900 && slow < 5000, "a loop slower than the display is never made to wait");
+        (void)l.frames(300, 2000);
+        l.aim = 33'333;
+        (void)l.frames(20, 2000);
+        const unsigned half = l.frames(6000, 2000);
+        check(half > 2950 && half < 3001 && !l.pace.on(), "a loop at half the rate by its own wish stays one");
+        ShowAtOnce v;
+        check(v.drawn(0x80001000) && !v.flushed(0x80100000) && !v.retrace(0x80100000) && v.drawn(0x80100000) && !v.retrace(0x80001000) && !v.drawn(0x80100000),
+              "a picture shown as soon as it is drawn: none older after it");
+        check(!v.retrace(0x80001000) && !v.retrace(0x80001000) && v.retrace(0x80001000) && v.flushed(0x80100000), "no more of them for three retraces: what the game hands over again");
     }
     // A graphics card too slow for every picture.
     {

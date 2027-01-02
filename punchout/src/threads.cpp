@@ -598,6 +598,7 @@ void OSInitThreadQueue(Cpu& c) {  // (also OSInitCond)
 void OSSleepTicks(Cpu& c) {
     const uint64_t ticks = arg64(c, 3);
     Thread* me = g_current;
+    if (frame_sleep_over(me, ticks)) return;
     const uint64_t generation = me->sleep_generation = ++g_sleep_generation;
     g_sleepers.push_back({time_base() + ticks, me->guest, generation, ++g_order});
     c.r[3] = me->guest;
@@ -871,6 +872,7 @@ void wake_all(Cpu& c, uint32_t queue) {
 
 void wait_on(Cpu& c, uint32_t queue) { sleep_on(c, queue); }
 bool guest_threads_running() { return g_current != nullptr; }
+const void* running_thread() { return g_current; }
 
 void run_on_host_thread(void (*fn)(void*), void* arg) {
     struct Start {

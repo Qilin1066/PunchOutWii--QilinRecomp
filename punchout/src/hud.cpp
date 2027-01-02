@@ -111,7 +111,7 @@ struct Flat {
     bool follows;
     bool clip;             // its scissor clips a pane: squeezed with it
     bool by_viewport;      // perspective in a small viewport: placed by moving and narrowing the viewport
-    uint8_t zone;          // its centre's third of the view across: 0 left, 1 middle, 2 right
+    uint8_t zone;          // its centre's side of the view's middle: 0 left, 1 at it, 2 right
 };
 
 // The extent of a draw's vertices as the vertex shader places them.
@@ -447,15 +447,18 @@ void squeeze(gx::Frame& f, float w, Place p, float ix, float iy) {
     // A line across the view (from its left third into its right third: a fight's top line of
     // portraits, bars, the timer and the round, its pieces near enough to join end to end) is no
     // one part: taken whole it reached the middle and stayed where the console's picture has it,
-    // the sides' pieces far from the wide picture's edges. Its pieces are joined again by the third
-    // of the view their centres are in, so the sides go to their sides and the middle stays.
+    // the sides' pieces far from the wide picture's edges. Its pieces are joined again by the side
+    // of the view's middle their centres are on, so the sides go to their sides and the middle stays, and a boxer's
+    // portrait stays at the end of its bar: by thirds of the view it left the bar for the picture's edge, and as the two
+    // boxers' bars join to one line only while a hit shakes one, it jumped there and back at every punch.
     bool split = false;
     thread_local std::vector<uint32_t> first;  // each piece's line before the split
     first.resize(flats.size());
     for (uint32_t i = 0; i < flats.size(); ++i) {
         Flat& fl = flats[i];
         const float width = fl.right - fl.left, centre = 0.5f * (fl.x0 + fl.x1);
-        fl.zone = centre < fl.left + width / 3 ? 0 : centre > fl.right - width / 3 ? 2 : 1;
+        const float off = centre - 0.5f * (fl.left + fl.right);
+        fl.zone = off < -kReaches * width ? 0 : off > kReaches * width ? 2 : 1;
         const uint32_t r = root(i);
         first[i] = r;
         split |= x0[r] < fl.left + width / 3 && x1[r] > fl.right - width / 3;

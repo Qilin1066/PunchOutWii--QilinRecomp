@@ -1,15 +1,13 @@
 // From the button to the picture sooner (vi.cpp): without the clock or the game, for the tests.
 //
-// The game reads the remote, works and draws within a few milliseconds of one retrace, waits for the next, hands the
-// picture to the VI there, and the VI shows it at the one after: two retraces from the button's reading to the
-// screen, the work being a fifth of one. Two things shorten that and change nothing the game sees:
-//   ShowAtOnce  the picture is shown as the game hands it over, not at the retrace after
-//   LateRead    the game's reading of the remote waits within the frame, so the picture is done just before it is shown
+// The game's loop draws a picture, reads the remote, works out the next step, hands the picture over, and then sleeps
+// out the rest of a sixtieth by its own clock. So a button read waits through that sleep and is on the screen a whole
+// frame later; and as the sleep is a little longer than the display's frame (16.8 ms to 16.7), the loop drifts against
+// the retraces and a picture falls out every two seconds. Two things, neither of which the game sees:
+//   ShowAtOnce  the picture is shown as the game hands it over, or as soon as it is drawn, not at the retrace after
+//   FramePace   the rest of the frame is waited out before the reading instead of after the work, and to the retrace
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <cstddef>
 #include <cstdint>
 
 namespace punchout {
@@ -18,15 +16,22 @@ class ShowAtOnce {
 public:
     // VIFlush with a frame buffer (0: a black screen): whether it is to be shown now.
     bool flushed(uint32_t fb) {
-        if (!fb || fb == shown_) return false;  // (black, and what is there already, at the retrace as ever)
+        if (!fb || ahead_ || fb == shown_) return false;  // (black, and what is there already, at the retrace as ever)
         shown_ = fb, still_ = 0;
+        return true;
+    }
+    // A picture drawn and not handed over yet (FramePace): whether it is to be shown now. Until none comes for a few
+    // retraces, what the VI has is older.
+    bool drawn(uint32_t fb) {
+        if (!fb || fb == shown_) return false;
+        shown_ = fb, still_ = 0, ahead_ = true;
         return true;
     }
     // A retrace, with what the VI shows from it on: whether that is to be handed on. Not the picture shown already,
     // but now and then (what lies over it is drawn with it).
     bool retrace(uint32_t fb) {
-        if (fb && fb == shown_ && ++still_ <= kStill) return false;
-        shown_ = fb, still_ = 0;
+        if (fb && (ahead_ || fb == shown_) && ++still_ <= kStill) return false;
+        shown_ = fb, still_ = 0, ahead_ = false;
         return true;
     }
 
@@ -34,47 +39,56 @@ private:
     static constexpr unsigned kStill = 3;
     uint32_t shown_ = 0;
     unsigned still_ = 0;
+    bool ahead_ = false;
 };
 
-class LateRead {
+class FramePace {
 public:
-    // How far into the frame the reading may wait, in ns. 0 until a second of frames is known.
-    uint64_t wait() const { return wait_; }
-    // At a retrace after a frame: from the reading to its picture drawn, in ns, and the retraces' distance;
-    // `in_time` false: it wasn't done yet.
-    void frame(bool in_time, uint64_t work_ns, uint64_t period_ns) {
-        if (!in_time || work_ns >= period_ns) {
-            // A picture too late for its retrace. The waiting's fault or not, none for a while, longer each time it
-            // comes back soon.
-            if (wait_) hold_ = std::min(hold_ * 2, kLongest), good_ = 0;
-            wait_ = 0, count_ = 0, held_ = hold_;
-            return;
-        }
-        if (held_) {
-            --held_;
-            return;
-        }
-        if (++good_ >= 3600) hold_ = kShortest, good_ = 0;  // (a minute without one)
-        work_[count_++ % work_.size()] = work_ns;
-        if (count_ < work_.size()) return;
-        const uint64_t most = *std::max_element(work_.begin(), work_.end());
-        const uint64_t room = period_ns > most + kMargin ? std::min(period_ns - most - kMargin, period_ns * 7 / 10) : 0;
-        // Less at once; more bit by bit, so the game's steps stay even.
-        wait_ = room < wait_ ? room : std::min(room, wait_ + kStep);
+    // The game's thread is about to read the first remote, `retrace` retraces and `pictures` drawn so far: whether it is
+    // to wait for the next retrace first. Only in the loop known by its sleep: a picture, a reading, the rest of a
+    // sixtieth slept.
+    bool read(const void* thread, uint32_t retrace, uint64_t pictures) {
+        if (thread != thread_) forget(), thread_ = thread;
+        const bool first = pictures != pictures_;  // (of this picture)
+        pictures_ = pictures, read_ |= first;
+        if (!on() || !first) return false;
+        paced_ = true;
+        if (retrace == retrace_) return true;
+        retrace_ = retrace;  // (the work took longer than a frame: on at once)
+        return false;
     }
-    // The menu, a load, another rate of pictures: from the start again.
-    void forget() { wait_ = 0, count_ = 0; }
+    void waited(uint32_t retrace) { retrace_ = retrace; }
+    // A thread is about to sleep for `us`, at `now` (both microseconds): whether the sleep is left out, the frame's rest
+    // having been waited out before the reading.
+    bool sleep(const void* thread, uint64_t us, uint64_t now) {
+        if (thread != thread_) return false;
+        const bool read = read_, paced = paced_;
+        read_ = paced_ = false;
+        if (on()) {
+            // (Most of a frame to sleep again and again: a loop slower than sixty by its own wish.)
+            long_ = us > 12'000 ? long_ + 1 : 0;
+            if (paced && us < 20'000 && long_ < 4) return true;
+            forget_loop();
+        }
+        const uint64_t frame = now - woke_ + us;
+        seen_ = read && frame > 16'400 && frame < 17'100 ? seen_ + 1 : 0;
+        woke_ = now + us;
+        return false;
+    }
+    bool on() const { return seen_ >= kSure; }
+    void forget() { forget_loop(), read_ = paced_ = false, thread_ = nullptr; }
 
 private:
-    static constexpr uint64_t kMargin = 4'000'000, kStep = 50'000;
-    static constexpr unsigned kShortest = 300, kLongest = 7200;
-    std::array<uint64_t, 60> work_{};
-    size_t count_ = 0;
-    uint64_t wait_ = 0;
-    unsigned held_ = 0, hold_ = kShortest, good_ = 0;
+    void forget_loop() { seen_ = 0, long_ = 0; }
+    static constexpr unsigned kSure = 30;
+    const void* thread_ = nullptr;
+    uint32_t retrace_ = 0;
+    uint64_t pictures_ = 0, woke_ = 0;
+    unsigned seen_ = 0, long_ = 0;
+    bool read_ = false, paced_ = false;
 };
 
-// PUNCHOUT_PROMPT=<sum>: 1 pictures shown as the game hands them over, 2 the remote read late, 4 the window's input looked
+// PUNCHOUT_PROMPT=<sum>: 1 pictures shown as the game hands them over, 2 the frame's rest waited out before the remote is read, 4 the window's input looked
 // at every millisecond; all of them without it, 0 none (to measure what each saves).
 unsigned prompt_ways();
 
