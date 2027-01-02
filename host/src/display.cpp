@@ -229,7 +229,11 @@ struct Display::Impl {
     std::vector<std::string> refused;  // (Linux: refused_pads)
     uint64_t refused_at = 0;
     std::array<bool, SDL_SCANCODE_COUNT> game_keys{};
-    SDL_MouseButtonFlags polled_clicks = 0;  // left-button presses the last poll saw (kept for a resample)
+    SDL_MouseButtonFlags polled_clicks = 0;  // the presses the last poll saw (kept for a resample)
+    // Let go and pressed again since the look before (again, pad_again, keys_again); a press a resample saw before its
+    // event was taken isn't one.
+    std::array<bool, SDL_SCANCODE_COUNT> again_keys{}, early_keys{};
+    uint32_t again = 0, early_mouse = 0;
 
     Options options;
     Picture picture;
@@ -297,6 +301,7 @@ struct Display::Impl {
         uint32_t analog_held = 0;
         RumbleOutput rumble;
         uint32_t buttons = 0;
+        uint32_t again = 0, early = 0;  // (Impl::again_keys)
         float stick_x = 0, stick_y = 0;
         bool awaiting_release = false;
         bool pressed = false;  // a button seen since it was opened (said once; it has joined)
@@ -1313,8 +1318,9 @@ bool Display::poll() {
     const auto clear_focus_input = [&] {
         for (Impl::Pad& pad : d.pads) pad.tapped = pad.trigger_tap_l = pad.trigger_tap_r = 0;
         mouse_pressed = 0;
-        d.buttons = 0; d.stick_x = d.stick_y = 0;
-        for (Impl::Pad& pad : d.pads) { pad.buttons = pad.analog_held = 0; pad.stick_x = pad.stick_y = 0; }
+        d.buttons = d.again = 0; d.stick_x = d.stick_y = 0;
+        d.again_keys.fill(false);
+        for (Impl::Pad& pad : d.pads) { pad.buttons = pad.analog_held = pad.again = 0; pad.stick_x = pad.stick_y = 0; }
         rumble(false);
         d.moved = false;
     };
@@ -1409,6 +1415,8 @@ bool Display::poll() {
             case SDL_BUTTON_LEFT: return SDL_BUTTON_LMASK;
             case SDL_BUTTON_RIGHT: return SDL_BUTTON_RMASK;
             case SDL_BUTTON_MIDDLE: return SDL_BUTTON_MMASK;
+            case SDL_BUTTON_X1: return SDL_BUTTON_X1MASK;
+            case SDL_BUTTON_X2: return SDL_BUTTON_X2MASK;
             default: return SDL_MouseButtonFlags{0};
             }
         }();
@@ -1460,7 +1468,7 @@ bool Display::poll() {
         if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.windowID == window_id) {
             update_mouse(e.motion.x, e.motion.y);
         } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && accepts_presses) {
-            const SDL_MouseButtonFlags button = e.button.button == SDL_BUTTON_LEFT ? SDL_BUTTON_LMASK : 0;
+            const SDL_MouseButtonFlags button = e.button.button >= SDL_BUTTON_LEFT && e.button.button <= SDL_BUTTON_X2 ? SDL_BUTTON_MASK(e.button.button) : 0;
             if (button) {
                 // A button event includes its own aim even without motion.
                 // Keep a press that is already released when we read the
@@ -1516,6 +1524,12 @@ bool Display::poll() {
     return true;
 }
 
+// The mouse's buttons as the game's bits.
+static uint32_t mouse_bits(SDL_MouseButtonFlags m) {
+    return (m & SDL_BUTTON_LMASK ? kPadClick : 0u) | (m & SDL_BUTTON_RMASK ? kPadMouseRight : 0u) | (m & SDL_BUTTON_MMASK ? kPadMouseMiddle : 0u) |
+           (m & SDL_BUTTON_X1MASK ? kPadMouseBack : 0u) | (m & SDL_BUTTON_X2MASK ? kPadMouseForward : 0u);
+}
+
 // The held state (keys, every pad's buttons, sticks and triggers, the mouse's button) as the
 // devices have it now. After a poll, and again from resample(): SDL's state is current once its
 // events are pumped, though they wait in the queue for the next poll.
@@ -1523,10 +1537,15 @@ void Display::sample_held(bool resampling) {
     Impl& d = *impl_;
     int key_count = 0;
     const bool* held_keys = SDL_GetKeyboardState(&key_count);
-    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
+        const bool before = d.game_keys[i];
         d.game_keys[i] = d.tapped_keys[i] || (held_keys && i < key_count && held_keys[i] && !d.consumed_keys[i]);
+        d.again_keys[i] = !resampling && before && d.tapped_keys[i] && !d.early_keys[i];
+        d.early_keys[i] = resampling && !before && d.game_keys[i];
+    }
     const SDL_MouseButtonFlags mouse_pressed = d.polled_clicks;
     uint32_t b = 0;
+    d.again = 0;
     d.stick_x = d.stick_y = 0;
     for (Impl::Pad& pad : d.pads) {
         SDL_Gamepad* p = pad.pad;
@@ -1563,6 +1582,9 @@ void Display::sample_held(bool resampling) {
         // The right stick is whichever controller's is pushed furthest.
         if (pad.stick_x * pad.stick_x + pad.stick_y * pad.stick_y > d.stick_x * d.stick_x + d.stick_y * d.stick_y)
             d.stick_x = pad.stick_x, d.stick_y = pad.stick_y;
+        pad.again = resampling ? 0 : pad.tapped & pad.buttons & held & ~pad.early;
+        pad.early = resampling ? held & ~pad.buttons : 0;
+        d.again |= pad.again;
         pad.buttons = held;
         b |= held;
         const bool join_pressed = held;
@@ -1573,7 +1595,12 @@ void Display::sample_held(bool resampling) {
             say("controllers: \"%s\" works (buttons 0x%x)", SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "the controller", held);
         }
     }
-    if (SDL_GetMouseFocus() == d.window && (((SDL_GetMouseState(nullptr, nullptr) & ~d.consumed_mouse) | mouse_pressed) & SDL_BUTTON_LMASK)) b |= kPadClick;
+    if (SDL_GetMouseFocus() == d.window) {
+        const uint32_t pressed = mouse_bits(mouse_pressed), now = mouse_bits(SDL_GetMouseState(nullptr, nullptr) & ~d.consumed_mouse) | pressed;
+        if (!resampling) d.again |= pressed & d.buttons & ~d.early_mouse;
+        d.early_mouse = resampling ? now & ~d.buttons : 0;
+        b |= now;
+    }
     if (d.log_input && b != d.logged) say("input: buttons 0x%05x", b);
     d.logged = b;
     if (SDL_GetMouseFocus() == d.window)
@@ -1612,9 +1639,14 @@ bool Display::window_geometry(int& x, int& y, uint32_t& width, uint32_t& height,
 uint32_t Display::buttons() const { return impl_->buttons; }
 uint32_t Display::buttons_for_menu() const {
     uint32_t buttons = impl_->buttons | impl_->menu_pad_buttons;
-    if (impl_->menu_mouse_buttons & SDL_BUTTON_LMASK) buttons |= kPadClick;
-    return buttons;
+    return buttons | mouse_bits(impl_->menu_mouse_buttons);
 }
+uint32_t Display::again() const { return impl_->again; }
+uint32_t Display::pad_again(int place) const {
+    const Impl::Pad* p = impl_->pad_at(place);
+    return p ? p->again : 0;
+}
+bool Display::key_again(int code) const { return focused() && code >= 0 && code < SDL_SCANCODE_COUNT && impl_->again_keys[size_t(code)]; }
 int Display::key_code(const char* name) const {
     const SDL_Scancode sc = SDL_GetScancodeFromName(name);
     return sc == SDL_SCANCODE_UNKNOWN ? -1 : static_cast<int>(sc);
@@ -1719,6 +1751,10 @@ int Display::pad_battery(int place) const {
         SDL_free(ids);
     }
     return lowest;
+}
+uint32_t Display::pad_id(int place) const {
+    const Impl::Pad* pad = impl_->pad_at(place);
+    return pad ? pad->id : 0;
 }
 std::string Display::player_controller_name(int place) const {
     const Impl::Pad* pad = impl_->pad_at(place);

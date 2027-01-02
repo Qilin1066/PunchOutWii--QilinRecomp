@@ -431,6 +431,37 @@ private:
     float now_[kValues] = {1, 1, 0, 0}, want_[kValues] = {1, 1, 0, 0};
 };
 
+// The playback speed for a queue of `smoothed_ms` against `target_ms`: up to
+// 0.5% faster when over, slower when under; 0.4% per target's worth of error,
+// so 40 ms too much drains in about 10 s.
+inline double audio_rate_ratio(double smoothed_ms, double target_ms) {
+    if (!std::isfinite(smoothed_ms) || !std::isfinite(target_ms) || target_ms <= 0.0) return 1.0;
+    const double err = (smoothed_ms - target_ms) / target_ms;
+    return 1.0 + std::clamp(0.004 * err, -0.005, 0.005);
+}
+
+// That, and the device's own clock, learnt from what the error leaves: a few in ten thousand off on most, a few in a
+// thousand on some (a Bluetooth headset, a USB dock). By the error alone such a device held the queue short, or long,
+// for good: at 0.3% a 40 ms queue stood at 10, and ran dry at every hitch. Learnt at a quarter of the speed the error
+// is taken back at (critically damped), and not while the whole correction is at its limit. (Billy Hatcher's.)
+class AudioClock {
+public:
+    static constexpr double kMost = 0.005, kMostDevice = 0.004;
+    // `pushed_ms`: how much sound came since the last call.
+    double ratio(double smoothed_ms, double target_ms, double pushed_ms) {
+        if (!std::isfinite(smoothed_ms) || !std::isfinite(target_ms) || target_ms <= 0.0) return 1.0;
+        const double error = (smoothed_ms - target_ms) / target_ms, by_error = 0.004 * error;
+        if (std::fabs(by_error + device_) < kMost)
+            device_ = std::clamp(device_ + error * 0.004 / target_ms * pushed_ms / 1000.0, -kMostDevice, kMostDevice);
+        return 1.0 + std::clamp(by_error + device_, -kMost, kMost);
+    }
+    double device() const { return device_; }  // how much faster than the game's it plays (0.001: 0.1%)
+    void forget() { device_ = 0; }             // (another device)
+
+private:
+    double device_ = 0;
+};
+
 class AudioOut {
 public:
     // The sound queued ahead of the device, the latency it adds (settings: sound_latency): 40 ms
@@ -457,6 +488,12 @@ public:
     void set_volume(unsigned percent, bool muted = false);
     // Mono, balance and night mode (any thread, never waits: the device's thread takes it at its next piece).
     void set_shape(const AudioShape& shape);
+
+    // Another device, or another latency, while it plays (the settings menu): opened by a thread of its own, as one
+    // that came back is. Nothing happens when both are as they were. True: it changes.
+    bool choose(const std::string& device, unsigned latency_ms);
+    unsigned latency_ms() const { return latency_ms_; }  // as last chosen (the thread that chooses)
+    const std::string& device() const { return device_; }
 
     // The device stopped (true) or playing again (iPadOS: an app sent to the
     // background). A device opened again meanwhile stays as asked.
@@ -556,6 +593,7 @@ private:
     float gain_ = 1.0f;
     AudioQueue queue_{0, 0};
     AudioTransitions transitions_;  // the gaps' edges ramped (feed)
+    AudioClock clock_;              // the pushing thread's own
     // What a low-rate device can't play, taken out last (feed; under the stream's lock), and that device's rate.
     AudioBandLimit band_limit_;
     unsigned device_rate_ = 0;
@@ -585,15 +623,6 @@ struct AudioLimits {
 inline AudioLimits audio_limits(double latency_ms, double period_ms) {
     const double target = std::max(latency_ms, 2.0 * period_ms + 10.0);
     return {target, std::max(2.0 * target, target + 20.0)};
-}
-
-// The playback speed for a queue of `smoothed_ms` against `target_ms`: up to
-// 0.5% faster when over, slower when under; 0.4% per target's worth of error,
-// so 40 ms too much drains in about 10 s.
-inline double audio_rate_ratio(double smoothed_ms, double target_ms) {
-    if (!std::isfinite(smoothed_ms) || !std::isfinite(target_ms) || target_ms <= 0.0) return 1.0;
-    const double err = (smoothed_ms - target_ms) / target_ms;
-    return 1.0 + std::clamp(0.004 * err, -0.005, 0.005);
 }
 
 }  // namespace qilin::host

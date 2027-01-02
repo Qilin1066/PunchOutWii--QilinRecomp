@@ -137,6 +137,26 @@ int main() {
             return 1;
         }
     }
+    // Another device and latency chosen while the game plays (the settings menu): taken at once, held up by neither; the
+    // same ones again change nothing.
+    {
+        const auto devices = AudioOut::playback_devices();
+        AudioOut out;
+        std::vector<int16_t> silence(160 * 2, 0);
+        const auto play = [&] { for (int i = 0; i < 400 && (i < 20 || out.stream_device_for_test() == 0); ++i) out.push(silence.data(), 160, 32000), SDL_Delay(5); };
+        play();
+        const bool same = out.choose({}, AudioOut::kDefaultLatencyMs);
+        const bool other = out.choose(devices.front(), 120);
+        play();
+        const bool named = out.on_named_device_for_test(), longer = out.target_ms() >= 120;
+        const bool back = out.choose({}, AudioOut::kDefaultLatencyMs);
+        play();
+        if (same || !other || !named || !longer || !back || out.on_named_device_for_test() || out.stream_device_for_test() == 0 || out.target_ms() >= 120) {
+            std::printf("FAIL a device chosen while playing: %d %d %d %d %d, aiming for %.0f ms\n", same, other, named, longer, back, out.target_ms());
+            return 1;
+        }
+        std::puts("another device chosen while playing: taken at once");
+    }
     for (int cycle = 0; cycle < 3; ++cycle) {
         AudioOut out;
         std::vector<int16_t> samples(8192 * 2, 1000);

@@ -60,6 +60,11 @@ public:
     // The buttons held on all of them together and the mouse's left button
     // (PadButton bits), as of the last poll.
     uint32_t buttons() const;
+    // Of those held, the ones let go and pressed again since the look before: a press of their own, which a look at what
+    // is held alone doesn't show. Of a place's controller, and a key.
+    uint32_t again() const;
+    uint32_t pad_again(int place) const;
+    bool key_again(int code) const;
     // Physical mouse input also remains available to the settings controls.
     uint32_t buttons_for_menu() const;
     // For more than one player: the controllers in the order each first had a
@@ -83,6 +88,7 @@ public:
     void reset_player_order();
     bool pad_connected(int place) const;
     std::string player_controller_name(int place) const;
+    uint32_t pad_id(int place) const;  // that controller's connection (SDL's id), 0: nobody there
     // That controller's battery in percent, -1 if it isn't on its battery or doesn't say (on a
     // cable, charging, or nobody at that place); place -1: the lowest of every controller's.
     int pad_battery(int place) const;

@@ -113,6 +113,16 @@ int main() {
     check(near(audio_rate_ratio(40, 40), 1.0), "sound on target");
     check(audio_rate_ratio(80, 40) > 1.0 && near(audio_rate_ratio(80, 40), 1.004), "sound over target");
     check(audio_rate_ratio(0, 40) < 1.0 && near(audio_rate_ratio(0, 40), 0.996), "sound under target");
+    for (const double device : {0.003, -0.003}) {  // a device whose clock runs 0.3% fast, then slow, for two minutes
+        double by_error = 40, learnt = 40;
+        qilin::host::AudioClock clock;
+        for (int i = 0; i < 24'000; ++i) {  // (5 ms of sound each)
+            by_error += 5.0 * (1.0 - audio_rate_ratio(by_error, 40) * (1.0 + device));
+            learnt += 5.0 * (1.0 - clock.ratio(learnt, 40, 5) * (1.0 + device));
+        }
+        check(std::fabs(by_error - 40) > 25, "by the error alone the queue is held far off");
+        check(std::fabs(learnt - 40) < 1 && std::fabs(clock.device() + device) < 0.0003, "the device's clock learnt, it is held at its target");
+    }
     check(near(audio_rate_ratio(1000, 40), 1.005) && near(audio_rate_ratio(-1000, 40), 0.995), "sound speed bounded");
 
     // The sound queue itself (frames of left and right; 40 aimed for, 80 the cap).
@@ -211,6 +221,7 @@ int main() {
         rr = retrace_rate(239760, 1000, true, false);
         check(rr.locked && rr.every == 4 && near(rr.hz(), 59.94), "239.76 Hz: every fourth");
         check(retrace_rate(360, 1, true, false).every == 6 && retrace_rate(480, 1, true, false).every == 8, "360 and 480 Hz");
+        check(retrace_rate(540, 1, true, false).every == 9 && retrace_rate(600, 1, true, false).every == 10 && qilin::host::even_refresh(540) && qilin::host::even_refresh(600), "540 and 600 Hz");
         // Not multiples: the game keeps its own rate (frames land unevenly; fullscreen looks for a mode that is one).
         for (uint32_t hz : {50u, 72u, 75u, 85u, 90u, 100u, 144u, 165u, 170u, 200u, 250u, 500u})
             check(free_running(retrace_rate(hz, 1, true, false)), "a refresh that isn't a multiple of 59.94 Hz: the console's own rate");

@@ -182,6 +182,7 @@ void AudioOut::adopt_shared_stream(SDL_AudioStream* stream) {
     band_limit_.set(rate_, device_rate_);
     set_limits_for(device_period_ms_);
     smoothed_ms_ = target_ms_;
+    clock_.forget();
     ratio_ = 1;
     ratio_ppm_.store(1000000, std::memory_order_relaxed);
     queue_.set_limits(frames_of(target_ms_, rate_), frames_of(cap_ms_, rate_));
@@ -353,6 +354,24 @@ void AudioOut::fade_out() {
     if (pause_faded_.load(std::memory_order_relaxed)) SDL_DelayNS(static_cast<uint64_t>(std::clamp(device_period_ms_, 1.0, 20.0) * 1e6));
 }
 
+bool AudioOut::choose(const std::string& device, unsigned latency_ms) {
+    latency_ms = std::clamp(latency_ms, kLeastLatencyMs, kMostLatencyMs);
+    const std::lock_guard lock(device_mutex_);
+    if (device == device_ && latency_ms == latency_ms_) return false;
+    if (opening_) {  // (joined: it reads both)
+        if (opening_->thread.joinable()) opening_->thread.join();
+        (void)finish_opening(*std::exchange(opening_, nullptr));
+    }
+    fade_out();
+    close();
+    device_ = device, latency_ms_ = latency_ms;
+    prefer_default_ = using_named_device_ = warned_ = false;
+    preferred_backoff_ = 0, retry_at_ = {};
+    failed_.store(false, std::memory_order_release);
+    open_aside(false);
+    return true;
+}
+
 // The device's thread: SDL needs `bytes` more of the stream's own format.
 void AudioOut::feed(SDL_AudioStream* stream, int bytes) {
     if (callback_stream_.load(std::memory_order_acquire) != stream) return;
@@ -500,7 +519,7 @@ void AudioOut::push(const int16_t* lr, size_t frames, unsigned rate) {
     const double ms = double(before) * 1000.0 / double(rate);
     // Smoothed over about 50 pushes (a quarter second at 5 ms each): the drift is slow.
     smoothed_ms_ += ((dropped ? target_ms_ : ms) - smoothed_ms_) * 0.02;
-    const double ratio = audio_rate_ratio(smoothed_ms_, target_ms_);
+    const double ratio = clock_.ratio(smoothed_ms_, target_ms_, double(frames) * 1000.0 / double(rate));
     if (std::fabs(ratio - ratio_) >= 0.0001) {  // SDL rebuilds its resampler: not for every push
         if (!SDL_SetAudioStreamFrequencyRatio(stream_, static_cast<float>(ratio))) { mark_failed("cannot change rate correction"); return; }
         ratio_ = ratio;

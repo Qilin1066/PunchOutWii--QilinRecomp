@@ -22,6 +22,9 @@ enum PadButton : uint32_t {
     kPadLB = 1u << 12, kPadRB = 1u << 13,  // the shoulder buttons
     kPadLT = 1u << 14, kPadRT = 1u << 15,  // the triggers, past half way
     kPadL3 = 1u << 16, kPadR3 = 1u << 17,  // the sticks, pressed in
+    // The mouse's other buttons: right, middle and the two at its side.
+    kPadMouseRight = 1u << 18, kPadMouseMiddle = 1u << 19, kPadMouseBack = 1u << 20, kPadMouseForward = 1u << 21,
+    kPadMouseAny = kPadClick | kPadMouseRight | kPadMouseMiddle | kPadMouseBack | kPadMouseForward,
     // What some controllers have besides: the extra button in the middle (an Xbox Series pad's Share,
     // a Switch controller's Capture, a PlayStation pad's microphone), the paddles at the back (an
     // Elite pad's, a DualSense Edge's, a Steam Deck's back buttons: P1 and P3 on the right, P2 and P4
